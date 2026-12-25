@@ -5,9 +5,9 @@ use Generator;
 use MediaWiki\Block\BlockRestrictionStore;
 use MediaWiki\Block\DatabaseBlockStore;
 use MediaWiki\Block\Restriction\ActionRestriction;
+use MediaWiki\Block\Restriction\CreatePageNamespaceRestriction;
 use MediaWiki\Block\Restriction\NamespaceRestriction;
 use MediaWiki\Block\Restriction\PageRestriction;
-use MediaWiki\Content\ContentHandler;
 use MediaWiki\Context\DerivativeContext;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\MainConfigNames;
@@ -40,14 +40,15 @@ class SpecialBlockTest extends SpecialPageTestBase {
 
 	protected function setUp(): void {
 		parent::setUp();
+		$this->overrideConfigValues( [
+			MainConfigNames::BlockAllowsUTEdit => true,
+			MainConfigNames::UseCodexSpecialBlock => false,
+			MainConfigNames::EnableMultiBlocks => false,
+		] );
 		$this->blockStore = $this->getServiceContainer()->getDatabaseBlockStore();
 	}
 
 	public function testGetFormFields() {
-		$this->overrideConfigValues( [
-			MainConfigNames::BlockAllowsUTEdit => true,
-			MainConfigNames::UseCodexSpecialBlock => false,
-		] );
 		$page = $this->newSpecialPage();
 		$wrappedPage = TestingAccessWrapper::newFromObject( $page );
 		$fields = $wrappedPage->getFormFields();
@@ -66,6 +67,7 @@ class SpecialBlockTest extends SpecialPageTestBase {
 		$this->assertArrayNotHasKey( 'option-descriptions-messages', $fields['EditingRestriction'] );
 		$this->assertArrayHasKey( 'PageRestrictions', $fields );
 		$this->assertArrayHasKey( 'NamespaceRestrictions', $fields );
+		$this->assertArrayHasKey( 'CreatePageNamespaceRestrictions', $fields );
 		$this->assertArrayHasKey( 'ActionRestrictions', $fields );
 	}
 
@@ -229,7 +231,6 @@ class SpecialBlockTest extends SpecialPageTestBase {
 	 */
 	public function testCodexFormData( array $params, array $expected, bool $multiblocks = false ): void {
 		$this->overrideConfigValues( [
-			MainConfigNames::BlockAllowsUTEdit => true,
 			MainConfigNames::UseCodexSpecialBlock => true,
 			MainConfigNames::EnableMultiBlocks => $multiblocks,
 		] );
@@ -281,12 +282,6 @@ class SpecialBlockTest extends SpecialPageTestBase {
 	}
 
 	public function testMaybeAlterFormDefaults() {
-		$this->overrideConfigValues( [
-			MainConfigNames::BlockAllowsUTEdit => true,
-			MainConfigNames::UseCodexSpecialBlock => false,
-			MainConfigNames::EnableMultiBlocks => false,
-		] );
-
 		$block = $this->insertBlock();
 
 		// Refresh the block from the database.
@@ -308,12 +303,6 @@ class SpecialBlockTest extends SpecialPageTestBase {
 	}
 
 	public function testMaybeAlterFormDefaultsWhenBlockHiddenFromViewingUser(): void {
-		$this->overrideConfigValues( [
-			MainConfigNames::BlockAllowsUTEdit => true,
-			MainConfigNames::UseCodexSpecialBlock => false,
-			MainConfigNames::EnableMultiBlocks => false,
-		] );
-
 		$block = $this->blockStore->insertBlockWithParams( [
 			'targetUser' => $this->getTestUser()->getUser(),
 			'by' => $this->getTestSysop()->getUser(),
@@ -330,14 +319,10 @@ class SpecialBlockTest extends SpecialPageTestBase {
 		$wrappedPage->target = $block->getTarget();
 		$fields = $wrappedPage->getFormFields();
 
-		$this->assertSame( '', $fields['Reason']['default'] );
+		$this->assertArrayNotHasKey( 'default', $fields['Reason'] );
 	}
 
 	public function testMaybeAlterFormDefaultsPartial() {
-		$this->overrideConfigValues( [
-			MainConfigNames::UseCodexSpecialBlock => false,
-			MainConfigNames::EnableMultiBlocks => false,
-		] );
 		$badActor = $this->getTestUser()->getUser();
 		$sysop = $this->getTestSysop()->getUser();
 		$pageSaturn = $this->getExistingTestPage( 'Saturn' );
@@ -354,6 +339,7 @@ class SpecialBlockTest extends SpecialPageTestBase {
 				new PageRestriction( 0, $pageSaturn->getId() ),
 				new PageRestriction( 0, $pageMars->getId() ),
 				new NamespaceRestriction( 0, NS_TALK ),
+				new CreatePageNamespaceRestriction( 0, NS_MAIN ),
 				// Deleted page.
 				new PageRestriction( 0, 999999 ),
 				new ActionRestriction( 0, $actionId ),
@@ -377,6 +363,7 @@ class SpecialBlockTest extends SpecialPageTestBase {
 		$this->assertSame( $block->getTargetName(), $fields['Target']['default'] );
 		$this->assertSame( 'partial', $fields['EditingRestriction']['default'] );
 		$this->assertSame( implode( "\n", $titles ), $fields['PageRestrictions']['default'] );
+		$this->assertSame( (string)NS_MAIN, $fields['CreatePageNamespaceRestrictions']['default'] );
 		$this->assertSame( [ $actionId ], $fields['ActionRestrictions']['default'] );
 	}
 
@@ -492,6 +479,7 @@ class SpecialBlockTest extends SpecialPageTestBase {
 			'EditingRestriction' => 'partial',
 			'PageRestrictions' => implode( "\n", $titles ),
 			'NamespaceRestrictions' => '',
+			'CreatePageNamespaceRestrictions' => (string)NS_MAIN,
 			'ActionRestrictions' => [ $actionId ],
 		];
 		$result = $page->onSubmit( $data );
@@ -501,10 +489,11 @@ class SpecialBlockTest extends SpecialPageTestBase {
 		$block = $this->blockStore->newFromTarget( $badActor );
 		$this->assertSame( $reason, $block->getReasonComment()->text );
 		$this->assertSame( $expiry, $block->getExpiry() );
-		$this->assertCount( 3, $block->getRestrictions() );
+		$this->assertCount( 4, $block->getRestrictions() );
 		$this->assertTrue( $this->getBlockRestrictionStore()->equals( $block->getRestrictions(), [
 			new PageRestriction( $block->getId(), $pageMars->getId() ),
 			new PageRestriction( $block->getId(), $pageSaturn->getId() ),
+			new CreatePageNamespaceRestriction( $block->getId(), NS_MAIN ),
 			new ActionRestriction( $block->getId(), $actionId ),
 		] ) );
 	}
@@ -719,8 +708,6 @@ class SpecialBlockTest extends SpecialPageTestBase {
 	 * @dataProvider provideProcessFormErrors
 	 */
 	public function testProcessFormErrors( $data, $expected, $options = [] ) {
-		$this->overrideConfigValue( MainConfigNames::BlockAllowsUTEdit, true );
-
 		$performer = $this->getTestSysop()->getUser();
 		$target = !empty( $options['blockingSelf'] ) ? $performer : '1.2.3.4';
 		$defaultData = [
@@ -827,8 +814,6 @@ class SpecialBlockTest extends SpecialPageTestBase {
 	 * @dataProvider provideProcessFormErrorsReblock
 	 */
 	public function testProcessFormErrorsReblock( $data, $permissions, $expected ) {
-		$this->overrideConfigValue( MainConfigNames::BlockAllowsUTEdit, true );
-
 		$performer = $this->getTestSysop()->getUser();
 		$this->overrideUserPermissions( $performer, $permissions );
 		$blockedUser = $this->getTestUser()->getUser();
@@ -973,11 +958,7 @@ class SpecialBlockTest extends SpecialPageTestBase {
 		$performer = $this->mockRegisteredUltimateAuthority();
 		$userToBlock = $this->getTestUser()->getUser();
 		$pageSaturn = $this->getExistingTestPage( 'Saturn' );
-		$pageSaturn->doUserEditContent(
-			ContentHandler::makeContent( 'content', $pageSaturn->getTitle() ),
-			$userToBlock,
-			'summary'
-		);
+		$this->editPage( $pageSaturn, 'content' );
 
 		$context = new DerivativeContext( RequestContext::getMain() );
 		$context->setAuthority( $performer );

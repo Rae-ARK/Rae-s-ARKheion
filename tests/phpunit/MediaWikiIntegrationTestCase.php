@@ -1,5 +1,6 @@
 <?php
 
+use MediaWiki\CommentStore\CommentStoreComment;
 use MediaWiki\Config\Config;
 use MediaWiki\Config\ConfigFactory;
 use MediaWiki\Config\HashConfig;
@@ -16,7 +17,6 @@ use MediaWiki\HookContainer\HookRunner;
 use MediaWiki\JobQueue\JobQueueMemory;
 use MediaWiki\Language\Language;
 use MediaWiki\Linker\Linker;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Logger\LegacyLogger;
 use MediaWiki\Logger\LegacySpi;
 use MediaWiki\Logger\LogCapturingSpi;
@@ -35,13 +35,16 @@ use MediaWiki\Registration\ExtensionRegistry;
 use MediaWiki\Request\FauxRequest;
 use MediaWiki\Request\WebRequest;
 use MediaWiki\Revision\RevisionRecord;
+use MediaWiki\Revision\SlotRecord;
 use MediaWiki\RevisionDelete\RevisionDeleter;
 use MediaWiki\SiteStats\SiteStatsInit;
 use MediaWiki\Storage\PageUpdateStatus;
 use MediaWiki\Tests\Common\Parser\ParserTestRunner;
 use MediaWiki\Tests\Unit\DummyServicesTrait;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\User\User;
+use MediaWiki\User\UserIdentity;
 use MediaWiki\User\UserIdentityValue;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
@@ -51,6 +54,8 @@ use Wikimedia\Rdbms\ChangedTablesTracker;
 use Wikimedia\Rdbms\Database;
 use Wikimedia\Rdbms\IDatabase;
 use Wikimedia\Rdbms\IMaintainableDatabase;
+use Wikimedia\TestingAccessWrapper;
+use Wikimedia\Timestamp\ConvertibleTimestamp;
 
 /**
  * @since 1.18
@@ -221,8 +226,11 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 
 	// State variables holding data associated with DB connections.
 
+	/** @var WeakMap<IMaintainableDatabase,string> */
 	private static WeakMap $originalTablePrefixes;
+	/** @var WeakMap<IDatabase,class-string> */
 	private static WeakMap $curTestClasses;
+	/** @var WeakMap<IMaintainableDatabase,array> */
 	private static WeakMap $activeSchemaOverrides;
 
 	/** @var string[] */
@@ -235,6 +243,7 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 	 * @param string $dataName
 	 */
 	public function __construct( $name = null, array $data = [], $dataName = '' ) {
+		self::assertNotDataProviderInstance( $name );
 		parent::__construct( $name, $data, $dataName );
 
 		$this->backupGlobals = false;
@@ -368,7 +377,7 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 				$title = Title::newFromText( $title );
 			}
 		}
-		if ( $title->getContentModel() !== CONTENT_MODEL_WIKITEXT ) {
+		if ( !$title->hasContentModel( CONTENT_MODEL_WIKITEXT ) ) {
 			throw new LogicException( "Requested page {$title->getPrefixedText()} isn't in the wikitext content model." );
 		}
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
@@ -550,10 +559,6 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 
 		// TODO: move global state into MediaWikiServices
 		RequestContext::resetMain();
-		if ( session_id() !== '' ) {
-			session_write_close();
-			session_id( '' );
-		}
 
 		$wgRequest = RequestContext::getMain()->getRequest();
 
@@ -563,7 +568,7 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 		// Invalidate any Title objects cached by newFromText() or isMainPage() (T395214).
 		Title::clearCaches();
 
-		// Clear accessKeyCache in case a test changed the language
+		// Clear accessKeyCache in case a test changed the language or message override
 		Linker::$accesskeycache = [];
 	}
 
@@ -687,7 +692,6 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 
 		// T46192 Do not attempt to send a real e-mail
 		$this->setTemporaryHook( 'AlternateUserMailer', static fn () => false );
-		ob_start( 'MediaWikiIntegrationTestCase::wfResetOutputBuffersBarrier' );
 	}
 
 	private function maybeSetupDB(): void {
@@ -722,7 +726,16 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 		if ( self::oncePerClass( $this->db ) ) {
 			$this->setUpSchema( $this->db );
 			ChangedTablesTracker::startTracking();
+			$fakeBefore = TestingAccessWrapper::newFromClass( ConvertibleTimestamp::class )->fakeTimeCallback;
 			$this->addDBDataOnce();
+			// See also MediaWikiTestCaseTrait::fakeTimestampSetUpBeforeClass
+			//
+			// NOTE: We restore instead of reset because addDBDataOnce happens at a weird point,
+			// during the first test setUp. A reset would break a fake in setUp for the first test.
+			$fakeAfter = TestingAccessWrapper::newFromClass( ConvertibleTimestamp::class )->fakeTimeCallback;
+			if ( $fakeBefore !== $fakeAfter ) {
+				ConvertibleTimestamp::setFakeTime( $fakeBefore );
+			}
 			static::$dbDataOnceTables = ChangedTablesTracker::getTables( $this->db->getDomainID() );
 			ChangedTablesTracker::stopTracking();
 		}
@@ -743,13 +756,6 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 		global $wgRequest;
 
 		self::$setupWithoutTeardown = false;
-
-		$status = ob_get_status();
-		if ( isset( $status['name'] ) &&
-			$status['name'] === 'MediaWikiIntegrationTestCase::wfResetOutputBuffersBarrier'
-		) {
-			ob_end_flush();
-		}
 
 		if ( self::needsDB() && $this->db ) {
 			// Clean up open transactions
@@ -791,10 +797,6 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 
 		// TODO: move global state into MediaWikiServices
 		RequestContext::resetMain();
-		if ( session_id() !== '' ) {
-			session_write_close();
-			session_id( '' );
-		}
 		$wgRequest = RequestContext::getMain()->getRequest();
 		ProfilingContext::destroySingleton();
 
@@ -844,10 +846,9 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 	/**
 	 * Gets the service container to be used with integration tests.
 	 *
-	 * @return MediaWikiServices
 	 * @since 1.36
 	 */
-	protected function getServiceContainer() {
+	protected function getServiceContainer(): MediaWikiServices {
 		if ( !$this->localServices ) {
 			throw new LogicException( __METHOD__ . ' must be called after MediaWikiIntegrationTestCase::run()' );
 		}
@@ -1237,7 +1238,7 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 			}
 		}
 
-		self::resetLegacyGlobals( $this->localServices );
+		self::resetLegacyGlobals();
 	}
 
 	/**
@@ -1313,7 +1314,7 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 			$newInstance->redefineService( $name, $callback );
 		}
 
-		self::resetLegacyGlobals( $newInstance );
+		self::resetLegacyGlobals();
 
 		return $newInstance;
 	}
@@ -1342,9 +1343,7 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 	 */
 	public static function installMockMwServices( $configOverrides = null ) {
 		// Make sure we have the original service locator
-		if ( !self::$originalServices ) {
-			self::$originalServices = MediaWikiServices::getInstance();
-		}
+		self::$originalServices ??= MediaWikiServices::getInstance();
 
 		if ( $configOverrides === null ) {
 			// Only use the default overrides if $configOverrides is not given.
@@ -1369,6 +1368,7 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 
 		$oldConfigFactory = self::$originalServices->getConfigFactory();
 		$oldLoadBalancerFactory = self::$originalServices->getDBLoadBalancerFactory();
+		$oldLoadBalancerFactoryConfig = self::$originalServices->getDBLoadBalancerFactoryConfig();
 
 		$originalConfig = self::$originalServices->getBootstrapConfig();
 		$testConfig = new MultiConfig( [ $configOverrides, $originalConfig ] );
@@ -1415,6 +1415,13 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 				return $oldLoadBalancerFactory;
 			}
 		);
+		$newServices->resetServiceForTesting( 'DBLoadBalancerFactoryConfig' );
+		$newServices->redefineService(
+			'DBLoadBalancerFactoryConfig',
+			static function ( MediaWikiServices $services ) use ( $oldLoadBalancerFactoryConfig ) {
+				return $oldLoadBalancerFactoryConfig;
+			}
+		);
 
 		// Prevent real HTTP requests from tests
 		$newServices->resetServiceForTesting( 'HttpRequestFactory' );
@@ -1439,7 +1446,7 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 
 		MediaWikiServices::forceGlobalInstance( $newServices );
 
-		self::resetLegacyGlobals( $newServices );
+		self::resetLegacyGlobals();
 
 		return $newServices;
 	}
@@ -1469,12 +1476,12 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 		MediaWikiServices::forceGlobalInstance( self::$originalServices );
 		$currentServices->destroy();
 
-		self::resetLegacyGlobals( self::$originalServices );
+		self::resetLegacyGlobals();
 
 		return true;
 	}
 
-	private static function resetLegacyGlobals( MediaWikiServices $services ) {
+	private static function resetLegacyGlobals() {
 		ParserOptions::clearStaticCache();
 
 		// User objects may hold service references!
@@ -1584,7 +1591,7 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 			// Remember for restoreLoggers()
 			$this->loggers[$channel] ??= $prev;
 		} else {
-			throw new LogicException( __METHOD__ . ': cannot set logger for ' . get_class( $provider ) );
+			throw new LogicException( "Cannot set logger for '$channel' via " . get_class( $provider ) );
 		}
 	}
 
@@ -1671,7 +1678,7 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 	 * @param string $text Page's content
 	 * @param int|null $namespace Namespace id (name cannot already contain namespace)
 	 * @param User|null $user If null, static::getTestSysop()->getUser() is used.
-	 * @return array Title object and page id
+	 * @return array{title: Title, id: int}
 	 */
 	protected function insertPage(
 		$title,
@@ -1701,10 +1708,8 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 		$user ??= static::getTestSysop()->getUser();
 		$editSummary = __METHOD__ . ': Sample page for unit test.';
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $titleObject );
-		$status = $page->doUserEditContent( ContentHandler::makeContent( $text, $titleObject ), $user, $editSummary );
-		if ( !$status->isOK() ) {
-			$this->fail( $status->getWikiText() );
-		}
+		$status = $this->editPage( $page, $text, $editSummary, performer: $user );
+		$this->assertStatusOK( $status );
 		return [
 			'title' => $titleObject,
 			'id' => $page->getId(),
@@ -2323,64 +2328,6 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 	}
 
 	/**
-	 * Asserts that the given database query yields the rows given by $expectedRows.
-	 * The expected rows should be given as indexed (not associative) arrays, with
-	 * the values given in the order of the columns in the $fields parameter.
-	 * Note that the rows are sorted by the columns given in $fields.
-	 *
-	 * This method requires database support, which can be enabled with "@group Database".
-	 *
-	 * @since 1.20
-	 * @deprecated Since 1.47 Use $this->newSelectQueryBuilder()->...->assertResultSet() instead
-	 *
-	 * @param string|array $table The table(s) to query
-	 * @param string|array $fields The columns to include in the result (and to sort by)
-	 * @param string|array $condition "where" condition(s)
-	 * @param array $expectedRows An array of arrays giving the expected rows.
-	 * @param array $options Options for the query
-	 * @param array $join_conds Join conditions for the query
-	 */
-	protected function assertSelect(
-		$table, $fields, $condition, array $expectedRows, array $options = [], array $join_conds = []
-	) {
-		wfDeprecated( __METHOD__, '1.47' );
-		if ( !self::needsDB() ) {
-			throw new LogicException( 'When testing database state, the test must use @group Database.' );
-		}
-
-		$dbr = MediaWikiServices::getInstance()->getConnectionProvider()->getReplicaDatabase();
-		$tables = is_array( $table ) ? $table : [ $table ];
-		$conds = $condition === '' || $condition === '*' ? [] : $condition;
-
-		$res = $dbr->newSelectQueryBuilder()
-			->tables( $tables )
-			->fields( $fields )
-			->conds( $conds )
-			->caller( wfGetCaller() )
-			->options( $options )
-			->orderBy( $fields )
-			->joinConds( $join_conds )
-			->fetchResultSet();
-
-		$i = 0;
-
-		foreach ( $expectedRows as $expected ) {
-			$r = $res->fetchRow();
-			self::stripStringKeys( $r );
-
-			$i++;
-			$this->assertNotFalse( $r, "row #$i missing" );
-
-			$this->assertEquals( $expected, $r, "row #$i mismatches" );
-		}
-
-		$r = $res->fetchRow();
-		self::stripStringKeys( $r );
-
-		$this->assertFalse( $r, "found extra row (after #$i)" );
-	}
-
-	/**
 	 * Get a SelectQueryBuilder with additional assert methods.
 	 *
 	 * This method requires database support, which can be enabled with "@group Database".
@@ -2392,28 +2339,6 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 			throw new LogicException( 'When testing database state, the test mut use @group Database.' );
 		}
 		return new TestSelectQueryBuilder( $this->getDb() );
-	}
-
-	/**
-	 * Assert that an associative array contains the subset of an expected array.
-	 *
-	 * The internal key order does not matter.
-	 * Values are compared with strict equality.
-	 *
-	 * @since 1.35
-	 * @deprecated Since 1.47 Use $this->assertArrayContains() instead
-	 *
-	 * @param array $expected
-	 * @param array $actual
-	 * @param string $message
-	 */
-	protected function assertArraySubmapSame(
-		array $expected,
-		array $actual,
-		$message = ''
-	) {
-		wfDeprecated( __METHOD__, '1.47' );
-		$this->assertArrayContains( $expected, $actual, $message );
 	}
 
 	/**
@@ -2566,16 +2491,6 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 	}
 
 	/**
-	 * Used as a marker to prevent wfResetOutputBuffers from breaking PHPUnit.
-	 *
-	 * @param string $buffer
-	 * @return string
-	 */
-	public static function wfResetOutputBuffersBarrier( $buffer ) {
-		return $buffer;
-	}
-
-	/**
 	 * Registers the given hook handler for the duration of the current test case.
 	 *
 	 * @param string $hookName
@@ -2641,37 +2556,48 @@ abstract class MediaWikiIntegrationTestCase extends PHPUnit\Framework\TestCase {
 	 *
 	 * @param string|PageIdentity|LinkTarget|WikiPage $page the page to edit
 	 * @param string|Content $content the new content of the page
-	 * @param string $summary Optional summary string for the revision
-	 * @param int $defaultNs Optional namespace id
-	 * @param Authority|null $performer If null, static::getTestUser()->getAuthority() is used.
-	 * @return PageUpdateStatus Object as returned by WikiPage::doUserEditContent()
+	 * @param string|CommentStoreComment $summary Optional summary string for the revision
+	 * @param ?int $defaultNs Optional namespace ID (only used if $page is a string)
+	 * @param UserIdentity|Authority|null $performer If null, static::getTestUser() is used.
+	 *     This method does not check permissions, so prefer passing a UserIdentity.
+	 * @return PageUpdateStatus
 	 */
 	protected function editPage(
 		$page,
 		$content,
 		$summary = '',
 		$defaultNs = NS_MAIN,
-		?Authority $performer = null
+		UserIdentity|Authority|null $performer = null
 	) {
 		if ( !self::needsDB() ) {
 			throw new LogicException( 'When testing with pages, the test must use @group Database.' );
 		}
 
-		$services = $this->getServiceContainer();
-		$page = $this->makeWikiPage( $page, $defaultNs );
-		$title = $page->getTitle();
-
-		if ( is_string( $content ) ) {
-			$content = $services->getContentHandlerFactory()
-				->getContentHandler( $title->getContentModel() )
-				->unserializeContent( $content );
+		// Handle some incorrect calls with a warning, because this method used to accept all kinds of mistakes
+		if ( !$summary instanceof CommentStoreComment && !is_string( $summary ) ) {
+			$this->addWarning( 'editPage(): Unexpected type for $summary: ' . get_debug_type( $summary ) .
+				'. Did you forget some parameters?' );
+			$summary = (string)$summary;
+		}
+		if ( $defaultNs !== null && !is_int( $defaultNs ) ) {
+			$this->addWarning( 'editPage(): Unexpected type for $defaultNs: ' . get_debug_type( $defaultNs ) .
+				'. Did you forget some parameters?' );
+			$defaultNs = NS_MAIN;
 		}
 
-		return $page->doUserEditContent(
-			$content,
-			$performer ?? static::getTestUser()->getAuthority(),
-			$summary
-		);
+		$wikiPage = $this->makeWikiPage( $page, $defaultNs );
+
+		if ( !$performer instanceof UserIdentity && $performer instanceof Authority ) {
+			$performer = $performer->getUser();
+		}
+		if ( is_string( $content ) ) {
+			$content = ContentHandler::makeContent( $content, $wikiPage->getTitle() );
+		}
+
+		$updater = $wikiPage->newPageUpdater( $performer ?? static::getTestUser()->getUserIdentity() );
+		$updater->setContent( SlotRecord::MAIN, $content );
+		$updater->saveRevision( $summary );
+		return $updater->getStatus();
 	}
 
 	/**

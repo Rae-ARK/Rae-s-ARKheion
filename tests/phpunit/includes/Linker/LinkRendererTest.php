@@ -4,11 +4,11 @@ use MediaWiki\Config\ServiceOptions;
 use MediaWiki\DAO\WikiAwareEntity;
 use MediaWiki\Linker\LinkRenderer;
 use MediaWiki\Linker\LinkRendererFactory;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Page\LinkCache;
 use MediaWiki\Page\PageReference;
 use MediaWiki\Page\PageReferenceValue;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleValue;
 use Wikimedia\HtmlArmor\HtmlArmor;
@@ -255,6 +255,30 @@ class LinkRendererTest extends MediaWikiLangTestCase {
 		$this->assertEquals(
 			$expected,
 			$linkRenderer->makeRedirectHeader( $lang, $target, $forceKnown, $addLinkTag )
+		);
+	}
+
+	/**
+	 * @covers \MediaWiki\Linker\LinkRenderer::makeRedirectHeader
+	 */
+	public function testMakeRedirectHeaderSelfRedirect() {
+		$lang = $this->getServiceContainer()->getContentLanguage();
+		$page = Title::makeTitle( NS_MAIN, 'Self redirect' );
+		$linkRenderer = $this->factory->create();
+
+		// T396336: a redirect to the page itself is shown like a self-link
+		$this->assertEquals(
+			'<div class="redirectMsg"><p>Redirect to:</p><ul class="redirectText"><li>' .
+				'<a class="mw-selflink selflink">Self redirect</a></li></ul></div>',
+			$linkRenderer->makeRedirectHeader( $lang, $page, true, false, $page )
+		);
+
+		// A redirect to a section of the same page is still a link
+		$this->assertStringContainsString(
+			'href="/wiki/Self_redirect#Section"',
+			$linkRenderer->makeRedirectHeader(
+				$lang, Title::makeTitle( NS_MAIN, 'Self redirect', 'Section' ), true, false, $page
+			)
 		);
 	}
 

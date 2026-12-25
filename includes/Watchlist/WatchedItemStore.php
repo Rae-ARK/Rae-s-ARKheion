@@ -8,6 +8,7 @@ use LogicException;
 use MediaWiki\Config\ServiceOptions;
 use MediaWiki\Deferred\DeferredUpdates;
 use MediaWiki\JobQueue\JobQueueGroup;
+use MediaWiki\JobQueue\JobSpecification;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Page\LinkBatchFactory;
 use MediaWiki\Page\PageReference;
@@ -387,7 +388,7 @@ class WatchedItemStore implements WatchedItemStoreInterface {
 		$max = mt_getrandmax();
 		if ( mt_rand( 0, $max ) < $max * $this->watchlistPurgeRate ) {
 			// The higher the watchlist purge rate, the more likely we are to enqueue a job.
-			$this->queueGroup->lazyPush( new WatchlistExpiryJob() );
+			$this->queueGroup->lazyPush( new JobSpecification( 'watchlistExpiry', [] ) );
 		}
 	}
 
@@ -1532,7 +1533,6 @@ class WatchedItemStore implements WatchedItemStoreInterface {
 	 */
 	public function countUnreadNotifications( UserIdentity $user, $unreadLimit = null ) {
 		$queryBuilder = $this->lbFactory->getReplicaDatabase()->newSelectQueryBuilder()
-			->select( '1' )
 			->from( 'watchlist' )
 			->where( [
 				'wl_user' => $user->getId(),
@@ -1763,7 +1763,6 @@ class WatchedItemStore implements WatchedItemStoreInterface {
 	public function countExpired(): int {
 		$dbr = $this->lbFactory->getReplicaDatabase();
 		return $dbr->newSelectQueryBuilder()
-			->select( '*' )
 			->from( 'watchlist_expiry' )
 			->where( $dbr->expr( 'we_expiry', '<=', $dbr->timestamp() ) )
 			->caller( __METHOD__ )
@@ -1838,7 +1837,14 @@ class WatchedItemStore implements WatchedItemStoreInterface {
 			throw new LogicException( 'addLabels was called when ' .
 				'$wgEnableWatchlistLabels was false -- caller should check' );
 		}
-		$labelIds = $this->getLabelIds( $labels );
+		// Only add labels that exist and are owned by the user (T440552)
+		$labelIds = array_values( array_intersect(
+			$this->getLabelIds( $labels ),
+			array_keys( $this->labelStore->loadAllForUser( $user ) )
+		) );
+		if ( !$labelIds ) {
+			return;
+		}
 		$dbw = $this->lbFactory->getPrimaryDatabase();
 		$wlIds = $this->loadIdsForTargets( $dbw, $user, $targets );
 
@@ -1928,7 +1934,7 @@ class WatchedItemStore implements WatchedItemStoreInterface {
 			] )
 			->caller( __METHOD__ )
 			->fetchFieldValues();
-		return array_map( 'intval', $idStrings );
+		return array_map( intval( ... ), $idStrings );
 	}
 
 	/**

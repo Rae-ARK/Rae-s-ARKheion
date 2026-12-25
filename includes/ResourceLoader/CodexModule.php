@@ -20,12 +20,73 @@ use RuntimeException;
  * logic to support code-splitting (aka tree-shaking) of the Codex library to
  * return only a subset of component JS and/or CSS files.
  *
+ * The class also serves the shared MediaWiki Vue components that live under
+ * resources/src/components/. They are Codex components themselves, so they use
+ * the same bundling machinery. Request them with the 'mwComponents' option:
+ *
+ *     'example.module' => [
+ *         'class' => CodexModule::class,
+ *         'mwComponents' => [ 'MwUserLookup' ],
+ *         ...
+ *     ];
+ *
+ * The requested components are bundled into the module, along with a synthetic
+ * 'mwComponents.js' package file that exports them, e.g.
+ * `const { MwUserLookup } = require( './mwComponents.js' );`
+ *
+ * A module that does not otherwise use Codex gets only the Codex components
+ * that the shared components need. A module that already depends on the full
+ * '@wikimedia/codex' module keeps that dependency instead.
+ *
  * @ingroup ResourceLoader
  * @internal
  */
 class CodexModule extends FileModule {
 	protected const CODEX_DEFAULT_LIBRARY_DIR = 'resources/lib/codex';
 	private const CODEX_MODULE_DEPENDENCIES = [ 'vue' ];
+
+	/** Base directory of the shared MediaWiki component files, relative to $IP. */
+	private const string MW_COMPONENTS_BASE_DIR = 'resources/src';
+
+	/** Directory that holds the bundled shared component files inside the package. */
+	private const string MW_COMPONENTS_PACKAGE_DIR = '_mw';
+
+	/**
+	 * All available shared MediaWiki components, mapped to the files that each
+	 * one needs, relative to self::MW_COMPONENTS_BASE_DIR.
+	 *
+	 * The last file of a list is the component itself, and the files before it
+	 * are the files that it requires. ResourceLoader resolves a relative
+	 * require() only against the package files, so every file that a component
+	 * requires must be listed here.
+	 */
+	private const array MW_COMPONENTS = [
+		'MwUserLookup' => [
+			'components/common/utils.js',
+			'components/common/MwUserLookup.vue',
+		],
+	];
+
+	/** Codex components that each shared component needs. */
+	private const array MW_COMPONENT_CODEX_COMPONENTS = [
+		'MwUserLookup' => [ 'CdxLookup' ],
+	];
+
+	/** Messages that each shared component needs. */
+	private const array MW_COMPONENT_MESSAGES = [
+		'MwUserLookup' => [
+			'ip_range_invalid',
+			'ip_range_toolarge',
+			'nosuchusershort',
+		],
+	];
+
+	/** Modules that the shared components need. */
+	private const MW_COMPONENT_MODULE_DEPENDENCIES = [
+		'vue',
+		'mediawiki.api',
+		'mediawiki.util',
+	];
 
 	/** @var array<string,string>|null */
 	private static ?array $themeMap = null;
@@ -53,6 +114,22 @@ class CodexModule extends FileModule {
 	 */
 	private array $codexComponents = [];
 
+	/**
+	 * Names of the requested shared MediaWiki components. Comes directly from the
+	 * 'mwComponents' property in the module definition.
+	 *
+	 * @var string[]
+	 */
+	private array $mwComponents = [];
+
+	/**
+	 * Whether the module depends on the shared '@wikimedia/codex' module. It
+	 * then bundles no Codex of its own, and the shared MediaWiki components
+	 * read Codex from that module. Compare $codexFullLibrary, which bundles
+	 * the library into this module instead.
+	 */
+	private bool $dependsOnCodexModule = false;
+
 	private bool $isStyleOnly = false;
 	private bool $isScriptOnly = false;
 	private bool $codexFullLibrary = false;
@@ -61,13 +138,12 @@ class CodexModule extends FileModule {
 	/**
 	 * @param array $options [optional]
 	 *  - codexComponents: array of Codex components to include
+	 *  - mwComponents: array of shared MediaWiki components to include
 	 *  - codexFullLibrary: whether to load the entire Codex library
 	 *  - codexStyleOnly: whether to include only style files
 	 *  - codexScriptOnly: whether to include only script files
-	 * @param string|null $localBasePath [optional]
-	 * @param string|null $remoteBasePath [optional]
 	 */
-	public function __construct( array $options = [], $localBasePath = null, $remoteBasePath = null ) {
+	public function __construct( array $options = [] ) {
 		if ( isset( $options[ 'codexComponents' ] ) ) {
 			if ( !is_array( $options[ 'codexComponents' ] ) || count( $options[ 'codexComponents' ] ) === 0 ) {
 				throw new InvalidArgumentException(
@@ -104,6 +180,45 @@ class CodexModule extends FileModule {
 		// it could be a string.
 		$options[ 'dependencies' ] = (array)( $options[ 'dependencies' ] ?? [] );
 
+		$this->dependsOnCodexModule = in_array( '@wikimedia/codex', $options[ 'dependencies' ] );
+
+		if ( isset( $options[ 'mwComponents' ] ) ) {
+			if ( !is_array( $options[ 'mwComponents' ] ) || count( $options[ 'mwComponents' ] ) === 0 ) {
+				throw new InvalidArgumentException(
+					"All 'mwComponents' properties in your module definition file " .
+					'must either be omitted or be an array with at least one component name'
+				);
+			}
+
+			foreach ( $options[ 'mwComponents' ] as $component ) {
+				if ( !isset( self::MW_COMPONENTS[ $component ] ) ) {
+					throw new InvalidArgumentException(
+						"\"$component\" is not a shared MediaWiki component and cannot be " .
+						'included in the "mwComponents" array.'
+					);
+				}
+			}
+
+			$this->mwComponents = $options[ 'mwComponents' ];
+
+			// The shared components are Codex components themselves. Bundle the Codex
+			// components that they need. Skip this when the module already has all of
+			// Codex, either bundled into it or as a dependency.
+			if ( !$this->dependsOnCodexModule && !$this->codexFullLibrary ) {
+				foreach ( $this->mwComponents as $component ) {
+					$this->codexComponents = array_unique( array_merge(
+						$this->codexComponents,
+						self::MW_COMPONENT_CODEX_COMPONENTS[ $component ] ?? []
+					) );
+				}
+			}
+
+			$options[ 'dependencies' ] = array_unique( array_merge(
+				$options[ 'dependencies' ],
+				self::MW_COMPONENT_MODULE_DEPENDENCIES
+			) );
+		}
+
 		// Unlike when the entire @wikimedia/codex module is depended on, when the codexComponents
 		// option is used, Vue is not automatically included, though it is required. Add it and
 		// other dependencies here.
@@ -114,7 +229,14 @@ class CodexModule extends FileModule {
 			) );
 		}
 
-		if ( in_array( '@wikimedia/codex', $options[ 'dependencies' ] ) ) {
+		// A module that bundles Codex must not also depend on the '@wikimedia/codex'
+		// module, because the two are different copies of the same library. A module
+		// that only asks for shared MediaWiki components bundles no Codex of its own,
+		// so it may depend on that module; the shared components then read Codex
+		// from it.
+		if ( $this->dependsOnCodexModule &&
+			( count( $this->codexComponents ) > 0 || $this->codexFullLibrary )
+		) {
 			throw new InvalidArgumentException(
 				'ResourceLoader modules using the CodexModule class cannot ' .
 				"list the '@wikimedia/codex' module as a dependency. " .
@@ -122,7 +244,18 @@ class CodexModule extends FileModule {
 			);
 		}
 
-		parent::__construct( $options, $localBasePath, $remoteBasePath );
+		parent::__construct( $options );
+	}
+
+	/**
+	 * Names of the components requested via the 'codexComponents' option, or an empty array for a
+	 * module that does not use tree-shaking.
+	 *
+	 * @internal For use by CodexComponentUsageTest.
+	 * @return string[]
+	 */
+	public function getCodexComponents(): array {
+		return $this->codexComponents;
 	}
 
 	/**
@@ -177,9 +310,17 @@ class CodexModule extends FileModule {
 		// Add messages used inside Codex Vue components. The message keys are defined in the
 		// "messageKeys.json" file from the Codex package
 		if ( $this->codexFullLibrary || ( !$this->isStyleOnly && count( $this->codexComponents ) > 0 ) ) {
-			$messageKeyFilePath = $this->makeFilePath( 'messageKeys.json' )->getLocalPath();
+			$messageKeyFilePath = $this->getLocalPath( $this->makeFilePath( 'messageKeys.json' ) );
 			$messageKeys = json_decode( file_get_contents( $messageKeyFilePath ), true );
 			$messages = array_merge( $messages, $messageKeys );
+		}
+
+		// Add the messages used inside the shared MediaWiki components.
+		if ( $this->mwComponents ) {
+			foreach ( $this->mwComponents as $component ) {
+				$messages = array_merge( $messages, self::MW_COMPONENT_MESSAGES[ $component ] ?? [] );
+			}
+			$messages = array_values( array_unique( $messages ) );
 		}
 
 		return $messages;
@@ -202,7 +343,7 @@ class CodexModule extends FileModule {
 
 	/** @inheritDoc */
 	protected function processStyle( $style, $styleLang, $path, Context $context ) {
-		$pathAsString = $path instanceof FilePath ? $path->getLocalPath() : $path;
+		$pathAsString = $this->getLocalPath( $path );
 		if ( str_starts_with( $pathAsString, $this->getCodexDirectory() ) ) {
 			// This is a Codex style file, don't do any processing.
 			// We need to avoid CSSJanus flipping in particular, because we're using RTL-specific
@@ -256,16 +397,14 @@ class CodexModule extends FileModule {
 	 * @param string $file File name
 	 */
 	private function makeFilePath( string $file ): FilePath {
-		$remoteBasePath = $this->getConfig()->get( MainConfigNames::ResourceBasePath );
 		$devDir = $this->getConfig()->get( MainConfigNames::CodexDevelopmentDir );
 		if ( $devDir === null ) {
 			$filePath = new FilePath(
 				static::CODEX_DEFAULT_LIBRARY_DIR . '/' . $file,
-				MW_INSTALL_PATH,
-				$remoteBasePath
+				MW_INSTALL_PATH
 			);
-			if ( !file_exists( $filePath->getLocalPath() ) ) {
-				throw new RuntimeException( "Could not find Codex file `{$filePath->getLocalPath()}`" );
+			if ( !file_exists( $this->getLocalPath( $filePath ) ) ) {
+				throw new RuntimeException( "Could not find Codex file `{$this->getLocalPath($filePath)}`" );
 			}
 			return $filePath;
 		}
@@ -278,23 +417,15 @@ class CodexModule extends FileModule {
 				"or disable Codex development mode by setting \$wgCodexDevelopmentDir = null;"
 			);
 		}
-		$path = $devDir . '/packages/codex/dist/' . $file;
-		if ( !file_exists( $path ) ) {
+		$path = new FilePath( $file, $devDir . '/packages/codex/dist' );
+		if ( !file_exists( $this->getLocalPath( $path ) ) ) {
 			throw new RuntimeException(
-				"Could not find Codex file `$path`. " .
+				"Could not find Codex file `$file`. " .
 				"You may need to run `npm run build-all` in the `$devDir` directory, " .
 				"or you may be using a version of Codex that is too old for this version of MediaWiki."
 			);
 		}
-
-		// Return a modified FilePath object that bypasses LocalBasePath
-		// HACK: We do have to set LocalBasePath to a non-null value, otherwise
-		// FileModule::getLocalPath() will still prepend its own base path
-		return new class ( $path, '' ) extends FilePath {
-			public function getLocalPath(): string {
-				return $this->getPath();
-			}
-		};
+		return $path;
 	}
 
 	/**
@@ -307,7 +438,7 @@ class CodexModule extends FileModule {
 	 */
 	private function getCodexDirectory() {
 		// Reuse the logic in makeFilePath by passing in an empty path
-		return $this->makeFilePath( '' )->getLocalPath();
+		return $this->getLocalPath( $this->makeFilePath( '' ) );
 	}
 
 	private function isDevelopmentMode(): bool {
@@ -352,7 +483,7 @@ class CodexModule extends FileModule {
 		}
 		$manifestFile = $themeManifestNames[ $theme ][ $direction ];
 		$manifestFilePath = $this->makeFilePath( "modules/$manifestFile" );
-		return $manifestFilePath->getLocalPath();
+		return $this->getLocalPath( $manifestFilePath );
 	}
 
 	/**
@@ -439,6 +570,12 @@ class CodexModule extends FileModule {
 	private function setupCodex( Context $context ) {
 		if ( $this->setupComplete ) {
 			return;
+		}
+
+		// Add the shared MediaWiki components first, so that their exports file is the
+		// main file of a module that declares no package files of its own.
+		if ( !$this->isStyleOnly && count( $this->mwComponents ) > 0 ) {
+			$this->addMwComponentFiles();
 		}
 
 		// If we are tree-shaking, add component-specific JS/CSS files
@@ -568,6 +705,92 @@ class CodexModule extends FileModule {
 	}
 
 	/**
+	 * Build a FilePath object for a shared MediaWiki component file.
+	 *
+	 * @param string $file File path relative to self::MW_COMPONENTS_BASE_DIR
+	 */
+	private function makeMwComponentFilePath( string $file ): FilePath {
+		return new FilePath( self::MW_COMPONENTS_BASE_DIR . "/$file", MW_INSTALL_PATH );
+	}
+
+	/**
+	 * Add the files of the requested shared MediaWiki components, the files that
+	 * they require, and a synthetic 'mwComponents.js' file that exports them.
+	 */
+	private function addMwComponentFiles(): void {
+		$packageDir = self::MW_COMPONENTS_PACKAGE_DIR;
+
+		// Collect the files of each requested component, and export the last file
+		// of each list, which is the component itself. Two components can share a
+		// file, so add each file only once.
+		$files = [];
+		$exports = [];
+		foreach ( $this->mwComponents as $component ) {
+			$componentFiles = self::MW_COMPONENTS[ $component ];
+			foreach ( $componentFiles as $file ) {
+				if ( !in_array( $file, $files ) ) {
+					$files[] = $file;
+				}
+			}
+			$entryPoint = end( $componentFiles );
+			$exports[ $component ] = new HtmlJsCode(
+				'require( ' . Html::encodeJsVar( "./$packageDir/$entryPoint" ) . ' )'
+			);
+		}
+
+		$syntheticExports = Html::encodeJsVar( HtmlJsCode::encodeObject( $exports ) );
+
+		// Proxy the synthetic exports object so that we can throw a useful error
+		// if a component is not defined in the module definition.
+		$proxiedSyntheticExports = <<<JAVASCRIPT
+		module.exports = new Proxy( $syntheticExports, {
+			get( target, prop ) {
+				if ( !( prop in target ) ) {
+					throw new Error(
+						`Shared MediaWiki component "\${prop}" ` +
+						'is not listed in the "mwComponents" array ' +
+						'of the "{$this->getName()}" module in your module definition file'
+					);
+				}
+				return target[ prop ];
+			}
+		} );
+		JAVASCRIPT;
+
+		// Note that we deliberately never set 'main' => true here. For a module that
+		// declares no package files of its own, this is the first script in the package
+		// and so becomes the main file. A module that has a main file of its own keeps
+		// it, and reads this one with a relative require().
+		$this->packageFiles[] = [
+			'name' => 'mwComponents.js',
+			'content' => $proxiedSyntheticExports,
+		];
+
+		// The component files load Codex with a relative path, so that this class can
+		// point them at either this module's own bundle or the '@wikimedia/codex'
+		// module. In the repository the same path leads to resources/src/codex.js.
+		// A request for composables alone needs no Codex at all.
+		$hasOwnCodexBundle = $this->codexFullLibrary || count( $this->codexComponents ) > 0;
+		if ( $this->dependsOnCodexModule || $hasOwnCodexBundle ) {
+			$this->packageFiles[] = [
+				'name' => "$packageDir/codex.js",
+				'content' => $hasOwnCodexBundle ?
+					"module.exports = require( '../codex.js' );\n" :
+					"module.exports = require( '@wikimedia/codex' );\n",
+			];
+		}
+
+		// Add each of the referenced files to the package, preserving their directory
+		// structure so that relative require() calls resolve.
+		foreach ( $files as $file ) {
+			$this->packageFiles[] = [
+				'name' => "$packageDir/$file",
+				'file' => $this->makeMwComponentFilePath( $file ),
+			];
+		}
+	}
+
+	/**
 	 * For loading the entire Codex library, rather than a subset module of it.
 	 */
 	private function loadFullCodexLibrary( Context $context ) {
@@ -580,8 +803,9 @@ class CodexModule extends FileModule {
 			if ( $devWarning ) {
 				$this->packageFiles[] = [
 					'name' => 'codex.js',
-					'callback' => static function () use ( $jsFilePath, $devWarning ) {
-						return $devWarning . ';' . file_get_contents( $jsFilePath->getLocalPath() );
+					'callback' => function () use ( $jsFilePath, $devWarning ) {
+						return $devWarning . ';'
+							. file_get_contents( $this->getLocalPath( $jsFilePath ) );
 					},
 					'versionCallback' => static function () use ( $jsFilePath ) {
 						return $jsFilePath;

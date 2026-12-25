@@ -81,7 +81,7 @@ abstract class IndexPager extends ContextSource implements Pager {
 	/** @var int[] List of default entry limit options to be presented to clients */
 	public $mLimitsShown = [ 20, 50, 100, 250, 500 ];
 	/** @var int The default entry limit chosen for clients */
-	public $mDefaultLimit = 50;
+	public $mDefaultLimit = null;
 	/** @var mixed The starting point to enumerate entries */
 	public $mOffset;
 	/** @var int The maximum number of entries to show */
@@ -177,21 +177,21 @@ abstract class IndexPager extends ContextSource implements Pager {
 		# careful outputting it into HTML!
 		$this->mOffset = $this->mRequest->getText( 'offset' );
 
-		# Use consistent behavior for the limit options
-		$this->mDefaultLimit = MediaWikiServices::getInstance()
-			->getUserOptionsLookup()
-			->getIntOption( $this->getUser(), 'rclimit' );
+		if ( $this->mDefaultLimit === null ) {
+			# Use consistent behavior for the limit options
+			$this->mDefaultLimit = MediaWikiServices::getInstance()
+				->getUserOptionsLookup()
+				->getIntOption( $this->getUser(), 'rclimit' );
+		}
 		if ( !$this->mLimit ) {
 			// Don't override if a subclass calls $this->setLimit() in its constructor.
 			[ $this->mLimit, /* $offset */ ] = $this->mRequest
-				->getLimitOffsetForUser( $this->getUser() );
+				->getLimitOffsetForUser( $this->getUser(), $this->mDefaultLimit, '' );
 		}
 
 		$this->mIsBackwards = ( $this->mRequest->getRawVal( 'dir' ) === 'prev' );
 		// Let the subclass set the DB here; otherwise use a replica DB for the current wiki
-		if ( !$this->mDb ) {
-			$this->mDb = MediaWikiServices::getInstance()->getConnectionProvider()->getReplicaDatabase();
-		}
+		$this->mDb ??= MediaWikiServices::getInstance()->getConnectionProvider()->getReplicaDatabase();
 
 		$index = $this->getIndexField(); // column to sort on
 		$extraSort = $this->getExtraSortFields(); // extra columns to sort on for query planning
@@ -1033,12 +1033,9 @@ abstract class IndexPager extends ContextSource implements Pager {
 
 	/**
 	 * @since 1.34
-	 * @return LinkRenderer
 	 */
-	protected function getLinkRenderer() {
-		if ( $this->linkRenderer === null ) {
-			$this->linkRenderer = MediaWikiServices::getInstance()->getLinkRenderer();
-		}
+	protected function getLinkRenderer(): LinkRenderer {
+		$this->linkRenderer ??= MediaWikiServices::getInstance()->getLinkRenderer();
 		return $this->linkRenderer;
 	}
 }

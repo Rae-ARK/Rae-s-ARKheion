@@ -19,11 +19,11 @@ class AudienceDesignationTest extends \MediaWikiUnitTestCase {
 		return [
 			'no designation' => [
 				'mymodule/v1',
-				AudienceDesignation::PUBLISHED,
+				AudienceDesignation::PUBLIC,
 			],
-			'published' => [
-				'mymodule/v1-published',
-				AudienceDesignation::PUBLISHED,
+			'public' => [
+				'mymodule/v1-public',
+				AudienceDesignation::PUBLIC,
 			],
 			'internal' => [
 				'mymodule/v1-internal',
@@ -49,6 +49,30 @@ class AudienceDesignationTest extends \MediaWikiUnitTestCase {
 				'mymodule/v1-beta123',
 				AudienceDesignation::BETA,
 			],
+			'flat route module has no audience' => [
+				'',
+				AudienceDesignation::NONE,
+			],
+			'"none" is not a valid suffix' => [
+				'mymodule/v1-none',
+				null,
+			],
+		];
+	}
+
+	/**
+	 * @dataProvider provideGetDefaultGroupsCases
+	 */
+	public function testGetDefaultGroups( AudienceDesignation $ad, array $expected ): void {
+		$this->assertSame( $expected, $ad->getDefaultGroups() );
+	}
+
+	public static function provideGetDefaultGroupsCases() {
+		return [
+			'public' => [ AudienceDesignation::PUBLIC, [ 'preferred' ] ],
+			'internal' => [ AudienceDesignation::INTERNAL, [ 'internal' ] ],
+			'beta' => [ AudienceDesignation::BETA, [ 'beta' ] ],
+			'none' => [ AudienceDesignation::NONE, [ 'default' ] ],
 		];
 	}
 }

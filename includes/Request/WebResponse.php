@@ -14,6 +14,7 @@ use MediaWiki\Logger\LoggerFactory;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use RuntimeException;
+use Wikimedia\Http\HttpHeader;
 use Wikimedia\Http\HttpStatus;
 use Wikimedia\LightweightObjectStore\ExpirationAwareness;
 use Wikimedia\Timestamp\ConvertibleTimestamp;
@@ -63,11 +64,11 @@ class WebResponse {
 			return;
 		}
 
-		\MediaWiki\Request\HeaderCallback::warnIfHeadersSent();
+		HeaderCallback::warnIfHeadersSent();
 		if ( $http_response_code ) {
-			header( $string, $replace, $http_response_code );
+			HttpHeader::send( $string, $replace, $http_response_code );
 		} else {
-			header( $string, $replace );
+			HttpHeader::send( $string, $replace );
 		}
 	}
 
@@ -119,7 +120,7 @@ class WebResponse {
 	 * @return bool
 	 */
 	public function headersSent() {
-		return headers_sent();
+		return HttpHeader::headersSent();
 	}
 
 	/**
@@ -211,8 +212,8 @@ class WebResponse {
 
 		// If this cookie name was in the request, fake an entry in
 		// self::$setCookies for it so the deleting check works right.
-		if ( isset( $_COOKIE[$prefixedName] ) && !array_key_exists( $key, self::$setCookies ) ) {
-			self::$setCookies[$key] = [];
+		if ( isset( $_COOKIE[$prefixedName] ) ) {
+			self::$setCookies[$key] ??= [];
 		}
 
 		// PHP deletes if value is the empty string; also, a past expiry is deleting
@@ -223,7 +224,7 @@ class WebResponse {
 		);
 
 		$logDesc = "$func: \"$prefixedName\", \"$value\", \"" .
-			implode( '", "', array_map( 'strval', $setOptions ) ) . '"';
+			implode( '", "', array_map( strval( ... ), $setOptions ) ) . '"';
 		$optionsForDeduplication = [ $func, $prefixedName, $value, $setOptions ];
 
 		if ( $deleting && !isset( self::$setCookies[$key] ) ) { // isset( null ) is false

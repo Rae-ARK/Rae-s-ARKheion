@@ -2,43 +2,62 @@
 
 namespace MediaWiki\Tests\Rest\Handler;
 
+use MediaWiki\Block\BlockErrorFormatter;
+use MediaWiki\Context\IContextSource;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\Permissions\Authority;
+use MediaWiki\Permissions\UserAuthority;
+use MediaWiki\Request\FauxRequest;
 use MediaWiki\Rest\Handler;
 use MediaWiki\Rest\HttpException;
 use MediaWiki\Rest\Module\Module;
 use MediaWiki\Rest\RequestInterface;
 use MediaWiki\Rest\Response;
-use MediaWiki\Rest\ResponseFactory;
 use MediaWiki\Rest\ResponseInterface;
 use MediaWiki\Rest\Router;
 use MediaWiki\Rest\Validator\Validator;
 use MediaWiki\Session\Session;
 use MediaWiki\Tests\Rest\RestTestTrait;
-use MediaWiki\Tests\Unit\DummyServicesTrait;
 use MediaWiki\Tests\Unit\Permissions\MockAuthorityTrait;
+use MediaWiki\User\User;
+use MediaWikiTestCaseTrait;
 use PHPUnit\Framework\Assert;
 use PHPUnit\Framework\MockObject\MockObject;
 use Wikimedia\ObjectFactory\ObjectFactory;
 
 /**
  * A trait providing utility functions for testing Handler classes.
- * This trait is intended to be used on subclasses of MediaWikiUnitTestCase
- * or MediaWikiIntegrationTestCase.
  *
  * @stable to use
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait HandlerTestTrait {
+
+	use MediaWikiTestCaseTrait;
 	use RestTestTrait;
-	use DummyServicesTrait;
 	use MockAuthorityTrait;
 	use SessionHelperTestTrait;
 
+	private function getAuthority(): Authority {
+		$services = $this->getServiceContainer();
+		return new UserAuthority(
+			// We need a newly created user because we want IP and newbie to apply.
+			new User(),
+			new FauxRequest(),
+			$this->createMock( IContextSource::class ),
+			$services->getPermissionManager(),
+			$services->getRateLimiter(),
+			$this->createMock( BlockErrorFormatter::class ),
+			$services->getDeferredBlockMaterializer()
+		);
+	}
+
 	/**
-	 * Calls init() on the Handler, supplying a mock RouteUrlProvider and ResponseFactory.
+	 * Initializes the Handler, supplying a mock RouteUrlProvider and ResponseFactory.
+	 * If $request is not null, the handler will be initialized for execution.
 	 *
 	 * @param Handler $handler
-	 * @param RequestInterface $request
+	 * @param ?RequestInterface $request
 	 * @param array $config
 	 * @param HookContainer|array $hooks Hook container or array of hooks
 	 * @param Authority|null $authority
@@ -49,7 +68,7 @@ trait HandlerTestTrait {
 	 */
 	private function initHandler(
 		Handler $handler,
-		RequestInterface $request,
+		?RequestInterface $request,
 		$config = [],
 		$hooks = [],
 		?Authority $authority = null,
@@ -57,7 +76,6 @@ trait HandlerTestTrait {
 		$routerOrModule = null
 	) {
 		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
 
 		$module = null;
 		$router = null;
@@ -73,17 +91,12 @@ trait HandlerTestTrait {
 
 		if ( !$module ) {
 			if ( !$router ) {
-				$router = $this->newRouter();
+				$router = $this->newMockRouter();
 			}
 
-			$module = $this->newModule( [ 'router' => $router ] );
-		}
-
-		if ( !$request->hasBody()
-			&& in_array( $request->getMethod(), RequestInterface::BODY_METHODS )
-		) {
-			// Send an empty body if none was provided.
-			$request->setParsedBody( [] );
+			$module = $this->newModule(
+				[ 'router' => $router, 'formatter' => $formatter, ]
+			);
 		}
 
 		$authority ??= $this->mockAnonUltimateAuthority();
@@ -98,15 +111,27 @@ trait HandlerTestTrait {
 		//  Consider either adding a formatter parameter, or using these values from any supplied
 		//  Router. (Router does not currently provide accessors, making this inconvenient.)
 		$handler->initContext( $module, $config['path'] ?? 'test', $config );
-		$handler->initServices( $authority, $responseFactory, $hookContainer );
+		$handler->initServices( $authority, $hookContainer );
 		$handler->initSession( $session );
-		$handler->initForExecute( $request );
+
+		if ( $request ) {
+			if ( !$request->hasBody()
+				&& in_array( $request->getMethod(), RequestInterface::BODY_METHODS )
+			) {
+				// Send an empty body if none was provided.
+				$request->setParsedBody( [] );
+			}
+
+			$responseFactory = $this->newResponseFactory( [ 'textFormatters' => [ $formatter ] ] );
+
+			$handler->initForExecute( $request, $responseFactory );
+		}
 	}
 
 	/**
 	 * @return MockObject&Router
 	 */
-	private function newRouter(): Router {
+	private function newMockRouter(): Router {
 		$router = $this->createNoOpMock(
 			Router::class,
 			[
@@ -117,18 +142,8 @@ trait HandlerTestTrait {
 		);
 		$router->method( 'getRoutePath' )->willReturnCallback(
 			static function ( $route, $path = [], $query = [] ) {
-				foreach ( $path as $param => $value ) {
-					$route = str_replace(
-						'{' . $param . '}',
-						urlencode( (string)$value ),
-						$route
-					);
-				}
-
-				return wfAppendQuery(
-					'/rest' . $route,
-					$query
-				);
+				$route = Router::substPathParams( $route, $path );
+				return wfAppendQuery( '/rest' . $route, $query );
 			}
 		);
 		$router->method( 'getRouteUrl' )->willReturnCallback(
@@ -278,7 +293,7 @@ trait HandlerTestTrait {
 		$this->assertLessThan( 300, $response->getStatusCode() );
 		$this->assertSame( 'application/json', $response->getHeaderLine( 'Content-Type' ) );
 
-		$data = json_decode( $response->getBody(), true );
+		$data = json_decode( (string)$response->getBody(), true );
 		$this->assertIsArray( $data, 'Body must be a JSON array' );
 
 		return $data;

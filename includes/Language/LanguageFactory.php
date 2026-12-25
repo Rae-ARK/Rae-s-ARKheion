@@ -211,8 +211,23 @@ class LanguageFactory {
 				$this->parentLangCache[$code] = null;
 				return null;
 			}
-			foreach ( LanguageConverter::$languagesWithVariants as $mainCode ) {
-				$lang = $this->getLanguage( $mainCode );
+			$codeBase = explode( '-', $code )[0];
+			// Optimization: Avoid creating all converters just to find the parent (T443175)
+			//
+			// We must intersect for historical reasons, because there is a discrepancy:
+			// * getParentLanguage considers languages with a converter as their own parent,
+			//   but languages without converters as having no parent.
+			// * LanguageConverter::getLanguageConverter always returns a converter,
+			//   defaulting to TrivialLanguageConverter where TrivialLanguageConverter::hasVariant
+			//   considers the language as always having itself as a variant.
+			$fallbacks = array_intersect( [
+				// Example: "uz-latn" to "uz", which isn't a registered language on its own
+				$codeBase,
+				// Example: "ike-cans" to "iu"
+				...$this->langFallback->getAll( $code )
+			], LanguageConverter::$languagesWithVariants );
+			foreach ( $fallbacks as $fallbackCode ) {
+				$lang = $this->getLanguage( $fallbackCode );
 				$converter = $this->langConverterFactory->getLanguageConverter( $lang );
 				if ( $converter->hasVariant( $code ) ) {
 					$this->parentLangCache[$code] = $lang;

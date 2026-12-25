@@ -43,12 +43,12 @@ use Wikimedia\Timestamp\TimestampFormat as TS;
  * How to add an option in core:
  *  1. Add it to one of the arrays in ParserOptions::getDefaults() (see documentation there)
  *  2. If necessary:
- *    a. add an entry to ParserOptions::$initialCacheVaryingOptionsHash: this splits the cache on that option
- *    b. add an entry to ParserOptions::$callbacks: this is used for pseudo-options that shouldn't be considered
+ *    a. add an entry to ParserOptions::INITIAL_CACHE_VARYING_OPTIONS_HASH: this splits the cache on that option
+ *    b. add an entry to ParserOptions::CALLBACKS: this is used for pseudo-options that shouldn't be considered
  *      to compute cacheability
- *    c. add an entry to ParserOptions::$initialLazyOptions: this ensures that the option is only loaded on read.
+ *    c. add an entry to ParserOptions::INITIAL_LAZY_OPTIONS: this ensures that the option is only loaded on read.
  *      The cacheability of these options is also determined by their usage during the parse and their presence
- *      in the $initialCacheVaryingOptionsHash or $callbacks arrays.
+ *      in the self::INITIAL_CACHE_VARYING_OPTIONS_HASH or self::CALLBACKS arrays.
  *    Setting options that are not from (2a) or (2b) will make the parse uncacheable if they are actually used
  *    during the parse in the (current default article parse) setup where option usage is recorded to determine
  *    cacheability (see ::isSafeToCache() below for details.)
@@ -84,9 +84,8 @@ class ParserOptions {
 
 	/**
 	 * Initial lazy-loaded options (before hook)
-	 * @var callable[]
 	 */
-	private static $initialLazyOptions = [
+	private const INITIAL_LAZY_OPTIONS = [
 		'dateformat' => [ self::class, 'initDateFormat' ],
 		'speculativeRevId' => [ self::class, 'initSpeculativeRevId' ],
 		'speculativePageId' => [ self::class, 'initSpeculativePageId' ],
@@ -94,7 +93,7 @@ class ParserOptions {
 
 	/**
 	 * Specify options that are included in the cache key. This array is initially a copy of
-	 * $initialCacheVaryingOptionsHash, and is then modified by the ParserOptionsRegister hook.
+	 * self::INITIAL_CACHE_VARYING_OPTIONS_HASH, and is then modified by the ParserOptionsRegister hook.
 	 * If an option in this array has a value that differs from its defaults, said value is
 	 * added to the cache key and splits the cache accordingly.
 	 * @var array|null
@@ -103,12 +102,9 @@ class ParserOptions {
 
 	/**
 	 * Initial set of $cacheVaryingOptionsHash options (before hook)
-	 * @var array
 	 */
-	private static $initialCacheVaryingOptionsHash = [
+	private const INITIAL_CACHE_VARYING_OPTIONS_HASH = [
 		'dateformat' => true,
-		'thumbsize' => true,
-		'printable' => true,
 		'userlang' => true,
 		'useParsoid' => true,
 		'collapsibleSections' => true,
@@ -130,6 +126,7 @@ class ParserOptions {
 		'allowTOC',
 		'injectTOC',
 		'includeDebugInfo',
+		'collapsibleSections',
 		'enableSectionEditLinks',
 		'wrapperDivClass',
 		'deduplicateStyles',
@@ -141,9 +138,8 @@ class ParserOptions {
 	/**
 	 * Specify pseudo-options that are actually callbacks.
 	 * These must be ignored when checking for cacheability.
-	 * @var array
 	 */
-	private static $callbacks = [
+	private const CALLBACKS = [
 		'currentRevisionRecordCallback' => true,
 		'templateCallback' => true,
 		'speculativeRevIdCallback' => true,
@@ -622,21 +618,14 @@ class ParserOptions {
 	 * Get thumbnail size.
 	 *
 	 * @return int
+	 * @deprecated since 1.47; thumbnail resizing is handled client-side
+	 *  (T417514)
 	 */
 	public function getThumbSize() {
-		return $this->getOption( 'thumbsize' );
-	}
-
-	/**
-	 * Thumb size preferred by the user.
-	 * This is currently ignored by the parser. It will be
-	 * deprecated in future versions.
-	 *
-	 * @param int|null $x New value (null is no change)
-	 * @return int Old value
-	 */
-	public function setThumbSize( $x ) {
-		return $this->options['thumbsize'];
+		wfDeprecated( __METHOD__, '1.47' );
+		return MediaWikiServices::getInstance()
+			->getUserOptionsLookup()
+			->getDefaultOption( 'thumbsize' );
 	}
 
 	/**
@@ -680,23 +669,6 @@ class ParserOptions {
 	}
 
 	/**
-	 * Parsing the printable version of the page?
-	 * @return bool
-	 */
-	public function getIsPrintable() {
-		return $this->getOption( 'printable' );
-	}
-
-	/**
-	 * Parsing the printable version of the page?
-	 * @param bool|null $x New value (null is no change)
-	 * @return bool Old value
-	 */
-	public function setIsPrintable( $x ) {
-		return $this->setOptionLegacy( 'printable', $x );
-	}
-
-	/**
 	 * Transform wiki markup when saving the page?
 	 * @return bool
 	 */
@@ -732,6 +704,24 @@ class ParserOptions {
 	 */
 	public function setUseParsoid( bool $value = true ) {
 		$this->setOption( 'useParsoid', $value );
+	}
+
+	/**
+	 * Select the parser configured by $wgUseParsoidLinksUpdate, for a parse
+	 * whose output updates the links tables and other derived page metadata.
+	 * When that setting is null, the useParsoid option is left unchanged.
+	 *
+	 * @see MainConfigSchema::UseParsoidLinksUpdate
+	 * @internal Temporary, for use while $wgUseParsoidLinksUpdate exists
+	 * @since 1.47
+	 */
+	public function setUseParsoidForLinksUpdate(): void {
+		$useParsoidLinksUpdate = MediaWikiServices::getInstance()->getMainConfig()->get(
+			MainConfigNames::UseParsoidLinksUpdate
+		);
+		if ( $useParsoidLinksUpdate !== null ) {
+			$this->setUseParsoid( $useParsoidLinksUpdate );
+		}
 	}
 
 	/**
@@ -849,21 +839,6 @@ class ParserOptions {
 	 */
 	public function getSuppressTOC() {
 		return $this->getOption( 'suppressTOC' );
-	}
-
-	/**
-	 * Suppress generation of the table of contents.
-	 * Used when parsing "code" pages (like JavaScript) as wikitext
-	 * for backlink support and categories, but where we don't want
-	 * other metadata generated (like the table of contents).
-	 * @see T307691
-	 * @since 1.39
-	 * @deprecated since 1.42; just clear the metadata in the final
-	 *  parser output
-	 */
-	public function setSuppressTOC() {
-		wfDeprecated( __METHOD__, '1.42' );
-		$this->setOption( 'suppressTOC', true );
 	}
 
 	/**
@@ -1107,9 +1082,7 @@ class ParserOptions {
 	 * @return string TS::MW timestamp
 	 */
 	public function getTimestamp() {
-		if ( $this->mTimestamp === null ) {
-			$this->mTimestamp = wfTimestampNow();
-		}
+		$this->mTimestamp ??= wfTimestampNow();
 		return $this->mTimestamp;
 	}
 
@@ -1337,7 +1310,6 @@ class ParserOptions {
 				'preSaveTransform' => true,
 				'isPreview' => false,
 				'isSectionPreview' => false,
-				'printable' => false,
 				'allowUnsafeRawHtml' => true,
 				'wrapclass' => 'mw-parser-output',
 				'currentRevisionRecordCallback' => self::getDefaultRevisionCallback(),
@@ -1361,8 +1333,8 @@ class ParserOptions {
 				'variant' => null,
 			];
 
-			self::$cacheVaryingOptionsHash = self::$initialCacheVaryingOptionsHash;
-			self::$lazyOptions = self::$initialLazyOptions;
+			self::$cacheVaryingOptionsHash = self::INITIAL_CACHE_VARYING_OPTIONS_HASH;
+			self::$lazyOptions = self::INITIAL_LAZY_OPTIONS;
 
 			$hookRunner = new HookRunner( $services->getHookContainer() );
 			$hookRunner->onParserOptionsRegister(
@@ -1396,7 +1368,6 @@ class ParserOptions {
 		$expensiveParserFunctionLimit = $mainConfig->get( MainConfigNames::ExpensiveParserFunctionLimit );
 		$enableMagicLinks = $mainConfig->get( MainConfigNames::EnableMagicLinks );
 		$languageConverterFactory = $services->getLanguageConverterFactory();
-		$userOptionsLookup = $services->getUserOptionsLookup();
 		$contentLanguage = $services->getContentLanguage();
 		return self::$defaults + [
 			'interwikiMagic' => $interwikiMagic,
@@ -1423,9 +1394,6 @@ class ParserOptions {
 			'magicISBNLinks' => $enableMagicLinks['ISBN'] ?? false,
 			'magicPMIDLinks' => $enableMagicLinks['PMID'] ?? false,
 			'magicRFCLinks' => $enableMagicLinks['RFC'] ?? false,
-			// FIXME: [[T417514]] this can be removed once we've shown users find
-			// the CSS/JS thumbsize solution meets their needs.
-			'thumbsize' => $userOptionsLookup->getDefaultOption( 'thumbsize' ),
 			'userlang' => $contentLanguage,
 		];
 	}
@@ -1472,10 +1440,10 @@ class ParserOptions {
 		$this->options = $this->nullifyLazyOption( self::getDefaults() );
 
 		$this->mUser = $user;
-		$services = MediaWikiServices::getInstance();
-		$optionsLookup = $services->getUserOptionsLookup();
-		$this->options['thumbsize'] = $optionsLookup->getDefaultOption( 'thumbsize' );
 		$this->options['userlang'] = $lang;
+		$this->options['useParsoid'] = MediaWikiServices::getInstance()->getMainConfig()->get(
+			MainConfigNames::UseParsoidParser
+		);
 	}
 
 	/**
@@ -1744,7 +1712,7 @@ class ParserOptions {
 
 		$safe = true;
 		foreach ( $usedOptions as $option ) {
-			if ( empty( $inCacheKey[$option] ) && empty( self::$callbacks[$option] ) ) {
+			if ( empty( $inCacheKey[$option] ) && empty( self::CALLBACKS[$option] ) ) {
 				$v = $this->optionToString( $this->options[$option] ?? null );
 				$d = $this->optionToString( $defaults[$option] ?? null );
 				if ( $v !== $d ) {

@@ -12,7 +12,6 @@ use MediaWiki\ResourceLoader\LessVarFileModule;
 use MediaWiki\ResourceLoader\MessageBlobStore;
 use MediaWiki\ResourceLoader\ResourceLoader;
 use MediaWiki\Skin\SkinFactory;
-use MediaWiki\Tests\Unit\DummyServicesTrait;
 use RuntimeException;
 use Wikimedia\TestingAccessWrapper;
 
@@ -22,7 +21,6 @@ use Wikimedia\TestingAccessWrapper;
  * @covers \MediaWiki\ResourceLoader\FileModule
  */
 class FileModuleTest extends ResourceLoaderTestCase {
-	use DummyServicesTrait;
 
 	protected function setUp(): void {
 		parent::setUp();
@@ -38,6 +36,13 @@ class FileModuleTest extends ResourceLoaderTestCase {
 
 		// This test is not expected to query any database
 		$this->getServiceContainer()->disableStorage();
+	}
+
+	protected function tearDown(): void {
+		TestingAccessWrapper::newFromClass( ResourceLoader::class )
+			->isWindows = \DIRECTORY_SEPARATOR === '\\';
+
+		parent::tearDown();
 	}
 
 	private static function getModules() {
@@ -124,10 +129,8 @@ class FileModuleTest extends ResourceLoaderTestCase {
 
 	public function testGetScript() {
 		$localBasePath = __DIR__ . '/../../data/resourceloader';
-		$remoteBasePath = '/w';
 		$module = new FileModule( [
 			'localBasePath' => $localBasePath,
-			'remoteBasePath' => $remoteBasePath,
 			'scripts' => [ 'script-nosemi.js', 'script-comment.js' ],
 		] );
 		$module->setName( 'testing' );
@@ -141,8 +144,7 @@ class FileModuleTest extends ResourceLoaderTestCase {
 						'type' => 'script',
 						'filePath' => new FilePath(
 							'script-nosemi.js',
-							$localBasePath,
-							$remoteBasePath
+							$localBasePath
 						)
 					],
 					'script-comment.js' => [
@@ -151,8 +153,7 @@ class FileModuleTest extends ResourceLoaderTestCase {
 						'type' => 'script',
 						'filePath' => new FilePath(
 							'script-comment.js',
-							$localBasePath,
-							$remoteBasePath
+							$localBasePath
 						)
 					]
 				]
@@ -170,7 +171,6 @@ class FileModuleTest extends ResourceLoaderTestCase {
 		$ctx = $this->getResourceLoaderContext();
 		$module = new FileModule( [
 			'localBasePath' => __DIR__ . '/../../data/resourceloader',
-			'remoteBasePath' => '/w/something',
 			'styles' => [ 'simple.css' ],
 		] );
 		$module->setName( 'testing' );
@@ -178,7 +178,48 @@ class FileModuleTest extends ResourceLoaderTestCase {
 
 		$this->assertEquals(
 			[ 'all' => [
-				'/w/something/simple.css'
+				'/w/tests/phpunit/data/resourceloader/simple.css?b5e66'
+			] ],
+			$module->getStyleURLsForDebug( $ctx ),
+			'style urls'
+		);
+	}
+
+	/**
+	 * @covers \MediaWiki\ResourceLoader\FileModule
+	 * @covers \MediaWiki\ResourceLoader\ResourceLoader
+	 */
+	public function testGetURLsForDebug_customRemotesAndMixedSlashesOnWindows() {
+		// Simulate a wiki that:
+		// 1. uses Windows
+		// 2. sets $wgStyleDirectory outside MW_INSTALL_PATH
+		//    e.g. D:\Dev\mediawiki-skins and D:\Dev\mediawiki-core
+		// 3. sets $wgStyleDirectory in a way that mixes forward and backslash
+		//    e.g. "$IP/../mediawiki-skins" producing "D:\Dev\mediawiki-core/../mediawiki-skins"
+		TestingAccessWrapper::newFromClass( ResourceLoader::class )->isWindows = true;
+		$rl = new ResourceLoader(
+			$this->getServiceContainer()->getMainConfig(),
+			null,
+			null,
+			[
+				'loadScript' => '/w/load.php',
+				'remoteBasePaths' => [
+					realpath( __DIR__ . '/../..' ) . '\\data\\resourceloader' => '/test/data/rl',
+					MW_INSTALL_PATH => '/w'
+				],
+			]
+		);
+		$ctx = $this->getResourceLoaderContext( [], $rl );
+		$module = new FileModule( [
+			'localBasePath' => realpath( __DIR__ . '/../..' ) . '\\data/resourceloader/subdir',
+			'styles' => [ 'purple.css' ],
+		] );
+		$module->setName( 'testing' );
+		$module->setConfig( $ctx->getResourceLoader()->getConfig() );
+
+		$this->assertEquals(
+			[ 'all' => [
+				'/test/data/rl/subdir/purple.css'
 			] ],
 			$module->getStyleURLsForDebug( $ctx ),
 			'style urls'
@@ -223,7 +264,7 @@ class FileModuleTest extends ResourceLoaderTestCase {
 				'screen.less',
 				'screen-query.css',
 			],
-			array_map( 'basename', $module->getAllStyleFiles() )
+			array_map( basename( ... ), $module->getAllStyleFiles() )
 		);
 	}
 
@@ -336,6 +377,36 @@ class FileModuleTest extends ResourceLoaderTestCase {
 		);
 	}
 
+	public function testCssEmbedding() {
+		$testModule = new ResourceLoaderFileTestModule( [
+			'localBasePath' => __DIR__ . '/../../data/resourceloader',
+			'styles' => [ 'embedded.css' ],
+		] );
+		$testModule->setName( 'test' );
+
+		$expectedModule = new ResourceLoaderFileTestModule( [
+			'localBasePath' => __DIR__ . '/../../data/resourceloader',
+			'styles' => [ 'embedded-expected.css' ],
+		] );
+		$expectedModule->setName( 'expected' );
+
+		$context = $this->getResourceLoaderContext( [ 'lang' => 'en' ] );
+		$this->assertEquals(
+			$expectedModule->getStyles( $context ),
+			$testModule->getStyles( $context ),
+		);
+
+		$testModule = TestingAccessWrapper::newFromObject( $testModule );
+		$this->assertEquals(
+			[ __DIR__ . '/../../data/resourceloader/empty.svg' ],
+			array_unique( $testModule->localFileRefs )
+		);
+		$this->assertEquals(
+			[ __DIR__ . '/../../data/resourceloader/missing.svg' ],
+			$testModule->missingLocalFileRefs
+		);
+	}
+
 	/**
 	 * Test reading files from elsewhere than localBasePath using FilePath.
 	 *
@@ -348,7 +419,6 @@ class FileModuleTest extends ResourceLoaderTestCase {
 		$filePath = __DIR__ . '/../../data/rlfilepath';
 		$testModule = new FileModule( [
 			'localBasePath' => $basePath,
-			'remoteBasePath' => 'blahblah',
 			'styles' => new FilePath( 'style.css', $filePath, 'rlfilepath' ),
 			'skinStyles' => [
 				'vector' => new FilePath( 'skinStyle.css', $filePath, 'rlfilepath' ),
@@ -359,7 +429,6 @@ class FileModuleTest extends ResourceLoaderTestCase {
 		$testModule->setName( 'testModule' );
 		$expectedModule = new FileModule( [
 			'localBasePath' => $filePath,
-			'remoteBasePath' => 'rlfilepath',
 			'styles' => 'style.css',
 			'skinStyles' => [
 				'vector' => 'skinStyle.css',
@@ -535,6 +604,20 @@ class FileModuleTest extends ResourceLoaderTestCase {
 			] ]
 		];
 		yield 'packageFiles with different file name and a versionCallback' => [ $a, $b, false ];
+
+		$a = [
+			'packageFiles' => [
+				[ 'name' => 'init.js', 'content' => '// init' ],
+				[ 'name' => 'other.js', 'content' => '// other' ],
+			]
+		];
+		$b = [
+			'packageFiles' => [
+				[ 'name' => 'init.js', 'content' => '// init' ],
+				[ 'name' => 'other.js', 'main' => true, 'content' => '// other' ],
+			]
+		];
+		yield 'packageFiles with different main file' => [ $a, $b, false ];
 	}
 
 	/**
@@ -936,7 +1019,10 @@ class FileModuleTest extends ResourceLoaderTestCase {
 
 	public function testIndirectDependenciesUpdate() {
 		$context = $this->getResourceLoaderContext();
-		$tempDir = $this->getNewTempDirectory();
+		// Based on MediaWikiIntegrationTestCase::getNewTempDirectory
+		$tempDir = tempnam( __DIR__ . '/../../data/resourceloader', 'testIndirectDependenciesUpdate' );
+		unlink( $tempDir );
+		$this->addTmpFiles( $tempDir );
 		$moduleDir = "$tempDir/resources/mymodule";
 		mkdir( $moduleDir, 0777, true );
 		$this->setMwGlobals( 'IP', $tempDir );

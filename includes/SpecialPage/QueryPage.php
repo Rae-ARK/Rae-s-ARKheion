@@ -14,7 +14,6 @@ use MediaWiki\Config\Config;
 use MediaWiki\HookContainer\HookRunner;
 use MediaWiki\Html\Html;
 use MediaWiki\Http\HttpRequestFactory;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Output\OutputPage;
@@ -53,6 +52,7 @@ use MediaWiki\Specials\SpecialWantedFiles;
 use MediaWiki\Specials\SpecialWantedPages;
 use MediaWiki\Specials\SpecialWantedTemplates;
 use MediaWiki\Specials\SpecialWithoutInterwiki;
+use MediaWiki\Title\LinkTarget;
 use RuntimeException;
 use stdClass;
 use Wikimedia\Rdbms\DBError;
@@ -606,7 +606,11 @@ abstract class QueryPage extends SpecialPage {
 	}
 
 	/**
-	 * Run the query and return the result
+	 * Fetch the results from the configured external source
+	 *
+	 * The source returns a JSON list of rows. Each row needs qc_namespace,
+	 * qc_title and qc_value, and every qc_* field is returned without its
+	 * prefix (qc_to_title becomes to_title).
 	 *
 	 * @return IResultWrapper
 	 */
@@ -661,11 +665,15 @@ abstract class QueryPage extends SpecialPage {
 				}
 			}
 
-			$result[] = (object)[
-				'namespace' => $row['qc_namespace'],
-				'title' => $row['qc_title'],
-				'value' => $row['qc_value']
-			];
+			// Map every qc_* field to a row field without the prefix, so that pages
+			// with more fields (e.g. qc_to_title for querycachetwo) get them too.
+			$fields = [];
+			foreach ( $row as $field => $value ) {
+				if ( str_starts_with( $field, 'qc_' ) ) {
+					$fields[substr( $field, 3 )] = $value;
+				}
+			}
+			$result[] = (object)$fields;
 		}
 
 		return new FakeResultWrapper( $result );
@@ -1055,9 +1063,7 @@ abstract class QueryPage extends SpecialPage {
 	 * @return IConnectionProvider
 	 */
 	final protected function getDatabaseProvider(): IConnectionProvider {
-		if ( $this->databaseProvider === null ) {
-			$this->databaseProvider = MediaWikiServices::getInstance()->getConnectionProvider();
-		}
+		$this->databaseProvider ??= MediaWikiServices::getInstance()->getConnectionProvider();
 		return $this->databaseProvider;
 	}
 }

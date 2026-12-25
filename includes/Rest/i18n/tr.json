@@ -7,7 +7,9 @@
 			"HakanIST",
 			"Joseph",
 			"MuratTheTurkish",
+			"Rumixist",
 			"SaldırganSincap",
+			"Slickdaddy",
 			"Stonecy"
 		]
 	},
@@ -98,6 +100,7 @@
 	"rest-module-default": "Varsayılan Modül",
 	"rest-module-extra-routes-title": "MediaWiki REST API",
 	"rest-module-extra-routes-desc": "Bir modülle ilişkilendirilmemiş REST uç noktaları",
+	"rest-sandbox-server-production": "(Üretim)",
 	"rest-module-specs.v0-title": "Özellikler API'si",
 	"rest-module-specs.v0-desc": "Mevcut tüm modüller için keşif, özellikler ve şemalar sağlayan öz-belgeleme modülü.",
 	"rest-module-content.v1-title": "İçerik API'si",
@@ -287,6 +290,8 @@
 	"rest-property-desc-linterror-dsr": "İlgili DOM kaynak aralığı hakkında bilgi. Dizi her zaman sırasıyla şunları içerir: başlangıç konumu, bitiş konumu, açılış etiketi genişliği ve kapanış etiketi genişliği.",
 	"rest-property-desc-linterror-templateinfo": "Hangi şablonun işlendiği hakkında bilgi",
 	"rest-property-desc-linterror-params": "Lint hatası türüne özgü ek bilgi",
+	"rest-property-desc-templateinfo-name": "Şablon adı",
+	"rest-property-desc-transform-html-body": "HTML içeriği",
 	"rest-endpoint-summ-get-page-history": "Sayfa geçmişini al",
 	"rest-endpoint-summ-get-page-history-counts": "Sayfa geçmişi sayılarını al",
 	"rest-endpoint-summ-get-revision-compare": "Revizyonları karşılaştır",
@@ -314,10 +319,6 @@
 	"rest-endpoint-summ-post-transform-html-to-wikitext": "HTML'yi vikimetne dönüştür",
 	"rest-requestheader-desc-acceptlanguage": "İstemcinin tercih ettiği doğal dil ve yerel ayar.",
 	"rest-requestheader-desc-contenttype": "Herhangi bir içerik kodlaması uygulanmadan önce bir kaynağın orijinal ortam türünü gösterir.",
-	"rest-requestheader-desc-cookie": "Sunucuların istemci tarayıcısında durum bilgisi saklamasına olanak tanır.",
-	"rest-requestheader-desc-authorization": "Bir kullanıcı aracısını sunucuyla kimlik doğrulaması yapan kimlik bilgilerini sağlar.",
-	"rest-requestheader-desc-xrequestid": "Dağıtık sistemlerde HTTP isteklerinin izlenmesini ve ilişkilendirilmesini sağlar.",
-	"rest-requestheader-desc-useragent": "Web sunucularına uygulamayı, işletim sistemini ve satıcıyı tanımlayan bir karakteristik dize gönderir.",
 	"rest-requestheader-desc-ifmatch": "Bir isteği koşullu hale getirir, istenen eylemin yalnızca kaynak belirli bir ETag değeriyle eşleştiğinde gerçekleştirilmesini sağlar.",
 	"rest-endpoint-desc-get-sitemap-index": "Site haritası içindeki kullanılabilir sayfaların XML listesini döndürür.",
 	"rest-endpoint-summ-get-sitemap-index": "Site haritası sayfalarının listesini al",
@@ -335,7 +336,6 @@
 	"rest-responseheader-desc-location": "İki temel amaç için bir hedef URL gösterir: yönlendirme ve yeni oluşturulan bir kaynağın konumunu tanımlama.",
 	"rest-openapispec-genericerrorresponse-desc": "Genel hata yanıtı. Mesaj, hata hakkında daha fazla ayrıntı sağlayacaktır.",
 	"rest-openapispec-genericerrorresponse-property-desc-httpCode": "Hata yanıtının HTTP durum kodu.",
-	"rest-openapispec-genericerrorresponse-property-desc-httpMessage": "Hata yanıtının HTTP durum mesajı.",
 	"rest-openapispec-genericerrorresponse-property-desc-message": "Mesaj çevirileri mevcut olmadığında kullanışlı, insan tarafından okunabilir bir hata mesajı",
 	"rest-openapispec-genericerrorresponse-property-desc-messageTranslations": "Bunları kullanabilen istemciler için dil kodlarından insan tarafından okunabilir hata mesajlarına bir eşleme."
 }

@@ -17,6 +17,7 @@ use MediaWiki\MediaWikiServices;
 use MediaWiki\Shell\Shell;
 use RuntimeException;
 use Wikimedia\FileBackend\FileBackend;
+use Wikimedia\Http\HttpHeader;
 use Wikimedia\Minify\CSSMin;
 
 /**
@@ -186,7 +187,10 @@ class Image {
 	 */
 	protected function getLocalPath( $path ) {
 		if ( $path instanceof FilePath ) {
-			return $path->getLocalPath();
+			if ( $path->getLocalBasePath() !== null ) {
+				return $path->getLocalBasePath() . '/' . $path->getPath();
+			}
+			$path = $path->getPath();
 		}
 
 		return "{$this->basePath}/$path";
@@ -333,10 +337,10 @@ class Image {
 		$mime = $this->getMimeType( $format );
 		$filename = $this->getName() . '.' . $this->getExtension( $format );
 
-		header( 'Content-Type: ' . $mime );
-		header( 'Content-Disposition: ' .
+		HttpHeader::send( 'Content-Type: ' . $mime );
+		HttpHeader::send( 'Content-Disposition: ' .
 			FileBackend::makeContentDisposition( 'inline', $filename ) );
-		header( 'Access-Control-Allow-Origin: *' );
+		HttpHeader::send( 'Access-Control-Allow-Origin: *' );
 	}
 
 	/**

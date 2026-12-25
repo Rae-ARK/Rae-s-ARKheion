@@ -130,11 +130,11 @@ codex:
   license: GPL-2.0+
   homepage: https://doc.wikimedia.org/codex/
   authors: Design System team, Wikimedia Foundation
-  version: 2.6.2
-  purl: pkg:npm/@wikimedia/codex@2.6.2
+  version: 2.9.0
+  purl: pkg:npm/@wikimedia/codex@2.9.0
   type: tar
-  src: https://registry.npmjs.org/@wikimedia/codex/-/codex-2.6.2.tgz
-  integrity: sha384-HvNXsvELMKhfTtZdyVA6rX+e7c0K7r6oafn/S5pfi55WDoygWLI7py1Yf5JJkPTj
+  src: https://registry.npmjs.org/@wikimedia/codex/-/codex-2.9.0.tgz
+  integrity: sha384-WGnRbkRp64F9STYpFr6zmWJ9rr8IvgWZpsb2P568tBtvkcaAi7KCTWIex6k+Q+64
   dest:
     package/dist/codex.cjs:
     package/dist/codex.js:
@@ -151,11 +151,11 @@ codex-design-tokens:
   license: GPL-2.0+
   homepage: https://doc.wikimedia.org/codex/
   authors: Design System team, Wikimedia Foundation
-  version: 2.6.2
-  purl: pkg:npm/@wikimedia/codex-design-tokens@2.6.2
+  version: 2.9.0
+  purl: pkg:npm/@wikimedia/codex-design-tokens@2.9.0
   type: tar
-  src: https://registry.npmjs.org/@wikimedia/codex-design-tokens/-/codex-design-tokens-2.6.2.tgz
-  integrity: sha384-VcJ9xpuA3oQkK56CecQluLlT3ZX/SBIp8G8uN2I0ltNJlB+aSySIQ7JI+yUPFTu/
+  src: https://registry.npmjs.org/@wikimedia/codex-design-tokens/-/codex-design-tokens-2.9.0.tgz
+  integrity: sha384-RkjZ/94tuM2h3tETvvZDH+CIRlP8/6s6XKFxoCi2irqN1ycxtMDL1oZ3lObb4/hU
   dest:
     package/dist/theme-*.less:
     package/dist/theme-wikimedia-ui-root.css:
@@ -167,59 +167,15 @@ codex-icons:
   license: MIT
   homepage: https://doc.wikimedia.org/codex/
   authors: Design System team, Wikimedia Foundation
-  version: 2.6.2
-  purl: pkg:npm/@wikimedia/codex-icons@2.6.2
+  version: 2.9.0
+  purl: pkg:npm/@wikimedia/codex-icons@2.9.0
   type: tar
-  src: https://registry.npmjs.org/@wikimedia/codex-icons/-/codex-icons-2.6.2.tgz
-  integrity: sha384-bCGXMlhaXjyoEsYRJed1ezrgrHedbcw2Oc87rwHQKMFT/jnuoeVj/j7yXr82zoKy
+  src: https://registry.npmjs.org/@wikimedia/codex-icons/-/codex-icons-2.9.0.tgz
+  integrity: sha384-omklLJOylcezG4Jvs+BEgm4PljeuxACnbTJzVwJiSRLqIRbfnBK3NbAIN2d9g6TB
   dest:
     package/dist/codex-icons.json:
     package/dist/codex-icon-paths.less:
     package/LICENSE:
-    package/README.md:
-
-url:
-  license: MIT
-  homepage: https://github.com/mrhenry/polyfill-library
-  authors: Financial Times
-  version: 3.111.0-0ece79ce32
-  purl: pkg:github/mrhenry/polyfill-library@0ece79ce32
-  type: multi-file
-  files:
-    URL.js:
-      src: https://raw.githubusercontent.com/mrhenry/polyfill-library/0ece79ce32/polyfills/URL/polyfill.js
-      integrity: sha384-ZAFKMtnv4166IfCOoSoxGM1b4JQx/njgDOWwnaSQPESHAqvjE0e5gXmYBYyjQEl8
-    URL-toJSON.js:
-      src: https://raw.githubusercontent.com/mrhenry/polyfill-library/0ece79ce32/polyfills/URL/prototype/toJSON/polyfill.js
-      integrity: sha384-Fy884Llzghu/2ag7WG9GtW4BhSprpT9ZdbSKfetBSoD7V6VW1AE5hx1PA0LXVqlC
-    LICENSE.md:
-      src: https://raw.githubusercontent.com/mrhenry/polyfill-library/0ece79ce32/LICENSE.md
-      integrity: sha384-kXXDJ+mVdRawUrEAkIAPr1Lz40TzWjVxllGDCxB9+fHcLXtNsSYrKIvzNgTBF+En
-
-fetch-polyfill:
-  license: MIT
-  homepage: https://github.com/github/fetch#readme
-  authors: GitHub, Inc.
-  version: 3.6.2
-  type: tar
-  src: https://registry.npmjs.com/whatwg-fetch/-/whatwg-fetch-3.6.2.tgz
-  integrity: sha384-MKKGEwKprHZSo8G05laATm+iES1Lbsp/Dy7riDibahMr2TyJS7HClsxKjcGk+3FJ
-  dest:
-    package/dist/fetch.umd.js:
-    package/LICENSE:
-    package/README.md:
-
-intersection-observer:
-  license: Apache-2.0
-  homepage: https://github.com/GoogleChromeLabs/intersection-observer
-  authors: Philip Walton
-  version: 0.12.0
-  purl: pkg:npm/intersection-observer@0.12.0
-  type: tar
-  src: https://registry.npmjs.org/intersection-observer/-/intersection-observer-0.12.0.tgz
-  integrity: sha384-zCaiM7krKokKgwmrn87MtEtBUfsddhfofL0x+6KiGr+nHRa4b/ZdcfkBUSEtuEUw
-  dest:
-    package/intersection-observer.js:
     package/README.md:
 
 jquery:
@@ -350,11 +306,11 @@ ooui:
   license: MIT
   homepage: https://www.mediawiki.org/wiki/OOUI
   authors: OOUI Team and other contributors
-  version: 0.54.1
-  purl: pkg:npm/oojs-ui@0.54.1
+  version: 0.54.3
+  purl: pkg:npm/oojs-ui@0.54.3
   type: tar
-  src: https://registry.npmjs.org/oojs-ui/-/oojs-ui-0.54.1.tgz
-  integrity: sha384-t09MDC/ETbTSBv8PPKRH8LO7gOoo6qRDiQkMGnHlRPfFrjbDIdLDM1auO5novL4c
+  src: https://registry.npmjs.org/oojs-ui/-/oojs-ui-0.54.3.tgz
+  integrity: sha384-Vr/O0KiZ1VWdXq6wlUwtwNIS1tfO8AMdzYqlaM5dx+UK5gHMNIEiIeeup0mZQlIh
 
   dest:
     # Main stuff
@@ -406,11 +362,11 @@ pinia:
   license: MIT
   homepage: https://pinia.vuejs.org
   authors: Eduardo San Martin Morote
-  version: 3.0.4
-  purl: pkg:npm/pinia@3.0.4
+  version: 4.1.0
+  purl: pkg:npm/pinia@4.1.0
   type: tar
-  src: https://registry.npmjs.org/pinia/-/pinia-3.0.4.tgz
-  integrity: sha512-l7pqLUFTI/+ESXn6k3nu30ZIzW5E2WZF/LaHJEpoq6ElcLD+wduZoB2kBN19du6K/4FDpPMazY2wJr+IndBtQw==
+  src: https://registry.npmjs.org/pinia/-/pinia-4.1.0.tgz
+  integrity: sha512-+5/HMuVjYQfKlCD5xQ7zfXn1xUzYFEa7pd0DQK5SaMfZCaFRTHlaH/c02N1FoGOdlzSiwf5EOPgJx//1QDw6gw==
   dest:
     package/README.md:
     package/LICENSE:
@@ -421,16 +377,16 @@ qunitjs:
   license: MIT
   homepage: https://qunitjs.com
   authors: OpenJS Foundation and other contributors
-  version: 2.24.1
+  version: 3.0.0
   type: multi-file
   # Integrity from link modals at https://code.jquery.com/qunit/
   files:
     qunit.js:
-      src: https://code.jquery.com/qunit/qunit-2.24.1.js
-      integrity: sha256-YEdd4wYuxAQiI/6o35EYhVnRPryAlednh23dKtVxrZI=
+      src: https://code.jquery.com/qunit/qunit-3.0.0.js
+      integrity: sha256-T7E6vOlnRQqZTgx++WP2SDnXLn9Sw//4X8IenbRdECE=
     qunit.css:
-      src: https://code.jquery.com/qunit/qunit-2.24.1.css
-      integrity: sha256-EfwMSDkbaZPDKJNr29GUv+yTN8LvtHkmXIadx60UKrI=
+      src: https://code.jquery.com/qunit/qunit-3.0.0.css
+      integrity: sha256-0lSV3cQfcWR/1XGtWSlKiIfdnIkyY8RGPpueGYQx100=
 
 sinonjs:
   license: BSD-3-Clause
@@ -448,30 +404,16 @@ vue:
   license: MIT
   homepage: https://vuejs.org/
   authors: Yuxi (Evan) You
-  version: 3.5.13
-  purl: pkg:npm/vue@3.5.13
+  version: 3.5.45
+  purl: pkg:npm/vue@3.5.45
   type: tar
-  src: https://registry.npmjs.org/vue/-/vue-3.5.13.tgz
-  integrity: sha384-+0bU8/XSlZlbtiI2pM86YfxHl9QAVK5XQUByFz0bNM87zV7gdekl7B+rx9axKREU
+  src: https://registry.npmjs.org/vue/-/vue-3.5.45.tgz
+  integrity: sha384-Mc69DPtyXUg+dpaU3sbPczIpIbBuYTHwjF83jXG8Hm9f0YMgguPeuzFZa2vUt3Y1
   dest:
     package/README.md:
     package/LICENSE:
     package/dist/vue.global.js:
     package/dist/vue.global.prod.js:
-
-vue-devtools-api:
-  license: MIT
-  homepage: https://github.com/vuejs/devtools#readme
-  authors: webfansplz
-  version: 8.1.3
-  purl: pkg:npm/@vue/devtools-api@8.1.3
-  type: tar
-  src: https://registry.npmjs.org/@vue/devtools-api/-/devtools-api-8.1.3.tgz
-  integrity: sha512-73NMCvxXh8Hyozc/jiwqTFWVcCMyi11U1zmrq4DoukQJnuo8JHt6FsNu4HdeUDa8SpIp5vb7Q22GWgIq0efsXg==
-  dest:
-    package/LICENSE:
-    package/README.md:
-    package/dist/vue-devtools-api.global.js:
 
 vue-test-utils:
    license: MIT
@@ -491,15 +433,29 @@ vue-compiler-dom:
   license: MIT
   homepage: https://vuejs.org/
   authors: Yuxi (Evan) You
-  version: 3.5.13
-  purl: pkg:npm/@vue/compiler-dom@3.5.13
+  version: 3.5.45
+  purl: pkg:npm/@vue/compiler-dom@3.5.45
   type: tar
-  src: https://registry.npmjs.org/@vue/compiler-dom/-/compiler-dom-3.5.13.tgz
-  integrity: sha512-ZOJ46sMOKUjO3e94wPdCzQ6P1Lx/vhp2RSvfaab88Ajexs0AHeV0uasYhi99WPaogmBlRHNRuly8xV75cNTMDA==
+  src: https://registry.npmjs.org/@vue/compiler-dom/-/compiler-dom-3.5.45.tgz
+  integrity: sha512-LbP2d19GSOYGPmvMBBCVJVlv7TKtjM1Cfeyu3cYia720pknZP+1cLX7H5MVatvruT6MuJhiPuNbQBW/MDn/EwA==
   dest:
     package/README.md:
     package/LICENSE:
     package/dist/compiler-dom.global.js:
+
+vue-router:
+  license: MIT
+  homepage: https://router.vuejs.org/
+  authors: Eduardo San Martin Morote
+  version: 4.5.1
+  purl: pkg:npm/vue-router@4.5.1
+  type: tar
+  src: https://registry.npmjs.org/vue-router/-/vue-router-4.5.1.tgz
+  integrity: sha384-LVdq0Rz82jTKL/S2qmeiDVaMLUxXx2mfj7j71jp4b5lPnMmrS11UGvYD2olgHCYl
+  dest:
+    package/LICENSE:
+    package/dist/vue-router.global.js:
+    package/dist/vue-router.global.prod.js:
 
 vuex:
   license: MIT

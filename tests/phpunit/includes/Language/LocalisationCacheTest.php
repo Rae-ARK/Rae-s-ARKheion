@@ -2,12 +2,11 @@
 
 namespace MediaWiki\Tests\Language;
 
-use LCStoreStaticArray;
 use MediaWiki\Language\Dependency\FileDependency;
+use MediaWiki\Language\LCStoreStaticArray;
 use MediaWiki\Language\LocalisationCache;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Tests\Mocks\Language\MockLocalisationCacheTrait;
-use MediaWiki\Tests\Unit\DummyServicesTrait;
 use MediaWikiIntegrationTestCase;
 use UnexpectedValueException;
 use Wikimedia\Leximorph\Provider\PluralRules as LeximorphPluralRulesProvider;
@@ -20,7 +19,6 @@ use Wikimedia\TestingAccessWrapper;
  * @author Niklas Laxström
  */
 class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
-	use DummyServicesTrait;
 	use MockLocalisationCacheTrait;
 
 	public function testPluralRulesFallback() {
@@ -94,7 +92,7 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 
 		// first, recache the l10n cache and test it
 		$lc = $this->getMockLocalisationCache( [], [
-			'ExtensionMessagesFiles' => [
+			MainConfigNames::ExtensionMessagesFiles => [
 				__METHOD__ => "$IP/tests/phpunit/data/localisationcache/ExtensionMessagesFiles.php",
 			]
 		] );
@@ -103,7 +101,7 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 
 		// then, make another l10n cache sharing the first one’s LCStore and test that (T343375)
 		$lc = $this->getMockLocalisationCache( [], [
-			'ExtensionMessagesFiles' => [
+			MainConfigNames::ExtensionMessagesFiles => [
 				__METHOD__ => "$IP/tests/phpunit/data/localisationcache/ExtensionMessagesFiles.php",
 			]
 		] );
@@ -116,7 +114,7 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 		global $IP;
 
 		$lc = $this->getMockLocalisationCache( [], [
-			'TranslationAliasesDirs' => [
+			MainConfigNames::TranslationAliasesDirs => [
 				__METHOD__ => "$IP/tests/phpunit/data/localisationcache/translation-alias/"
 			]
 		] );
@@ -296,13 +294,14 @@ class LocalisationCacheTest extends MediaWikiIntegrationTestCase {
 
 		$code = 'xx';
 		$store->startWrite( $code );
+		// This will fail due to the unserialize() filter, but it lets us test invalid types anyway
 		$store->set( 'deps', [ new \stdClass() ] );
 		$store->set( 'list', [] );
 		$store->set( 'preload', [] );
 		$store->finishWrite();
 
 		$this->assertTrue( $lc->isExpired( $code ) );
-		$this->assertSame( 'stdClass is not a subtype of CacheDependency', $lc->getExpiredReason( $code ) );
+		$this->assertSame( '__PHP_Incomplete_Class is not a subtype of CacheDependency', $lc->getExpiredReason( $code ) );
 	}
 
 	public function testIsExpiredDependencyExpiredReason(): void {

@@ -13,13 +13,14 @@ use MediaWiki\Language\Language;
 use MediaWiki\Language\MessageLocalizer;
 use MediaWiki\Language\RawMessage;
 use MediaWiki\Language\SimpleLocalizationContext;
+use MediaWiki\Logging\LogPage;
 use MediaWiki\Logging\ManualLogEntry;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Message\Message;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Permissions\PermissionStatus;
+use MediaWiki\Permissions\SimpleAuthority;
 use MediaWiki\Permissions\UltimateAuthority;
-use MediaWiki\RevisionDelete\RevDelLogList;
 use MediaWiki\Skin\Skin;
 use MediaWiki\SpecialPage\SpecialPage;
 use MediaWiki\Status\Status;
@@ -297,7 +298,7 @@ class ChangeTags {
 		$tags = array_values( $tags );
 		$count = count( $tags );
 		$status = Status::newFatal( ( $count > 1 ) ? $msgMulti : $msgOne,
-			Message::listParam( $tags ), $count );
+			Message::listParam( array_map( wfEscapeWikiText( ... ), $tags ) ), $count );
 		$status->value = $tags;
 		return $status;
 	}
@@ -399,13 +400,6 @@ class ChangeTags {
 	): Status {
 		if ( !$performer->isDefinitelyAllowed( 'changetags' ) ) {
 			return Status::newFatal( 'tags-update-no-permission' );
-		}
-
-		if ( $performer->getBlock() && $performer->getBlock()->isSitewide() ) {
-			return Status::newFatal(
-				'tags-update-blocked',
-				$performer->getUser()->getName()
-			);
 		}
 
 		$changeTagsStore = MediaWikiServices::getInstance()->getChangeTagsStore();
@@ -523,25 +517,27 @@ class ChangeTags {
 		$logEntry->setComment( $reason );
 
 		// find the appropriate target page
+		$target = null;
 		if ( $rev_id ) {
 			$revisionRecord = MediaWikiServices::getInstance()
 				->getRevisionLookup()
 				->getRevisionById( $rev_id );
-			if ( $revisionRecord ) {
-				$logEntry->setTarget( $revisionRecord->getPageAsLinkTarget() );
-			}
+			$target = $revisionRecord?->getPageAsLinkTarget();
 		} elseif ( $log_id ) {
-			// This function is from revision deletion logic and has nothing to do with
-			// change tags, but it appears to be the only other place in core where we
-			// perform logged actions on log items.
-			$logEntry->setTarget( RevDelLogList::suggestTarget( null, [ $log_id ] ) );
+			$target = LogPage::getSpecialLogTitleForIds( [ $log_id ] );
 		}
 
-		if ( !$logEntry->getTarget() ) {
+		if ( $target === null ) {
 			// target is required, so we have to set something
-			$logEntry->setTarget( SpecialPage::getTitleFor( 'Tags' ) );
+			$target = SpecialPage::getTitleFor( 'Tags' );
 		}
+		$logEntry->setTarget( $target );
 
+		// Filter out any tag that is not publicly viewable, as we don't want to expose them in the public log
+		$initialTags = $changeTagsStore->filterViewableTags(
+			$initialTags,
+			new SimpleAuthority( $performer->getUser(), [] )
+		);
 		$logParams = [
 			'4::revid' => $rev_id,
 			'5::logid' => $log_id,
@@ -596,6 +592,22 @@ class ChangeTags {
 	}
 
 	/**
+	 * Check if the performer has a sitewide block.
+	 *
+	 * @param Authority $performer
+	 * @param bool $isSubmit Whether the performer submits the action. If true, a side effects,
+	 *   such as materialization of deferred blocks will happen.
+	 * @return bool
+	 */
+	private static function isBlockedSitewide( Authority $performer, bool $isSubmit ): bool {
+		$services = MediaWikiServices::getInstance();
+		return (bool)$services->getDeferredBlockMaterializer()->getBlockForSitewide(
+			$services->getUserFactory()->newFromAuthority( $performer ),
+			$isSubmit
+		);
+	}
+
+	/**
 	 * Is it OK to allow the user to activate this tag?
 	 *
 	 * @param string $tag Tag that you are interested in activating
@@ -605,12 +617,16 @@ class ChangeTags {
 	 * @since 1.25
 	 */
 	public static function canActivateTag( string $tag, ?Authority $performer = null ) {
+		return self::canActivateTagInternal( $tag, $performer, false );
+	}
+
+	private static function canActivateTagInternal( string $tag, ?Authority $performer, bool $materialize ): Status {
 		$changeTagsStore = MediaWikiServices::getInstance()->getChangeTagsStore();
 		if ( $performer !== null ) {
 			if ( !$performer->isAllowed( 'managechangetags' ) ) {
 				return Status::newFatal( 'tags-manage-no-permission' );
 			}
-			if ( $performer->getBlock() && $performer->getBlock()->isSitewide() ) {
+			if ( self::isBlockedSitewide( $performer, $materialize ) ) {
 				return Status::newFatal(
 					'tags-manage-blocked',
 					$performer->getUser()->getName()
@@ -658,7 +674,7 @@ class ChangeTags {
 		bool $ignoreWarnings = false, array $logEntryTags = []
 	) {
 		// are we allowed to do this?
-		$result = self::canActivateTag( $tag, $performer );
+		$result = self::canActivateTagInternal( $tag, $performer, true );
 		if ( $ignoreWarnings ? !$result->isOK() : !$result->isGood() ) {
 			$result->value = null;
 			return $result;
@@ -683,12 +699,16 @@ class ChangeTags {
 	 * @since 1.25
 	 */
 	public static function canDeactivateTag( string $tag, ?Authority $performer = null ) {
+		return self::canDeactivateTagInternal( $tag, $performer, false );
+	}
+
+	private static function canDeactivateTagInternal( string $tag, ?Authority $performer, bool $materialize ): Status {
 		$changeTagsStore = MediaWikiServices::getInstance()->getChangeTagsStore();
 		if ( $performer !== null ) {
 			if ( !$performer->isAllowed( 'managechangetags' ) ) {
 				return Status::newFatal( 'tags-manage-no-permission' );
 			}
-			if ( $performer->getBlock() && $performer->getBlock()->isSitewide() ) {
+			if ( self::isBlockedSitewide( $performer, $materialize ) ) {
 				return Status::newFatal(
 					'tags-manage-blocked',
 					$performer->getUser()->getName()
@@ -728,7 +748,7 @@ class ChangeTags {
 		bool $ignoreWarnings = false, array $logEntryTags = []
 	) {
 		// are we allowed to do this?
-		$result = self::canDeactivateTag( $tag, $performer );
+		$result = self::canDeactivateTagInternal( $tag, $performer, true );
 		if ( $ignoreWarnings ? !$result->isOK() : !$result->isGood() ) {
 			$result->value = null;
 			return $result;
@@ -791,13 +811,23 @@ class ChangeTags {
 	 * @since 1.25
 	 */
 	public static function canCreateTag( $tag, ?Authority $performer = null ) {
+		return self::canCreateTagInternal( $tag, $performer, false );
+	}
+
+	/**
+	 * @param string $tag
+	 * @param Authority|null $performer
+	 * @param bool $materialize
+	 * @return Status
+	 */
+	private static function canCreateTagInternal( $tag, ?Authority $performer, bool $materialize ): Status {
 		$user = null;
 		$services = MediaWikiServices::getInstance();
 		if ( $performer !== null ) {
 			if ( !$performer->isAllowed( 'managechangetags' ) ) {
 				return Status::newFatal( 'tags-manage-no-permission' );
 			}
-			if ( $performer->getBlock() && $performer->getBlock()->isSitewide() ) {
+			if ( self::isBlockedSitewide( $performer, $materialize ) ) {
 				return Status::newFatal(
 					'tags-manage-blocked',
 					$performer->getUser()->getName()
@@ -850,7 +880,7 @@ class ChangeTags {
 		bool $ignoreWarnings = false, array $logEntryTags = []
 	) {
 		// are we allowed to do this?
-		$result = self::canCreateTag( $tag, $performer );
+		$result = self::canCreateTagInternal( $tag, $performer, true );
 		if ( $ignoreWarnings ? !$result->isOK() : !$result->isGood() ) {
 			$result->value = null;
 			return $result;
@@ -877,6 +907,15 @@ class ChangeTags {
 	 * @since 1.25
 	 */
 	public static function canDeleteTag( string $tag, ?Authority $performer = null, int $flags = 0 ) {
+		return self::canDeleteTagInternal( $tag, $performer, $flags, false );
+	}
+
+	private static function canDeleteTagInternal(
+		string $tag,
+		?Authority $performer,
+		int $flags,
+		bool $materialize
+	): Status {
 		$user = null;
 		$services = MediaWikiServices::getInstance();
 		$changeTagsStore = $services->getChangeTagsStore();
@@ -884,7 +923,7 @@ class ChangeTags {
 			if ( !$performer->isAllowed( 'deletechangetags' ) ) {
 				return Status::newFatal( 'tags-delete-no-permission' );
 			}
-			if ( $performer->getBlock() && $performer->getBlock()->isSitewide() ) {
+			if ( self::isBlockedSitewide( $performer, $materialize ) ) {
 				return Status::newFatal(
 					'tags-manage-blocked',
 					$performer->getUser()->getName()
@@ -948,7 +987,7 @@ class ChangeTags {
 	) {
 		$changeTagsStore = MediaWikiServices::getInstance()->getChangeTagsStore();
 		// are we allowed to do this?
-		$result = self::canDeleteTag( $tag, $performer );
+		$result = self::canDeleteTagInternal( $tag, $performer, 0, true );
 		if ( $ignoreWarnings ? !$result->isOK() : !$result->isGood() ) {
 			$result->value = null;
 			return $result;

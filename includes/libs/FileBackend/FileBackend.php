@@ -26,6 +26,7 @@ use StatusValue;
 use Wikimedia\FileBackend\FSFile\FSFile;
 use Wikimedia\FileBackend\FSFile\TempFSFile;
 use Wikimedia\FileBackend\FSFile\TempFSFileFactory;
+use Wikimedia\Http\HttpHeader;
 use Wikimedia\LockManager\LockManager;
 use Wikimedia\LockManager\NullLockManager;
 use Wikimedia\LockManager\ScopedLock;
@@ -216,7 +217,7 @@ abstract class FileBackend implements LoggerAwareInterface {
 			? (int)$config['concurrency']
 			: 50;
 		$this->obResetFunc = $config['obResetFunc'] ?? self::resetOutputBufferTheDefaultWay( ... );
-		$this->headerFunc = $config['headerFunc'] ?? header( ... );
+		$this->headerFunc = $config['headerFunc'] ?? HttpHeader::send( ... );
 		$this->asyncHandler = $config['asyncHandler'] ?? null;
 		$this->streamerOptions = [
 			'obResetFunc' => $this->obResetFunc,
@@ -307,6 +308,10 @@ abstract class FileBackend implements LoggerAwareInterface {
 	/**
 	 * Get an explanatory message if this backend is read-only
 	 *
+	 * You can temporarily disable uploads and other file writes via
+	 * `$wgFileBackends[]['readOnly']`, `$wgReadOnly`, or `$wgReadOnlyFile`.
+	 *
+	 * @see FileBackendGroup::register
 	 * @return string|bool Returns false if the backend is not read-only
 	 */
 	final public function getReadOnlyReason() {
@@ -478,7 +483,8 @@ abstract class FileBackend implements LoggerAwareInterface {
 	 *   - b) predicted operation errors occurred and 'force' was not set
 	 *
 	 * @param array[] $ops List of operations to execute in order
-	 * @phan-param array<int,array{ignoreMissingSource?:bool,overwrite?:bool,overwriteSame?:bool,headers?:bool}> $ops
+	 * @phpcs:ignore Generic.Files.LineLength
+	 * @phan-param array<int,array{op:string,src?:string,dst?:string,content?:string,ignoreMissingSource?:bool,overwrite?:bool,overwriteSame?:bool,headers?:array<string,string>}> $ops
 	 * @param array $opts Batch operation options
 	 * @phpcs:ignore Generic.Files.LineLength
 	 * @phan-param array{force?:bool,nonLocking?:bool,parallelize?:bool,bypassReadOnly?:bool,preserveCache?:bool} $opts
@@ -1642,6 +1648,17 @@ abstract class FileBackend implements LoggerAwareInterface {
 		}
 
 		return $ext;
+	}
+
+	/**
+	 * Get the file name from a storage path
+	 *
+	 * @since 1.47
+	 */
+	final public static function fileNameFromPath( string $path ): string {
+		$slashPos = strrpos( $path, '/' );
+		$fileName = $slashPos === false ? $path : substr( $path, $slashPos + 1 );
+		return rawurldecode( $fileName );
 	}
 
 	/**

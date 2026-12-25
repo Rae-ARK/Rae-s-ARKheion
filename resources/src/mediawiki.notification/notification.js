@@ -119,7 +119,7 @@
 		}
 
 		if ( options.classes ) {
-			// eslint-disable-next-line mediawiki/class-doc
+
 			$notification.addClass( options.classes );
 		}
 
@@ -214,11 +214,11 @@
 					if ( notif && notif.isOpen ) {
 						// Detach from render flow with position absolute so that the new tag can
 						// occupy its space instead.
+						// Use the `.width()` setter, because it adjusts the value for
+						// `box-sizing: border-box`. `.css()` does not.
 						notif.$notification
-							.css( {
-								position: 'absolute',
-								width: notif.$notification.width()
-							} )
+							.width( notif.$notification.width() )
+							.css( 'position', 'absolute' )
 							.css( notif.$notification.position() )
 							.addClass( 'mw-notification-replaced' );
 						notif.close();
@@ -559,6 +559,7 @@
 		 *
 		 * @memberof mw.notification
 		 * @type {number}
+		 * @default 3
 		 */
 		autoHideLimit: 3
 	};

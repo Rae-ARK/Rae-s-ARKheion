@@ -6,7 +6,9 @@ use MediaWiki\CommentStore\CommentStoreComment;
 use MediaWiki\Config\ServiceOptions;
 use MediaWiki\Content\Content;
 use MediaWiki\Content\ContentHandler;
+use MediaWiki\Content\CssContent;
 use MediaWiki\Content\JavaScriptContent;
+use MediaWiki\Content\JsonContent;
 use MediaWiki\Content\TextContent;
 use MediaWiki\Content\TextContentHandler;
 use MediaWiki\Content\WikitextContent;
@@ -14,7 +16,6 @@ use MediaWiki\Content\WikitextContentHandler;
 use MediaWiki\Deferred\DeferredUpdates;
 use MediaWiki\Deferred\LinksUpdate\LinksUpdate;
 use MediaWiki\Deferred\MWCallableUpdate;
-use MediaWiki\Edit\ParsoidRenderID;
 use MediaWiki\Logging\LogPage;
 use MediaWiki\Logging\ManualLogEntry;
 use MediaWiki\MainConfigNames;
@@ -22,8 +23,8 @@ use MediaWiki\Message\Message;
 use MediaWiki\Page\Event\PageLatestRevisionChangedEvent;
 use MediaWiki\Page\PageIdentity;
 use MediaWiki\Page\PageIdentityValue;
-use MediaWiki\Page\ParserOutputAccess;
 use MediaWiki\Page\WikiPage;
+use MediaWiki\Parser\ParserCache;
 use MediaWiki\Parser\ParserCacheFactory;
 use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Parser\ParserOutputLinkTypes;
@@ -31,6 +32,7 @@ use MediaWiki\RecentChanges\RecentChange;
 use MediaWiki\Revision\MutableRevisionRecord;
 use MediaWiki\Revision\MutableRevisionSlots;
 use MediaWiki\Revision\RevisionRecord;
+use MediaWiki\Revision\RevisionStore;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Storage\DerivedPageDataUpdater;
 use MediaWiki\Storage\EditResult;
@@ -107,12 +109,12 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @param WikiPage $page
 	 * @param string|Message|CommentStoreComment $summary
 	 * @param null|string|Content|Content[] $content
-	 * @param User|null $user
+	 * @param UserIdentity|null $user
 	 *
 	 * @return RevisionRecord|null
 	 */
 	private function createRevision( WikiPage $page, $summary, $content = null, $user = null ) {
-		$user ??= $this->getTestUser()->getUser();
+		$user ??= $this->getTestUser()->getUserIdentity();
 		$comment = CommentStoreComment::newUnsavedComment( $summary );
 
 		if ( $content === null || is_string( $content ) ) {
@@ -132,9 +134,7 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		}
 
 		$rev = $updater->saveRevision( $comment );
-		if ( !$updater->wasSuccessful() ) {
-			$this->fail( $updater->getStatus()->getWikiText() );
-		}
+		$this->assertStatusGood( $updater->getStatus() );
 
 		$this->getDerivedPageDataUpdater( $page ); // flush cached instance after.
 		$this->runJobs( [ 'minJobs' => 0 ] ); // flush pending updates
@@ -182,6 +182,138 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( $rev->getId(), $currentRev->getId() );
 	}
 
+	public static function provideCanonicalRenderParser() {
+		yield 'follows UseParsoidParser (Parsoid)' => [ true, null, true ];
+		yield 'follows UseParsoidParser (legacy)' => [ false, null, false ];
+		yield 'links update forced to legacy' => [ true, false, false ];
+		yield 'links update forced to Parsoid' => [ false, true, true ];
+	}
+
+	/**
+	 * @dataProvider provideCanonicalRenderParser
+	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::prepareContent()
+	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::getCanonicalParserOptions()
+	 * @covers \MediaWiki\Revision\RevisionRenderer::getRenderedRevision()
+	 * @covers \MediaWiki\Parser\ParserOptions::setUseParsoidForLinksUpdate()
+	 */
+	public function testPrepareContentUsesLinksUpdateParser(
+		bool $useParsoidParser, ?bool $useParsoidLinksUpdate, bool $expected
+	) {
+		$this->overrideConfigValues( [
+			MainConfigNames::UseParsoidParser => $useParsoidParser,
+			MainConfigNames::UseParsoidLinksUpdate => $useParsoidLinksUpdate,
+		] );
+		$user = $this->getTestUser()->getUser();
+		$updater = $this->getDerivedPageDataUpdater( __METHOD__ );
+
+		$update = new RevisionSlotsUpdate();
+		$update->modifyContent( SlotRecord::MAIN, new WikitextContent( 'Lorem [[ipsum]]' ) );
+		$updater->prepareContent( $user, $update, false );
+
+		$this->assertSame( $expected, $updater->getCanonicalParserOptions()->getUseParsoid() );
+		$this->assertSame(
+			$expected,
+			$updater->getCanonicalParserOutput()->getContentHolder()->isParsoidContent()
+		);
+	}
+
+	/**
+	 * @dataProvider provideCanonicalRenderParser
+	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::prepareUpdate()
+	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::getCanonicalParserOptions()
+	 * @covers \MediaWiki\Revision\RevisionRenderer::getRenderedRevision()
+	 */
+	public function testPrepareUpdateUsesLinksUpdateParser(
+		bool $useParsoidParser, ?bool $useParsoidLinksUpdate, bool $expected
+	) {
+		$page = $this->getPage( __METHOD__ );
+		$rev = $this->createRevision( $page, 'Lorem [[ipsum]]' );
+
+		$this->overrideConfigValues( [
+			MainConfigNames::UseParsoidParser => $useParsoidParser,
+			MainConfigNames::UseParsoidLinksUpdate => $useParsoidLinksUpdate,
+		] );
+		// As WikiPage::doSecondaryDataUpdates() does, e.g. for a purge
+		$updater = $this->getDerivedPageDataUpdater( $page, $rev );
+		$updater->prepareUpdate( $rev );
+
+		$this->assertSame( $expected, $updater->getCanonicalParserOptions()->getUseParsoid() );
+		$this->assertSame(
+			$expected,
+			$updater->getCanonicalParserOutput()->getContentHolder()->isParsoidContent()
+		);
+	}
+
+	/**
+	 * @dataProvider provideCanonicalRenderParser
+	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::prepareUpdate()
+	 * @covers \MediaWiki\Revision\RevisionRenderer::getRenderedRevision()
+	 */
+	public function testPrepareUpdateNotForLinksUpdate(
+		bool $useParsoidParser, ?bool $useParsoidLinksUpdate
+	) {
+		$page = $this->getPage( __METHOD__ );
+		$rev = $this->createRevision( $page, 'Lorem [[ipsum]]' );
+
+		$this->overrideConfigValues( [
+			MainConfigNames::UseParsoidParser => $useParsoidParser,
+			MainConfigNames::UseParsoidLinksUpdate => $useParsoidLinksUpdate,
+		] );
+		$updater = $this->getDerivedPageDataUpdater( $page, $rev );
+		$updater->prepareUpdate( $rev, [ 'for-links-update' => false ] );
+
+		// $wgUseParsoidLinksUpdate is ignored; the default canonical parser is used
+		$this->assertSame( $useParsoidParser, $updater->getCanonicalParserOptions()->getUseParsoid() );
+		$this->assertSame(
+			$useParsoidParser,
+			$updater->getCanonicalParserOutput()->getContentHolder()->isParsoidContent()
+		);
+	}
+
+	/**
+	 * Page properties set by legacy parser hooks, as PageImages does, must
+	 * survive edits and purges when Parsoid is the default parser but links
+	 * updates use the legacy parser (T441345).
+	 *
+	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::prepareContent()
+	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::prepareUpdate()
+	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::doSecondaryDataUpdates()
+	 */
+	public function testLegacyPagePropertySurvivesWithParsoidDefault() {
+		$this->overrideConfigValues( [
+			MainConfigNames::UseParsoidParser => true,
+			MainConfigNames::UseParsoidLinksUpdate => false,
+		] );
+		// Parsoid does not run this hook
+		$this->setTemporaryHook( 'ParserAfterTidy', static function ( $parser ) {
+			$parser->getOutput()->setPageProperty( 'test_legacy_prop', 'yes' );
+		} );
+		$assertPageProp = function ( WikiPage $page ) {
+			$this->newSelectQueryBuilder()
+				->select( 'pp_value' )
+				->from( 'page_props' )
+				->where( [ 'pp_page' => $page->getId(), 'pp_propname' => 'test_legacy_prop' ] )
+				->assertFieldValue( 'yes' );
+		};
+
+		$page = $this->getPage( __METHOD__ );
+		$this->editPage( $page, 'first' );
+		$this->editPage( $page, 'second' );
+		$this->runDeferredUpdates();
+		$assertPageProp( $page );
+
+		// As ApiPurge does with forcelinkupdate
+		$this->getDb()->newDeleteQueryBuilder()
+			->deleteFrom( 'page_props' )
+			->where( [ 'pp_page' => $page->getId() ] )
+			->caller( __METHOD__ )
+			->execute();
+		$page = $this->getPage( $page->getTitle() );
+		$page->doSecondaryDataUpdates( [ 'recursive' => false ] );
+		$this->runDeferredUpdates();
+		$assertPageProp( $page );
+	}
+
 	/**
 	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::grabLatestRevision()
 	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::pageExisted()
@@ -220,11 +352,16 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::getCanonicalParserOutput()
 	 */
 	public function testPrepareContent() {
+		// With Parsoid, the combined output keeps the aux slot HTML as a
+		// fragment until HydrateHeaderPlaceholders runs, so the
+		// assertions on the combined HTML below need the legacy parser.
+		// testPrepareContentParsoidMultiSlot() covers Parsoid.
+		$this->overrideConfigValue( MainConfigNames::UseParsoidParser, false );
 		$slotRoleRegistry = $this->getServiceContainer()->getSlotRoleRegistry();
 		if ( !$slotRoleRegistry->isDefinedRole( 'aux' ) ) {
 			$slotRoleRegistry->defineRoleWithModel(
 				'aux',
-				CONTENT_MODEL_WIKITEXT
+				CONTENT_MODEL_CSS
 			);
 		}
 
@@ -236,7 +373,7 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		// TODO: test stash
 		// TODO: MCR: Test multiple slots. Test slot removal.
 		$mainContent = new WikitextContent( 'first [[main]] ~~~' );
-		$auxContent = new WikitextContent( 'inherited ~~~ content' );
+		$auxContent = new CssContent( 'inherited ~~~ content' );
 		$auxSlot = SlotRecord::newSaved(
 			10, 7, 'tt:7',
 			SlotRecord::newUnsaved( 'aux', $auxContent )
@@ -302,6 +439,67 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 
 	/**
 	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::prepareContent()
+	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::getCanonicalParserOutput()
+	 * @covers \MediaWiki\Revision\RevisionRenderer::combineSlotOutput()
+	 * @covers \MediaWiki\OutputTransform\Stages\HydrateHeaderPlaceholders
+	 */
+	public function testPrepareContentParsoidMultiSlot() {
+		// Parsoid stores a non-main slot's HTML as a ContentHolder
+		// fragment, which HydrateHeaderPlaceholders later inserts into
+		// the final HTML along with a slot header. The aux slot is JSON
+		// since RevisionRenderer::combineSlotOutput() can only combine
+		// one Parsoid wikitext slot per revision.
+		$this->overrideConfigValue( MainConfigNames::UseParsoidParser, true );
+
+		$slotRoleRegistry = $this->getServiceContainer()->getSlotRoleRegistry();
+		if ( !$slotRoleRegistry->isDefinedRole( 'auxjson' ) ) {
+			$slotRoleRegistry->defineRoleWithModel( 'auxjson', CONTENT_MODEL_JSON );
+		}
+
+		$sysop = $this->getTestUser( [ 'sysop' ] )->getUser();
+		$updater = $this->getDerivedPageDataUpdater( __METHOD__ );
+
+		$mainContent = new WikitextContent( 'first [[main]]' );
+		$auxContent = new JsonContent( '"aux content"' );
+
+		$update = new RevisionSlotsUpdate();
+		$update->modifyContent( SlotRecord::MAIN, $mainContent );
+		$update->modifyContent( 'auxjson', $auxContent );
+
+		$updater->prepareContent( $sysop, $update, false );
+
+		$mainOutput = $updater->getSlotParserOutput( SlotRecord::MAIN );
+		$this->assertStringContainsString( 'first', $mainOutput->getContentHolderText() );
+
+		$auxOutput = $updater->getSlotParserOutput( 'auxjson' );
+		$this->assertStringContainsString( 'aux content', $auxOutput->getContentHolderText() );
+
+		// The aux slot isn't hydrated yet
+		$canonicalOutput = $updater->getCanonicalParserOutput();
+		$this->assertStringNotContainsString(
+			'aux content',
+			$canonicalOutput->getContentHolderText(),
+			'aux slot should not be hydrated yet'
+		);
+
+		$pipeline = $this->getServiceContainer()->getDefaultOutputPipeline();
+		$combinedHtml = $pipeline->run(
+			$canonicalOutput,
+			$updater->getCanonicalParserOptions(),
+			[]
+		)->getContentHolderText();
+
+		$this->assertStringContainsString( 'first', $combinedHtml );
+		$this->assertStringContainsString( 'aux content', $combinedHtml );
+		$this->assertStringContainsString(
+			'<h1 class="mw-slot-header">auxjson</h1>',
+			$combinedHtml,
+			'slot header'
+		);
+	}
+
+	/**
+	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::prepareContent()
 	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::pageExisted()
 	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::isCreation()
 	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::isChange()
@@ -337,7 +535,8 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		$this->assertStringNotContainsString( $sysopName, $html, '{{REVISIONUSER}}' );
 		$this->assertStringNotContainsString( '{{REVISIONUSER}}', $html, '{{REVISIONUSER}}' );
 		$this->assertStringNotContainsString( '~~~', $html, 'signature ~~~' );
-		$this->assertStringContainsString( '(' . $userName . ')', $html, '{{REVISIONUSER}}' );
+		// Parsoid wraps the output of a template in a <span>.
+		$this->assertStringContainsString( '(' . $userName . ')', strip_tags( $html ), '{{REVISIONUSER}}' );
 		$this->assertStringContainsString( '>' . $userName . '<', $html, 'signature ~~~' );
 
 		// prepare forced dummy revision
@@ -562,7 +761,8 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		$this->assertNotSame( $canonicalOutput, $updater->getCanonicalParserOutput() );
 
 		$html = $updater->getCanonicalParserOutput()->getContentHolderText();
-		$this->assertStringContainsString( '--' . $rev->getId() . '--', $html );
+		// Parsoid wraps the output of a template in a <span>.
+		$this->assertStringContainsString( '--' . $rev->getId() . '--', strip_tags( $html ) );
 
 		// TODO: MCR: ensure that when the main slot uses {{REVISIONID}} but another slot is
 		// updated, the main slot is still re-rendered!
@@ -674,7 +874,11 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		$contentHandler = new DummyContentHandlerForTesting( 'testing' );
 		$mainContent1 = $contentHandler->unserializeContent( serialize( 'first' ) );
 		$update = new RevisionSlotsUpdate();
-		$pcache = $this->getServiceContainer()->getParserCache();
+
+		$parserOutputAccess = $this->getServiceContainer()->getParserOutputAccess();
+		$parserOptions = ParserOptions::newFromAnon();
+		$pcache = $parserOutputAccess->getPrimaryCache( $parserOptions );
+
 		$pcache->deleteOptionsKey( $page );
 		$rev = $this->createRevision( $page, 'first', $mainContent1 );
 
@@ -1102,6 +1306,9 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		$revisionVisibility,
 		$isCountable
 	) {
+		// Parsoid would try to load this nonexistent revision from the
+		// database, so use the legacy parser.
+		$this->overrideConfigValue( MainConfigNames::UseParsoidParser, false );
 		$this->overrideConfigValue( MainConfigNames::ArticleCountMethod, $articleCountMethod );
 		$title = $this->getTitle( 'Main_Page' );
 		$content = new WikitextContent( $wikitextContent );
@@ -1118,6 +1325,9 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::isCountable
 	 */
 	public function testIsCountableNoModifiedSlots() {
+		// Parsoid would try to load this nonexistent revision from the
+		// database, so use the legacy parser.
+		$this->overrideConfigValue( MainConfigNames::UseParsoidParser, false );
 		$page = $this->getPage( __METHOD__ );
 		$content = [ SlotRecord::MAIN => new WikitextContent( '[[Test]]' ) ];
 		$rev = $this->createRevision( $page, 'first', $content );
@@ -1143,13 +1353,13 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 
 		$content = [ SlotRecord::MAIN => new WikitextContent( 'current [[main]]' ) ];
 
-		$content['aux'] = new WikitextContent( 'Aux [[Nix]]' );
+		$content['aux'] = new CssContent( '/* Aux [[Nix]] */' );
 
 		$slotRoleRegistry = $this->getServiceContainer()->getSlotRoleRegistry();
 		if ( !$slotRoleRegistry->isDefinedRole( 'aux' ) ) {
 			$slotRoleRegistry->defineRoleWithModel(
 				'aux',
-				CONTENT_MODEL_WIKITEXT
+				CONTENT_MODEL_CSS
 			);
 		}
 
@@ -1199,7 +1409,10 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 			->caller( __METHOD__ )
 			->execute();
 
-		$pcache = $this->getServiceContainer()->getParserCache();
+		$parserOutputAccess = $this->getServiceContainer()->getParserOutputAccess();
+		$parserOptions = ParserOptions::newFromAnon();
+		$parserOptions->setUseParsoid( false );
+		$pcache = $parserOutputAccess->getPrimaryCache( $parserOptions );
 		$pcache->deleteOptionsKey( $page );
 
 		$options = []; // TODO: test *all* the options...
@@ -1230,7 +1443,15 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		$this->assertIsObject( $cached );
 		$expected = $updater->getCanonicalParserOutput();
 		$expected->clearParseStartTime();
-		$this->assertEquals( $expected, $cached );
+		// Compare the serialized forms, which is what the parser cache
+		// stores. With Parsoid, the ContentHolder of $expected can keep
+		// an empty document from an earlier DOM conversion. This document
+		// is not serialized, so it is not in $cached.
+		$jsonCodec = $this->getServiceContainer()->getJsonCodec();
+		$this->assertEquals(
+			$jsonCodec->toJsonArray( $expected ),
+			$jsonCodec->toJsonArray( $cached )
+		);
 
 		// site stats
 		$stats = $this->getDb()->newSelectQueryBuilder()
@@ -1333,7 +1554,10 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		// Case where user has canonical parser options
 		$content = [ SlotRecord::MAIN => new WikitextContent( 'rev ID ver #1: {{REVISIONID}}' ) ];
 		$rev = $this->createRevision( $page, 'first', $content );
-		$pcache = $this->getServiceContainer()->getParserCache();
+
+		$parserOutputAccess = $this->getServiceContainer()->getParserOutputAccess();
+		$parserOptions = ParserOptions::newFromAnon();
+		$pcache = $parserOutputAccess->getPrimaryCache( $parserOptions );
 		$pcache->deleteOptionsKey( $page );
 
 		$this->getDb()->startAtomic( __METHOD__ ); // let deferred updates queue up
@@ -1370,7 +1594,10 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		);
 		$content = [ SlotRecord::MAIN => new WikitextContent( 'rev ID ver #2: {{REVISIONID}}' ) ];
 		$rev = $this->createRevision( $page, 'first', $content, $user );
-		$pcache = $services->getParserCache();
+
+		$parserOutputAccess = $this->getServiceContainer()->getParserOutputAccess();
+		$parserOptions = ParserOptions::newFromAnon();
+		$pcache = $parserOutputAccess->getPrimaryCache( $parserOptions );
 		$pcache->deleteOptionsKey( $page );
 
 		$this->getDb()->startAtomic( __METHOD__ ); // let deferred updates queue up
@@ -1591,14 +1818,16 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 
 	/**
 	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::doParserCacheUpdate()
-	 * @covers \MediaWiki\JobQueue\Jobs\ParsoidCachePrewarmJob::doParsoidCacheUpdate()
 	 */
 	public function testDoParserCacheUpdate() {
+		// The lookups below use legacy-parser ParserOptions, so make the
+		// legacy parser the default too; saveRevision() then caches under
+		// the same key.
+		$this->overrideConfigValue( MainConfigNames::UseParsoidParser, false );
 		$this->overrideConfigValue(
 			MainConfigNames::ParsoidCacheConfig,
 			[
 				'CacheThresholdTime' => 0.0,
-				'WarmParsoidParserCache' => true, // enable caching
 			]
 		);
 
@@ -1606,7 +1835,7 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		if ( !$slotRoleRegistry->isDefinedRole( 'aux' ) ) {
 			$slotRoleRegistry->defineRoleWithModel(
 				'aux',
-				CONTENT_MODEL_WIKITEXT
+				CONTENT_MODEL_CSS
 			);
 		}
 
@@ -1616,46 +1845,29 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		$this->createRevision( $page, 'Dummy' );
 
 		// Assert cache update after edit ----------
-		$parserCacheFactory = $this->getServiceContainer()->getParserCacheFactory();
-		$parserCache = $parserCacheFactory->getParserCache( ParserCacheFactory::DEFAULT_NAME );
-		$parsoidCache = $parserCacheFactory->getParserCache( "parsoid-" . ParserCacheFactory::DEFAULT_NAME );
+		$parserOutputAccess = $this->getServiceContainer()->getParserOutputAccess();
+
+		$parserOptions = ParserOptions::newFromAnon();
+		$parserOptions->setUseParsoid( false );
+		$parserCache = $parserOutputAccess->getPrimaryCache( $parserOptions );
 
 		$parserCache->deleteOptionsKey( $page );
-		$parsoidCache->deleteOptionsKey( $page );
 
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		ConvertibleTimestamp::setFakeTime( '2022-01-01T00:02:00Z' );
 		$updater = $page->newPageUpdater( $user );
 		$updater->setContent( SlotRecord::MAIN, new WikitextContent( 'first [[Main]]' ) );
-		$updater->setContent( 'aux', new WikitextContent( 'Aux [[Nix]]' ) );
+		$updater->setContent( 'aux', new CssContent( '/* Aux [[Nix]] */' ) );
 		$rev = $updater->saveRevision( CommentStoreComment::newUnsavedComment( 'testing' ) );
 
 		// run all the jobs
 		ConvertibleTimestamp::setFakeTime( '2022-01-01T00:03:00Z' );
 		$this->runJobs();
 
-		// Parsoid cache should have an entry
-		$parserOptions = ParserOptions::newFromAnon();
-		$parserOptions->setUseParsoid();
-		$parsoidCached = $parsoidCache->get( $page, $parserOptions, true );
-		$this->assertIsObject( $parsoidCached );
-		$this->assertStringContainsString( 'first', $parsoidCached->getContentHolderText() );
-
-		// The parsoid parser output is generated during runJobs(), after the last call to setFakeTime().
-		$this->assertGreaterThan( $rev->getTimestamp(), $parsoidCached->getCacheTime() );
-		$this->assertSame( $rev->getId(), $parsoidCached->getCacheRevisionId() );
-
-		// Check that ParsoidRenderID::newFromParserOutput() doesn't throw,
-		// so we know that $parsoidCached is valid.
-		ParsoidRenderID::newFromParserOutput( $parsoidCached );
-
 		// The cached ParserOutput should not use the revision timestamp
-		// Create nwe ParserOptions object since we setUseParsoid() above
-		$parserOptions = ParserOptions::newFromAnon();
 		$cached = $parserCache->get( $page, $parserOptions, true );
 		$this->assertIsObject( $cached );
-		$this->assertNotSame( $parsoidCached, $cached );
 		$this->assertStringContainsString( 'first', $cached->getContentHolderText() );
 
 		// The regular parser output is generated immediately during saveRevision(),
@@ -1688,19 +1900,28 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 
 	/**
 	 * @covers \MediaWiki\Storage\DerivedPageDataUpdater::doParserCacheUpdate()
-	 * @covers \MediaWiki\JobQueue\Jobs\ParsoidCachePrewarmJob::doParsoidCacheUpdate()
 	 */
 	public function testDoParserCacheUpdateForJavaScriptContent() {
 		$this->overrideConfigValue(
 			MainConfigNames::ParsoidCacheConfig,
 			[
 				'CacheThresholdTime' => 0.0,
-				'WarmParsoidParserCache' => true, // enable caching
 			]
 		);
 
 		$page = $this->getPage( __METHOD__ );
 		$this->createRevision( $page, 'Dummy' );
+
+		// Set the service after creating a revision since that'll touch the ParserCache
+		$mock = $this->createMock( ParserCacheFactory::class );
+		$mock->method( 'getParserCache' )->willReturnCallback( function ( string $name ) {
+			$mockCache = $this->createMock( ParserCache::class );
+			$mockCache
+				->expects( $this->never() )
+				->method( $this->anything() );
+			return $mockCache;
+		} );
+		$this->setService( 'ParserCacheFactory', $mock );
 
 		$user = $this->getTestUser()->getUser();
 
@@ -1708,12 +1929,6 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		$update->modifyContent( SlotRecord::MAIN, new JavaScriptContent( '{ first: "main"; }' ) );
 
 		// Emulate update after edit ----------
-		$parserCacheFactory = $this->getServiceContainer()->getParserCacheFactory();
-		$parserCache = $parserCacheFactory->getParserCache( ParserCacheFactory::DEFAULT_NAME );
-		$parsoidCache = $parserCacheFactory->getParserCache( ParserOutputAccess::PARSOID_PCACHE_NAME );
-
-		$parserCache->deleteOptionsKey( $page );
-		$parsoidCache->deleteOptionsKey( $page );
 
 		$rev = $this->makeRevision( $page->getTitle(), $update, $user, 'rev', null );
 		$rev->setTimestamp( '20100101000000' );
@@ -1725,6 +1940,14 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		$rev->setId( 1107 );
 		$updater->prepareUpdate( $rev );
 
+		$store = $this->createMock( RevisionStore::class );
+		$store
+			->method( 'getRevisionById' )
+			->willReturnCallback( static function ( int $id ) use ( $rev ) {
+				return ( $id === 1107 ) ? $rev : null;
+			} );
+		$this->setService( 'RevisionStore', $store );
+
 		// Force the page timestamp, so we notice whether ParserOutput::getTimestamp
 		// or ParserOutput::getCacheTime are used.
 		// Also ensure $page->getLatest() returns the correct revision ID, so the parser
@@ -1732,9 +1955,10 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		TestingAccessWrapper::newFromObject( $page )->setLastEdit( $rev );
 		$updater->doParserCacheUpdate();
 
-		// The cached ParserOutput should not use the revision timestamp
-		$cached = $parserCache->get( $page, $updater->getCanonicalParserOptions(), true );
-		$this->assertIsObject( $cached );
+		// Since ParserOutputAccess::shouldUseCache() should return false because
+		// JavaScriptContent is not isParserCacheSupported, our mock ParserCache
+		// should not be called when the DerivedPageDataUpdater calls
+		// ParserOutputAccess::saveToCache
 	}
 
 	/**
@@ -1810,7 +2034,7 @@ class DerivedPageDataUpdaterTest extends MediaWikiIntegrationTestCase {
 		$user = $userFactory->newFromName( $name );
 		if ( !$user ) {
 			$user = $userFactory->newAnonymous( $name );
-		} elseif ( !$user->getId() ) {
+		} elseif ( !$user->isRegistered() ) {
 			$user->addToDatabase();
 		}
 

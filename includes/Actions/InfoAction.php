@@ -247,9 +247,8 @@ class InfoAction extends FormlessAction {
 				'tr',
 				[
 					'id' => $id === null ? null : 'mw-' . $id,
-					'style' => 'vertical-align: top;',
 				],
-				Html::rawElement( 'td', [], $name ) .
+				Html::rawElement( 'th', [ 'scope' => 'row' ], $name ) .
 					Html::rawElement( 'td', [], $value )
 			);
 	}
@@ -283,7 +282,9 @@ class InfoAction extends FormlessAction {
 		$pageInfo = [ 'header-basic' => [] ];
 
 		// Display title
-		$displayTitle = $pageProperties['displaytitle'] ??
+		// Nothing enforces that the page property is safe HTML, so sanitize it
+		$displayTitle = isset( $pageProperties['displaytitle'] ) ?
+			Sanitizer::removeSomeTags( $pageProperties['displaytitle'] ) :
 			htmlspecialchars( $title->getPrefixedText(), ENT_NOQUOTES );
 
 		$pageInfo['header-basic'][] = [
@@ -370,7 +371,7 @@ class InfoAction extends FormlessAction {
 
 		if ( $title->inNamespace( NS_USER ) ) {
 			$pageUser = $this->userFactory->newFromName( $title->getRootText() );
-			if ( $pageUser && $pageUser->getId() && !$pageUser->isHidden() ) {
+			if ( $pageUser?->isRegistered() && !$pageUser->isHidden() ) {
 				$pageInfo['header-basic'][] = [
 					$this->msg( 'pageinfo-user-id' ),
 					$pageUser->getId()
@@ -995,15 +996,6 @@ class InfoAction extends FormlessAction {
 	 */
 	protected function getPageTitle() {
 		return $this->msg( 'pageinfo-title' )->plaintextParams( $this->getTitle()->getPrefixedText() );
-	}
-
-	/**
-	 * Returns the description that goes below the "<h1>" tag.
-	 *
-	 * @return string
-	 */
-	protected function getDescription() {
-		return '';
 	}
 
 	/**

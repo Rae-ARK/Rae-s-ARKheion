@@ -58,11 +58,8 @@ class LinkHolderArray {
 	public function merge( $other ) {
 		foreach ( $other->internals as $ns => $entries ) {
 			$this->size += count( $entries );
-			if ( !isset( $this->internals[$ns] ) ) {
-				$this->internals[$ns] = $entries;
-			} else {
-				$this->internals[$ns] += $entries;
-			}
+			$this->internals[$ns] ??= [];
+			$this->internals[$ns] += $entries;
 		}
 		$this->interwikis += $other->interwikis;
 	}
@@ -158,12 +155,13 @@ class LinkHolderArray {
 		$linkBatchFactory = $services->getLinkBatchFactory();
 		$lb = $linkBatchFactory->newLinkBatch();
 		$lb->setCaller( __METHOD__ );
+		$linkAlwaysKnownLookup = $services->getLinkAlwaysKnownLookup();
 
 		foreach ( $this->internals as $ns => $entries ) {
 			foreach ( $entries as [ 'title' => $title, 'pdbk' => $pdbk ] ) {
 				/** @var Title $title */
 				# Check if it's a static known link, e.g. interwiki
-				if ( $title->isAlwaysKnown() ) {
+				if ( $linkAlwaysKnownLookup->isAlwaysKnown( $title ) ) {
 					$classes[$pdbk] = '';
 				} elseif ( $ns === NS_SPECIAL ) {
 					$classes[$pdbk] = 'new';
@@ -203,7 +201,8 @@ class LinkHolderArray {
 			}
 			unset( $res );
 		}
-		if ( $pagemap !== [] ) {
+		// Skip GetLinkColours for interface messages (T432883).
+		if ( $pagemap !== [] && !$this->parent->getOptions()->getInterfaceMessage() ) {
 			// pass an array of page_ids to an extension
 			$this->hookRunner->onGetLinkColours( $pagemap, $classes, $this->parent->getTitle() );
 		}
@@ -435,7 +434,10 @@ class LinkHolderArray {
 				}
 			}
 		}
-		$this->hookRunner->onGetLinkColours( $pagemap, $classes, $this->parent->getTitle() );
+		// Skip GetLinkColours for interface messages (T432883).
+		if ( !$this->parent->getOptions()->getInterfaceMessage() ) {
+			$this->hookRunner->onGetLinkColours( $pagemap, $classes, $this->parent->getTitle() );
+		}
 
 		// rebuild the categories in original order (if there are replacements)
 		if ( $varCategories !== [] ) {

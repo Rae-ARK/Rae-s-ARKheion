@@ -14,7 +14,6 @@ use MediaWiki\Context\DerivativeContext;
 use MediaWiki\Language\ILanguageConverter;
 use MediaWiki\Language\Language;
 use MediaWiki\Language\LanguageConverter;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Message\Message;
@@ -26,6 +25,7 @@ use MediaWiki\Page\PageReference;
 use MediaWiki\Request\FauxRequest;
 use MediaWiki\SpecialPage\RedirectSpecialArticle;
 use MediaWiki\SpecialPage\SpecialPageFactory;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\MalformedTitleException;
 use MediaWiki\Title\NamespaceInfo;
 use MediaWiki\Title\Title;
@@ -929,7 +929,7 @@ class ApiPageSet extends ApiBase {
 			return;
 		}
 
-		$pageids = array_map( 'intval', $pageids ); // paranoia
+		$pageids = array_map( intval( ... ), $pageids ); // paranoia
 		$remaining = array_fill_keys( $pageids, true );
 
 		if ( $filterIds ) {
@@ -1039,7 +1039,7 @@ class ApiPageSet extends ApiBase {
 			return;
 		}
 
-		$revids = array_map( 'intval', $revids ); // paranoia
+		$revids = array_map( intval( ... ), $revids ); // paranoia
 		$db = $this->getDB();
 		$pageids = [];
 		$remaining = array_fill_keys( $revids, true );
@@ -1452,7 +1452,8 @@ class ApiPageSet extends ApiBase {
 	 */
 	public function populateGeneratorData( &$result, array $path = [] ) {
 		if ( $result instanceof ApiResult ) {
-			$data = $result->getResultData( $path );
+			// Keep vocabulary terms, entries may be added back below
+			$data = $result->getResultData( $path, [ 'Dialect' => false ] );
 			if ( $data === null ) {
 				return true;
 			}

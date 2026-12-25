@@ -10,7 +10,6 @@
 
 namespace MediaWiki\Mail;
 
-use Exception;
 use MediaWiki\HookContainer\HookRunner;
 use MediaWiki\Logger\LoggerFactory;
 use MediaWiki\MainConfigNames;
@@ -59,6 +58,11 @@ class UserMailer {
 		}
 
 		$transport = new EsmtpTransport( $host, $port, $tls );
+
+		// Used as the EHLO name. T445187
+		if ( !empty( $smtp['localhost'] ) ) {
+			$transport->setLocalDomain( $smtp['localhost'] );
+		}
 
 		if ( !empty( $smtp['auth'] ) ) {
 			$transport->setUsername( $smtp['username'] ?? '' );
@@ -340,7 +344,7 @@ class UserMailer {
 				"Email to {to} from {from} with subject {subject} handled by AlternateUserMailer",
 				[
 					'to' => $to[0]->toString(),
-					'allto' => implode( ', ', array_map( 'strval', $to ) ),
+					'allto' => implode( ', ', array_map( strval( ... ), $to ) ),
 					'from' => $from->toString(),
 					'subject' => $subject,
 				]
@@ -352,7 +356,7 @@ class UserMailer {
 		}
 
 		if ( is_array( $smtp ) ) {
-			$recipients = array_map( 'strval', $to );
+			$recipients = array_map( strval( ... ), $to );
 
 			if ( count( $recipients ) !== 1 ) {
 				throw new RuntimeException(
@@ -434,12 +438,10 @@ class UserMailer {
 					$extraParams
 				);
 			}
-		} catch ( Exception $e ) {
+		} finally {
 			restore_error_handler();
-			throw $e;
 		}
 
-		restore_error_handler();
 		ini_set( 'html_errors', $html_errors );
 
 		if ( self::$mErrorString ) {
@@ -460,7 +462,7 @@ class UserMailer {
 		LoggerFactory::getInstance( 'usermailer' )->info(
 			"Email sent to {to} from {from} with subject {subject}",
 			self::mailLogContext( $to, $from ) + [
-				'allto' => implode( ', ', array_map( 'strval', $to ) ),
+				'allto' => implode( ', ', array_map( strval( ... ), $to ) ),
 				'subject' => $subject,
 			]
 		);
@@ -527,7 +529,7 @@ class UserMailer {
 		$charset = strtoupper( $charset );
 		$charset = str_replace( 'ISO-8859', 'ISO8859', $charset );
 
-		$illegal = '\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\xff=';
+		$illegal = '\x00-\x08\x0a-\x1f\x7f-\xff=';
 		if ( !preg_match( "/[$illegal]/", $string ) ) {
 			return $string;
 		}

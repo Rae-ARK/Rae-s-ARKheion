@@ -26,6 +26,7 @@ class HtmlTransformFactory {
 		private readonly TitleFactory $titleFactory,
 		private readonly OutputTransformPipeline $languageConverterPipeline,
 		private readonly LanguageFactory $languageFactory,
+		private readonly PageBundleParserOutputConverter $pageBundleParserOutputConverter,
 	) {
 	}
 
@@ -38,15 +39,19 @@ class HtmlTransformFactory {
 	 *
 	 * @return HtmlToContentTransform
 	 */
-	public function getHtmlToContentTransform( string $modifiedHTML, PageIdentity $page ) {
+	public function getHtmlToContentTransform(
+		string $modifiedHTML, PageIdentity $page, ?array $modifiedDataMw = null
+	): HtmlToContentTransform {
 		return new HtmlToContentTransform(
 			$modifiedHTML,
+			$modifiedDataMw,
 			$page,
 			$this->parsoid,
 			$this->parsoidSettings,
 			$this->siteConfig,
 			$this->configFactory,
-			$this->contentHandlerFactory
+			$this->contentHandlerFactory,
+			$this->languageFactory
 		);
 	}
 
@@ -63,6 +68,7 @@ class HtmlTransformFactory {
 			$this->languageFactory,
 			$this->siteConfig,
 			$this->titleFactory,
+			$this->pageBundleParserOutputConverter,
 			$page,
 		);
 	}

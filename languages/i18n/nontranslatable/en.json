@@ -142,12 +142,6 @@
 	"contributions-summary": "",
 	"copyright-footer-history": "-",
 	"copyupload-allowed-domains": "",
-	"createacct-benefit-head1": "{{NUMBEROFEDITS}}",
-	"createacct-benefit-head2": "{{NUMBEROFARTICLES}}",
-	"createacct-benefit-head3": "{{NUMBEROFACTIVEUSERS}}",
-	"createacct-benefit-icon1": "icon-edits",
-	"createacct-benefit-icon2": "icon-pages",
-	"createacct-benefit-icon3": "icon-contributors",
 	"createacct-helpusername-url": "",
 	"createacct-imgcaptcha-help": "",
 	"createacct-loggedin-prompt": "",
@@ -199,7 +193,6 @@
 	"mainpage-title": "-",
 	"mainpage-title-loggedin": "-",
 	"mergehistory-redirect-text": "",
-	"mergehistory-warning-redirect-not-created": "",
 	"metadata-langitem-default": "$1",
 	"modifiedarticleprotection": "changed protection settings for \"[[$1]]\"",
 	"mostcategories-summary": "",
@@ -290,7 +283,6 @@
 	"statistics-files-desc": "",
 	"statistics-footer": "",
 	"statistics-summary": "",
-	"subjectpageheader": "-",
 	"tags-edit-logentry-explanation": "",
 	"tags-edit-revision-explanation": "",
 	"tags-summary": "",
@@ -351,5 +343,6 @@
 	"watchlist-unwatch-undo": "+",
 	"whatlinkshere-summary": "",
 	"renderedwith-legacy": "-",
-	"diff-usergroups-list": "$1"
+	"diff-usergroups-list": "$1",
+	"userlogout-temp-moreinfo": ""
 }

@@ -12,6 +12,7 @@ use MediaWiki\Parser\Parsoid\PageBundleParserOutputConverter;
 use MediaWikiIntegrationTestCase;
 use Wikimedia\Bcp47Code\Bcp47CodeValue;
 use Wikimedia\Parsoid\Core\HtmlPageBundle;
+use Wikimedia\Parsoid\Mocks\MockSiteConfig;
 use Wikimedia\Parsoid\Parsoid;
 
 /**
@@ -27,7 +28,7 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 		yield 'No source or base, rely on page language (en)' => [
 			HtmlPageBundle::newEmpty(
 				html: '<p>test language conversion</p>',
-				version: Parsoid::defaultHTMLVersion(),
+				contentVersion: Parsoid::defaultHTMLVersion(),
 				headers: []
 			),
 			null,
@@ -38,7 +39,7 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 		yield 'Source variant is base language' => [
 			HtmlPageBundle::newEmpty(
 				html: '<p>test language conversion</p>',
-				version: Parsoid::defaultHTMLVersion(),
+				contentVersion: Parsoid::defaultHTMLVersion(),
 				headers:[ 'content-language' => 'en' ]
 			),
 			null,
@@ -49,7 +50,7 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 		yield 'Source language is null' => [
 			HtmlPageBundle::newEmpty(
 				html: '<p>Бутун инсанлар сербестлик, менлик ве укъукъларда мусавий олып дунйагъа келелер.</p>',
-				version: Parsoid::defaultHTMLVersion(),
+				contentVersion: Parsoid::defaultHTMLVersion(),
 				headers: [ 'content-language' => 'crh' ]
 			),
 			null,
@@ -60,7 +61,7 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 		yield 'Source language is explicit' => [
 			HtmlPageBundle::newEmpty(
 				html: '<p>Бутун инсанлар сербестлик, менлик ве укъукъларда мусавий олып дунйагъа келелер.</p>',
-				version: Parsoid::defaultHTMLVersion(),
+				contentVersion: Parsoid::defaultHTMLVersion(),
 				headers: [ 'content-language' => 'crh' ]
 			),
 			null,
@@ -71,7 +72,7 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 		yield 'Content language is provided via HTTP header' => [
 			HtmlPageBundle::newEmpty(
 				html: '<p>Бутун инсанлар сербестлик, менлик ве укъукъларда мусавий олып дунйагъа келелер.</p>',
-				version: Parsoid::defaultHTMLVersion(),
+				contentVersion: Parsoid::defaultHTMLVersion(),
 				headers:[ 'content-language' => 'crh-Cyrl' ]
 			),
 			'crh',
@@ -82,7 +83,7 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 		yield 'Content language is variant' => [
 			HtmlPageBundle::newEmpty(
 				html:'<p>Бутун инсанлар сербестлик, менлик ве укъукъларда мусавий олып дунйагъа келелер.</p>',
-				version: Parsoid::defaultHTMLVersion(),
+				contentVersion: Parsoid::defaultHTMLVersion(),
 				headers:[]
 			),
 			'crh-Cyrl',
@@ -93,7 +94,7 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 		yield 'No content-language, but source variant provided' => [
 			HtmlPageBundle::newEmpty(
 				html:'<p>Бутун инсанлар сербестлик, менлик ве укъукъларда мусавий олып дунйагъа келелер.</p>',
-				version: Parsoid::defaultHTMLVersion(),
+				contentVersion: Parsoid::defaultHTMLVersion(),
 				headers: []
 			),
 			null,
@@ -104,7 +105,7 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 		yield 'Source variant is a base language code' => [
 			HtmlPageBundle::newEmpty(
 				html: '<p>Бутун инсанлар сербестлик, менлик ве укъукъларда мусавий олып дунйагъа келелер.</p>',
-				version: Parsoid::defaultHTMLVersion(),
+				contentVersion: Parsoid::defaultHTMLVersion(),
 				headers: []
 			),
 			null,
@@ -115,7 +116,7 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 		yield 'Base language does not support variants' => [
 			HtmlPageBundle::newEmpty(
 				html: '<p>Hallo Wereld</p>',
-				version: Parsoid::defaultHTMLVersion(),
+				contentVersion: Parsoid::defaultHTMLVersion(),
 				headers:[]
 			),
 			'nl',
@@ -127,8 +128,9 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 	}
 
 	public static function provideConvertParserOutputVariant() {
+		$converter = self::getStubPageBundleParserOutputConverter();
 		foreach ( self::provideConvertPageBundleVariant() as $name => $case ) {
-			$case[0] = PageBundleParserOutputConverter::parserOutputFromPageBundle( $case[0] );
+			$case[0] = $converter->parserOutputFromPageBundle( $case[0], isParsoidContent: true );
 			yield $name => $case;
 		}
 	}
@@ -168,17 +170,15 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( 'my-data', $modifiedParserOutput->getExtensionData( 'my-key' ) );
 
 		// Look at full-document $html
-		$siteConfig = $this->getServiceContainer()->getParsoidSiteConfig();
-		$pageBundle = PageBundleParserOutputConverter::htmlPageBundleFromParserOutput(
-			$modifiedParserOutput, $siteConfig, bodyOnly: false,
-		);
+		$pageBundle = $this->getServiceContainer()->getPageBundleParserOutputConverter()
+			->htmlPageBundleFromParserOutput( $modifiedParserOutput, bodyOnly: false );
 		$html = $pageBundle->html;
 		$stripped = preg_replace( ':</?span[^>]*>:', '', $html );
 		$this->assertStringContainsString( $expected, $stripped );
 		if ( $expectedLanguage !== false ) {
 			$this->assertMatchesRegularExpression( "@<meta http-equiv=\"content-language\" content=\"($expectedLanguage)\"/>@i", $html );
 		}
-		$this->assertEquals( Parsoid::defaultHTMLVersion(), $pageBundle->version );
+		$this->assertEquals( Parsoid::defaultHTMLVersion(), $pageBundle->getContentVersion() );
 
 		if ( $expectedLanguage !== false ) {
 			$this->assertMatchesRegularExpression( "@^$expectedLanguage@i", $pageBundle->headers['content-language'] );
@@ -197,7 +197,21 @@ class LanguageVariantConverterTest extends MediaWikiIntegrationTestCase {
 			$this->getServiceContainer()->getLanguageFactory(),
 			$this->getServiceContainer()->getParsoidSiteConfig(),
 			$this->getServiceContainer()->getTitleFactory(),
+			$this->getServiceContainer()->getPageBundleParserOutputConverter(),
 			$pageIdentity,
+		);
+	}
+
+	// Return a stub PageBundleParserOutputConverter suitable for use within
+	// data providers and other static contexts
+	protected static function getStubPageBundleParserOutputConverter(): PageBundleParserOutputConverter {
+		// Without a RevisionLookup or a LanguageFactory we might be
+		// missing some content in the <head> for full-document form,
+		// but most functionality will be present.
+		return new PageBundleParserOutputConverter(
+			new MockSiteConfig( [] ),
+			null,
+			null,
 		);
 	}
 }

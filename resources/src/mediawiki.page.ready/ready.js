@@ -138,11 +138,6 @@ $( () => {
 		mw.hook( 'wikipage.diff' ).fire( $nodes.eq( 0 ) );
 	}
 
-	$( '#t-print a' ).on( 'click', ( e ) => {
-		window.print();
-		e.preventDefault();
-	} );
-
 	const $permanentLink = $( '#t-permalink a' );
 	function updatePermanentLinkHash() {
 		if ( mw.util.getTargetFromFragment() ) {
@@ -175,8 +170,13 @@ $( () => {
 			confirmedPromise = mw.loader.using( [ 'oojs-ui-windows', 'mediawiki.jqueryMsg' ] ).then( () => {
 				// Keep in sync with SpecialUserLogout
 				const $confirmDialogContent = $( '<div>' ).append(
-					$( '<p>' ).append( mw.message( 'userlogout-temp' ).parseDom() ),
-					$( '<p>' ).append( mw.message( 'userlogout-temp-moreinfo' ).parseDom() ),
+					$( '<p>' ).append( mw.message( 'userlogout-temp' ).parseDom() )
+				);
+				const $moreInfoContent = mw.message( 'userlogout-temp-moreinfo' ).parseDom();
+				if ( $moreInfoContent.text().trim().length ) {
+					$confirmDialogContent.append( $( '<p>' ).append( $moreInfoContent ) );
+				}
+				$confirmDialogContent.append(
 					new OO.ui.MessageWidget( {
 						type: 'notice',
 						label: $( '<div>' ).append(
@@ -315,9 +315,12 @@ try {
 updateThumbnailsToPreferredSize( $( '#mw-content-text .mw-parser-output' ) );
 mw.hook( 'wikipage.content' ).add( updateThumbnailsToPreferredSize );
 
-$( document.body ).on( 'click', '.mw-heading a.mw-section-share', function ( event ) {
-	event.preventDefault();
-	const url = new URL( this.getAttribute( 'href' ), location );
+/**
+ * @param {string} href
+ * @ignore
+ */
+function shareHref( href ) {
+	const url = new URL( href, location );
 	let link = url.toString();
 	try {
 		// decodeURI() may throw
@@ -329,6 +332,39 @@ $( document.body ).on( 'click', '.mw-heading a.mw-section-share', function ( eve
 		}
 	} catch ( err ) {}
 	share( { url: link } );
+}
+
+// Handles share link clicks. By default, the share() method from share.js is
+// used. But extensions can also override this behavior in favor of their own
+// custom functionality.
+document.body.addEventListener( 'click', ( event ) => {
+	if ( event.defaultPrevented ) {
+		return;
+	}
+
+	// Skins put the class on either the link or its list item.
+	const shareSelector = '.mw-heading a.mw-section-share, ' +
+		'a.mw-page-share[data-mw-interface], .mw-page-share a[data-mw-interface]';
+
+	const link = event.target.closest( shareSelector );
+
+	if ( link ) {
+		event.preventDefault();
+		shareHref( link.getAttribute( 'href' ) );
+	}
+} );
+
+// Load lazy loaded images in print mode (T148047). This code supports the mobile site
+// and $wgNativeImageLazyLoading
+window.addEventListener( 'beforeprint', () => {
+	// Printing documents with images that are lazy loaded is broken in Safari
+	// https://bugs.webkit.org/show_bug.cgi?id=224547
+	Array.prototype.forEach.call(
+		document.querySelectorAll( 'img[loading]' ),
+		( img ) => {
+			img.loading = 'eager';
+		}
+	);
 } );
 
 /**

@@ -67,19 +67,20 @@ if ( $logDir ) {
 		'ratelimit' => 'mw-ratelimit',
 		'error' => 'mw-error',
 	];
-	// For PHPUnit tests run in parallel via ComposerLaunchParallel,
-	// there will be an environment variable containing the group ID
-	// of the batch of tests being run in a process. Use this to group
-	// those logs together.
-	$splitGroupLogId = getenv( 'MW_PHPUNIT_SPLIT_GROUP_ID' );
+
+	// For PHPUnit tests run in parallel, group logs by process.
+	// TODO This code should go to TestSetup, and also consider going back to plain file names and using the
+	// per-process subdirectories instead.
+	$testToken = getenv( 'TEST_TOKEN' ) ?: getenv( 'MW_PHPUNIT_SPLIT_GROUP_ID' );
 
 	foreach ( $logFileNames as $key => $logFileName ) {
-		if ( $splitGroupLogId !== false ) {
-			$logFileNames[$key] = "$logDir/$logFileName.split-group-$splitGroupLogId.log";
+		if ( $testToken !== false ) {
+			$logFileNames[$key] = "$logDir/$logFileName.split-group-$testToken.log";
 		} else {
 			$logFileNames[$key] = "$logDir/$logFileName.log";
 		}
 	}
+	unset( $key, $logFileName );
 
 	if ( MW_ENTRY_POINT === 'cli' ) {
 		$wgDebugLogFile = $logFileNames['debug-cli'];
@@ -91,15 +92,15 @@ if ( $logDir ) {
 	$wgDebugLogGroups['error'] = $logFileNames['error'];
 	$wgDebugLogGroups['exception'] = $logFileNames['error'];
 }
-unset( $logDir );
+unset( $logDir, $logFileNames, $testToken );
 
 /**
  * Make testing possible (or easier)
  */
 
-global $wgRateLimits, $wgEnableJavaScriptTest, $wgRestAPIAdditionalRouteFiles,
+global $wgRateLimits, $wgEnableJavaScriptTest,
 	$wgPasswordAttemptThrottle, $wgForceDeferredUpdatesPreSend,
-	$wgParsoidSettings, $wgMaxArticleSize;
+	$wgParsoidSettings, $wgMaxArticleSize, $wgRestAudienceOverrides;
 
 // Set almost infinite rate limits. This allows integration tests to run unthrottled
 // in CI and for devs locally (T225796), but doesn't turn a large chunk of production
@@ -108,7 +109,9 @@ foreach ( $wgRateLimits as $right => &$limit ) {
 	foreach ( $limit as $group => &$groupLimit ) {
 		$groupLimit[0] = PHP_INT_MAX;
 	}
+	unset( $group, $groupLimit );
 }
+unset( $right, $limit );
 
 // Enable Special:JavaScriptTest and allow `npm run qunit` to work
 // https://www.mediawiki.org/wiki/Manual:JavaScript_unit_testing
@@ -145,13 +148,22 @@ $wgVueDevelopmentMode = true;
 $wgTempAccountCreationThrottle = [];
 $wgTempAccountNameAcquisitionThrottle = [];
 
+// Enable all modules, so they can be tested, and their
+// specification and documentation is available for client development.
+$wgRestAudienceOverrides = [
+	'public' => [ 'availability' => 'published' ],
+	'internal' => [ 'availability' => 'published' ],
+	'beta' => [ 'availability' => 'published' ],
+	'' => [ 'availability' => 'published' ],
+];
+
 /**
  * Experimental changes that may later become the default.
  * (Must reference a Phabricator ticket)
  */
 
-global $wgSQLMode, $wgDBStrictWarnings, $wgLocalisationCacheConf, $wgCiteSubReferencing,
-	$wgCacheDirectory, $wgEnableUploads, $wgUsePigLatinVariant,
+global $wgSQLMode, $wgDBStrictWarnings, $wgLocalisationCacheConf, $wgCiteCitationTypeAutoNames,
+	$wgCiteSubReferencing, $wgCacheDirectory, $wgEnableUploads, $wgUsePigLatinVariant,
 	$wgVisualEditorEnableWikitext, $wgDefaultUserOptions, $wgAutoCreateTempUser;
 
 // Enable MariaDB/MySQL strict mode (T108255)
@@ -160,6 +172,9 @@ $wgDBStrictWarnings = true;
 
 // Localisation Cache to StaticArray (T218207)
 $wgLocalisationCacheConf['store'] = 'array';
+
+// Autnames feature in Cite (T439542)
+$wgCiteCitationTypeAutoNames = true;
 
 // Experimental sub-referencing feature in Cite (T236255)
 $wgCiteSubReferencing = true;

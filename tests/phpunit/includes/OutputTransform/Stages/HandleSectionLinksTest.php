@@ -9,7 +9,6 @@ use MediaWiki\OutputTransform\OutputTransformStage;
 use MediaWiki\OutputTransform\Stages\HandleSectionLinks;
 use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Parser\ParserOutput;
-use MediaWiki\Parser\Parsoid\PageBundleParserOutputConverter;
 use MediaWiki\Tests\OutputTransform\OutputTransformStageTestBase;
 use MediaWiki\Tests\OutputTransform\TestUtils;
 use Psr\Log\NullLogger;
@@ -33,10 +32,21 @@ class HandleSectionLinksTest extends OutputTransformStageTestBase {
 		return [ [ new ParserOutput(), ParserOptions::newFromAnon(), [] ] ];
 	}
 
-	public static function provideShouldNotRun(): array {
-		return [
-			[ PageBundleParserOutputConverter::parserOutputFromPageBundle( new HtmlPageBundle( '' ) ), ParserOptions::newFromAnon(), [] ]
+	public static function provideShouldNotRun(): iterable {
+		yield [
+			self::getStubPageBundleParserOutputConverter()
+				->parserOutputFromPageBundle(
+					new HtmlPageBundle( '' ),
+					isParsoidContent: true,
+				),
+			ParserOptions::newFromAnon(),
+			[],
 		];
+	}
+
+	/** @dataProvider provideShouldNotRun */
+	public function testShouldNotRun( ParserOutput $parserOutput, ParserOptions $popts, array $options ) {
+		$this->assertFalse( $this->createStage()->shouldRun( $parserOutput, $popts, $options ) );
 	}
 
 	private static function newParserOutput(
@@ -53,9 +63,6 @@ class HandleSectionLinksTest extends OutputTransformStageTestBase {
 			$po->setOutputFlag( $f );
 		}
 		$po->getContentHolder()->setAsHtmlString( 'my fragment', $fragment );
-		// T428677: temporarily mark parser output generated with the
-		// data-mw-wikitext marking
-		$po->setExtensionData( 'core:new-heading-attr', true );
 		return $po;
 	}
 

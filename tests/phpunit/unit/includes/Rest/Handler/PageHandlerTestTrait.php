@@ -20,16 +20,16 @@ use MediaWiki\Rest\Handler\Helper\PageRedirectHelper;
 use MediaWiki\Rest\Handler\Helper\PageRestHelperFactory;
 use MediaWiki\Rest\Handler\Helper\RevisionContentHelper;
 use MediaWiki\Rest\Handler\LanguageLinksHandler;
+use MediaWiki\Rest\Handler\PageHandler;
 use MediaWiki\Rest\Handler\PageHistoryCountHandler;
 use MediaWiki\Rest\Handler\PageHistoryHandler;
 use MediaWiki\Rest\Handler\PageHTMLHandler;
 use MediaWiki\Rest\Handler\PageLintHandler;
-use MediaWiki\Rest\Handler\PageSourceHandler;
 use MediaWiki\Rest\Handler\RevisionLintHandler;
-use MediaWiki\Rest\RequestData;
 use MediaWiki\Rest\RequestInterface;
 use MediaWiki\Rest\ResponseFactory;
 use MediaWiki\Rest\Router;
+use MediaWikiTestCaseTrait;
 use PHPUnit\Framework\MockObject\MockObject;
 use Wikimedia\ObjectCache\WANObjectCache;
 use Wikimedia\Parsoid\Parsoid;
@@ -37,12 +37,14 @@ use Wikimedia\Stats\StatsFactory;
 
 /**
  * A trait providing utility functions for testing Page Handler classes.
- * This trait is intended to be used on subclasses of MediaWikiUnitTestCase
- * or MediaWikiIntegrationTestCase.
  *
  * @stable to use
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait PageHandlerTestTrait {
+
+	use MediaWikiTestCaseTrait;
+	use HTMLHandlerTestTrait;
 
 	private function newRouterForPageHandler( string $baseUrl, string $rootPath = '' ): Router {
 		$router = $this->createNoOpMock( Router::class, [ 'getRoutePath', 'getRouteUrl' ] );
@@ -75,6 +77,37 @@ trait PageHandlerTestTrait {
 	}
 
 	/**
+	 * Stubs PageRestHelperFactory::newPageRedirectHelper() so that the helper is built
+	 * from the arguments the handler passes in, the way the real factory does.
+	 *
+	 * This matters because the route path and the request are what determine the
+	 * redirect target URL: the handler passes its own getRoutePath(), so a redirect
+	 * stays on the endpoint the request came in on, and the request supplies the
+	 * query parameters that get carried over to the target. A helper pre-built with
+	 * a fixed path and an empty request would make both unobservable.
+	 *
+	 * @param PageRestHelperFactory|MockObject $helperFactory
+	 */
+	private function mockPageRedirectHelper( $helperFactory ): void {
+		$services = $this->getServiceContainer();
+		$helperFactory->method( 'newPageRedirectHelper' )
+			->willReturnCallback( static fn (
+				ResponseFactory $responseFactory,
+				Router $router,
+				string $pathWithModulePrefix,
+				RequestInterface $request
+			) => new PageRedirectHelper(
+				$services->getRedirectStore(),
+				$services->getTitleFormatter(),
+				$responseFactory,
+				$router,
+				$pathWithModulePrefix,
+				$request,
+				$services->getLanguageConverterFactory()
+			) );
+	}
+
+	/**
 	 * @param Parsoid|MockObject $mockParsoid
 	 */
 	public function resetServicesWithMockedParsoid( $mockParsoid ): void {
@@ -87,6 +120,7 @@ trait PageHandlerTestTrait {
 			$services->getParsoidDataAccess(),
 			$services->getNamespaceInfo(),
 			$services->getTrackingCategories(),
+			$services->getPageBundleParserOutputConverter(),
 		);
 
 		// Create a mock Parsoid factory that returns the ParsoidParser object
@@ -100,7 +134,7 @@ trait PageHandlerTestTrait {
 	/**
 	 * @return PageHTMLHandler
 	 */
-	public function newPageHtmlHandler( ?RequestInterface $request = null ) {
+	public function newPageHtmlHandler() {
 		$services = $this->getServiceContainer();
 		$config = [
 			MainConfigNames::RightsUrl => 'https://example.com/rights',
@@ -115,7 +149,7 @@ trait PageHandlerTestTrait {
 		);
 
 		$helperFactory->method( 'newPageContentHelper' )
-			->willReturn( new PageContentHelper(
+			->willReturnCallback( static fn () => new PageContentHelper(
 				new ServiceOptions( PageContentHelper::CONSTRUCTOR_OPTIONS, $config ),
 				$services->getRevisionLookup(),
 				$services->getTitleFormatter(),
@@ -140,6 +174,7 @@ trait PageHandlerTestTrait {
 					$services->getHtmlTransformFactory(),
 					$services->getContentHandlerFactory(),
 					$services->getLanguageFactory(),
+					$services->getPageBundleParserOutputConverter(),
 					$page,
 					$parameters,
 					$authority,
@@ -152,26 +187,13 @@ trait PageHandlerTestTrait {
 				return new HtmlShadowOutputHelper(
 					$services->getShadowPageLoader(),
 					$services->getTitleFormatter(),
-					$services->getParsoidSiteConfig(),
+					$services->getPageBundleParserOutputConverter(),
 					ParserOptions::newFromAnon(),
 					$page
 				);
 			} );
 
-		$request ??= new RequestData( [] );
-		$responseFactory = new ResponseFactory( [] );
-		$helperFactory->method( 'newPageRedirectHelper' )
-			->willReturn(
-				new PageRedirectHelper(
-					$services->getRedirectStore(),
-					$services->getTitleFormatter(),
-					$responseFactory,
-					$this->newRouterForPageHandler( 'https://example.test/api' ),
-					'/test/{title}',
-					$request,
-					$services->getLanguageConverterFactory()
-				)
-			);
+		$this->mockPageRedirectHelper( $helperFactory );
 
 		return new PageHTMLHandler(
 			$helperFactory
@@ -179,14 +201,80 @@ trait PageHandlerTestTrait {
 	}
 
 	/**
-	 * @param RequestInterface|null $request
+	 * @return PageHandler
+	 */
+	public function newPageHandler() {
+		$services = $this->getServiceContainer();
+		$config = [
+			MainConfigNames::RightsUrl => 'https://example.com/rights',
+			MainConfigNames::RightsText => 'some rights',
+			MainConfigNames::ParsoidCacheConfig =>
+				MainConfigSchema::getDefaultValue( MainConfigNames::ParsoidCacheConfig )
+		];
+
+		$helperFactory = $this->createNoOpMock(
+			PageRestHelperFactory::class,
+			[ 'newPageContentHelper', 'newHtmlOutputRendererHelper', 'newHtmlShadowOutputHelper', 'newPageRedirectHelper' ]
+		);
+
+		$helperFactory->method( 'newPageContentHelper' )
+			->willReturnCallback( static fn () => new PageContentHelper(
+				new ServiceOptions( PageContentHelper::CONSTRUCTOR_OPTIONS, $config ),
+				$services->getRevisionLookup(),
+				$services->getTitleFormatter(),
+				$services->getPageStore(),
+				$services->getTitleFactory(),
+				$services->getConnectionProvider(),
+				$services->getChangeTagsStore(),
+				$services->getShadowPageLoader(),
+			) );
+
+		$parsoidOutputStash = $this->getParsoidOutputStash();
+		$helperFactory->method( 'newHtmlOutputRendererHelper' )
+			->willReturnCallback( static function ( $page, $parameters, $authority, $revision, $lenientRevHandling ) use ( $services, $parsoidOutputStash ) {
+				return new HtmlOutputRendererHelper(
+					$parsoidOutputStash,
+					StatsFactory::newNull(),
+					$services->getParserOutputAccess(),
+					$services->getPageStore(),
+					$services->getRevisionLookup(),
+					$services->getRevisionRenderer(),
+					$services->getParsoidSiteConfig(),
+					$services->getHtmlTransformFactory(),
+					$services->getContentHandlerFactory(),
+					$services->getLanguageFactory(),
+					$services->getPageBundleParserOutputConverter(),
+					$page,
+					$parameters,
+					$authority,
+					$revision,
+					$lenientRevHandling
+				);
+			} );
+		$helperFactory->method( 'newHtmlShadowOutputHelper' )
+			->willReturnCallback( static function ( $page ) use ( $services ) {
+				return new HtmlShadowOutputHelper(
+					$services->getShadowPageLoader(),
+					$services->getTitleFormatter(),
+					$services->getPageBundleParserOutputConverter(),
+					ParserOptions::newFromAnon(),
+					$page
+				);
+			} );
+
+		$this->mockPageRedirectHelper( $helperFactory );
+
+		return new PageHandler(
+			$services->getTitleFormatter(),
+			$helperFactory
+		);
+	}
+
+	/**
 	 * @param Parsoid|MockObject|null $parsoid
 	 * @return PageLintHandler
 	 */
-	public function newPageLintHandler(
-		?RequestInterface $request = null,
-		?Parsoid $parsoid = null
-	) {
+	public function newPageLintHandler( ?Parsoid $parsoid = null ) {
 		$services = $this->getServiceContainer();
 		$config = [
 			MainConfigNames::RightsUrl => 'https://example.com/rights',
@@ -201,7 +289,7 @@ trait PageHandlerTestTrait {
 		);
 
 		$helperFactory->method( 'newPageContentHelper' )
-			->willReturn( new PageContentHelper(
+			->willReturnCallback( static fn () => new PageContentHelper(
 				new ServiceOptions( PageContentHelper::CONSTRUCTOR_OPTIONS, $config ),
 				$services->getRevisionLookup(),
 				$services->getTitleFormatter(),
@@ -212,20 +300,7 @@ trait PageHandlerTestTrait {
 				$services->getShadowPageLoader(),
 			) );
 
-		$request ??= new RequestData( [] );
-		$responseFactory = new ResponseFactory( [] );
-		$helperFactory->method( 'newPageRedirectHelper' )
-			->willReturn(
-				new PageRedirectHelper(
-					$services->getRedirectStore(),
-					$services->getTitleFormatter(),
-					$responseFactory,
-					$this->newRouterForPageHandler( 'https://example.test/api' ),
-					'/test/{title}',
-					$request,
-					$services->getLanguageConverterFactory()
-				)
-			);
+		$this->mockPageRedirectHelper( $helperFactory );
 
 		$lintErrorChecker = new LintErrorChecker(
 			$parsoid ?: $services->get( '_Parsoid' ),
@@ -239,14 +314,10 @@ trait PageHandlerTestTrait {
 	}
 
 	/**
-	 * @param RequestInterface|null $request
 	 * @param Parsoid|MockObject|null $parsoid
 	 * @return RevisionLintHandler
 	 */
-	public function newRevisionLintHandler(
-		?RequestInterface $request = null,
-		?Parsoid $parsoid = null
-	) {
+	public function newRevisionLintHandler( ?Parsoid $parsoid = null ) {
 		$services = $this->getServiceContainer();
 		$config = [
 			MainConfigNames::RightsUrl => 'https://example.com/rights',
@@ -261,7 +332,7 @@ trait PageHandlerTestTrait {
 		);
 
 		$helperFactory->method( 'newRevisionContentHelper' )
-			->willReturn( new RevisionContentHelper(
+			->willReturnCallback( static fn () => new RevisionContentHelper(
 				new ServiceOptions( PageContentHelper::CONSTRUCTOR_OPTIONS, $config ),
 				$services->getRevisionLookup(),
 				$services->getTitleFormatter(),
@@ -272,20 +343,7 @@ trait PageHandlerTestTrait {
 				$services->getShadowPageLoader(),
 			) );
 
-		$request ??= new RequestData( [] );
-		$responseFactory = new ResponseFactory( [] );
-		$helperFactory->method( 'newPageRedirectHelper' )
-			->willReturn(
-				new PageRedirectHelper(
-					$services->getRedirectStore(),
-					$services->getTitleFormatter(),
-					$responseFactory,
-					$this->newRouterForPageHandler( 'https://example.test/api' ),
-					'/test/{title}',
-					$request,
-					$services->getLanguageConverterFactory()
-				)
-			);
+		$this->mockPageRedirectHelper( $helperFactory );
 
 		$lintErrorChecker = new LintErrorChecker(
 			$parsoid ?: $services->get( '_Parsoid' ),
@@ -296,17 +354,6 @@ trait PageHandlerTestTrait {
 		);
 
 		return new RevisionLintHandler( $helperFactory, $lintErrorChecker );
-	}
-
-	/**
-	 * @return PageSourceHandler
-	 */
-	public function newPageSourceHandler() {
-		$services = $this->getServiceContainer();
-		return new PageSourceHandler(
-			$services->getTitleFormatter(),
-			$services->getPageRestHelperFactory()
-		);
 	}
 
 	public function newPageHistoryHandler(): PageHistoryHandler {
@@ -348,7 +395,11 @@ trait PageHandlerTestTrait {
 		);
 	}
 
-	private function installMockFileRepo( string $fileName, ?string $redirectedFrom = null ): void {
+	private function installMockFileRepo(
+		string $fileName,
+		?string $redirectedFrom = null,
+		bool $expectFindFile = true
+	): void {
 		$repo = $this->createNoOpMock(
 			FileRepo::class,
 			[]
@@ -373,7 +424,8 @@ trait PageHandlerTestTrait {
 			RepoGroup::class,
 			[ 'findFile' ]
 		);
-		$repoGroup->expects( $this->atLeastOnce() )->method( 'findFile' )
+		$repoGroup->expects( $expectFindFile ? $this->atLeastOnce() : $this->any() )
+			->method( 'findFile' )
 			->willReturn( $file );
 
 		$this->setService(

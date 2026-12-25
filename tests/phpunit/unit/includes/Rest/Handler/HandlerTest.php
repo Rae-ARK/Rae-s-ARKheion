@@ -7,6 +7,7 @@ use MediaWiki\ParamValidator\TypeDef\ArrayDef;
 use MediaWiki\Rest\ConditionalHeaderUtil;
 use MediaWiki\Rest\Handler;
 use MediaWiki\Rest\HttpException;
+use MediaWiki\Rest\JsonLocalizer;
 use MediaWiki\Rest\LocalizedHttpException;
 use MediaWiki\Rest\Module\Module;
 use MediaWiki\Rest\RequestData;
@@ -15,7 +16,6 @@ use MediaWiki\Rest\Response;
 use MediaWiki\Rest\ResponseFactory;
 use MediaWiki\Rest\ResponseHeaders;
 use MediaWiki\Rest\ResponseInterface;
-use MediaWiki\Rest\Router;
 use MediaWiki\Rest\Validator\BodyValidator;
 use MediaWiki\Session\Session;
 use MediaWikiUnitTestCase;
@@ -34,6 +34,13 @@ class HandlerTest extends MediaWikiUnitTestCase {
 
 	use HandlerTestTrait;
 
+	private JsonLocalizer $jsonLocalizer;
+
+	protected function setUp(): void {
+		parent::setUp();
+		$this->jsonLocalizer = new JsonLocalizer( $this->getDummyTextFormatter( true ) );
+	}
+
 	/**
 	 * @param string[] $methods
 	 *
@@ -51,10 +58,7 @@ class HandlerTest extends MediaWikiUnitTestCase {
 	}
 
 	private function initHandlerPartially( Handler $handler ) {
-		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
-
-		$router = $this->newRouter();
+		$router = $this->newMockRouter();
 		$module = $this->newModule( [ 'router' => $router ] );
 
 		$authority = $this->mockAnonUltimateAuthority();
@@ -62,18 +66,33 @@ class HandlerTest extends MediaWikiUnitTestCase {
 
 		$session = $this->getSession( true );
 		$handler->initContext( $module, 'test', [] );
-		$handler->initServices( $authority, $responseFactory, $hookContainer );
+		$handler->initServices( $authority, $hookContainer );
 		$handler->initSession( $session );
 
 		return $handler;
 	}
 
+	/**
+	 * Wire mock services into a handler for the OpenAPI-spec tests.
+	 *
+	 * Uses a dummy text formatter that dumps MessageValue objects, so translated
+	 * message keys in the resulting spec will contain HTML — a testing artifact,
+	 * not what users see at runtime.
+	 */
+	private function initHandlerServices( Handler $handler ): void {
+		$handler->initServices(
+			$this->mockAnonUltimateAuthority(),
+			$this->createHookContainer()
+		);
+	}
+
 	public function testGetRouter() {
 		$handler = $this->newHandler();
-		$this->initHandler( $handler, new RequestData() );
+		$router = $this->newMockRouter();
+		$this->initHandler( $handler, new RequestData(), [], [], null, null, $router );
 
 		$handler = TestingAccessWrapper::newFromObject( $handler );
-		$this->assertInstanceOf( Router::class, $handler->getRouter() );
+		$this->assertSame( $router, $handler->getRouter() );
 	}
 
 	public static function provideGetRouteUrl() {
@@ -153,7 +172,7 @@ class HandlerTest extends MediaWikiUnitTestCase {
 	 */
 	public function testGetRouteUrl( $path, $pathPrefix, $pathParams, $queryParams, $expected ) {
 		$request = new RequestData();
-		$router = $this->newRouter();
+		$router = $this->newMockRouter();
 		$module = $this->newModule( [ 'router' => $router, 'pathPrefix' => $pathPrefix ] );
 		$handler = $this->newHandler();
 		$this->initHandler( $handler, $request, [ 'path' => $path ], [], null, null, $module );
@@ -163,7 +182,7 @@ class HandlerTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testGetPath() {
-		$router = $this->newRouter();
+		$router = $this->newMockRouter();
 
 		$handler = $this->newHandler();
 		$request = new RequestData();
@@ -199,7 +218,7 @@ class HandlerTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testGetRoutePath() {
-		$router = $this->newRouter();
+		$router = $this->newMockRouter();
 
 		$request = new RequestData();
 		$handler = $this->newHandler();
@@ -563,25 +582,6 @@ class HandlerTest extends MediaWikiUnitTestCase {
 		$this->assertSame( $expected, $params );
 	}
 
-	public function testGetBodyParamSettings() {
-		$bodyParamSettings = [
-			'bodyfoo' => [
-				ParamValidator::PARAM_TYPE => 'string',
-				Handler::PARAM_SOURCE => 'body',
-			]
-		];
-		$handler = $this->newHandler( [ 'getBodyParamSettings' ] );
-		$handler->method( 'getBodyParamSettings' )->willReturn( $bodyParamSettings );
-
-		$bodyParams = $handler->getBodyParamSettings();
-
-		$expected = [
-			'bodyfoo' => $bodyParamSettings['bodyfoo']
-		];
-
-		$this->assertSame( $expected, $bodyParamSettings );
-	}
-
 	public function testOverrideGetBodyParamSettings() {
 		$handler = new class() extends Handler {
 
@@ -796,9 +796,19 @@ class HandlerTest extends MediaWikiUnitTestCase {
 	public function testGetConfig() {
 		$handler = $this->newHandler();
 		$config = [ 'foo' => 'bar' ];
-		$this->initHandler( $handler, new RequestData(), $config );
+		$this->initHandler( $handler, null, $config );
 
 		$this->assertSame( $config, $handler->getConfig() );
+	}
+
+	public function testGetHttpMethod() {
+		$handler = $this->newHandler();
+		$config = [ 'method' => 'POST' ];
+		$this->initHandler( $handler, null, $config );
+
+		// NOTE: We use lower case to be consistent with the OpenApi spec
+		// and module definion files.
+		$this->assertSame( 'post', $handler->getHttpMethod() );
 	}
 
 	public function testGetBodyValidator() {
@@ -916,7 +926,7 @@ class HandlerTest extends MediaWikiUnitTestCase {
 	public function testCsrfUnsafeSessionProviderRejection() {
 		$handler = $this->newHandler( [ 'requireSafeAgainstCsrf' ] );
 		$handler->method( 'requireSafeAgainstCsrf' )->willReturn( true );
-		$this->initHandler( $handler, new RequestData(), [], [], null, $this->getSession( false ) );
+		$this->initHandler( $handler, null, [], [], null, $this->getSession( false ) );
 
 		try {
 			$handler->checkSession();
@@ -1199,10 +1209,9 @@ class HandlerTest extends MediaWikiUnitTestCase {
 			'headers' => [ "content-type" => 'application/json' ]
 		] );
 		$handler = new EchoHandler();
-		$this->initHandlerPartially( $handler );
 
 		$this->expectExceptionCode( 400 );
-		$handler->initForExecute( $request );
+		$this->initHandler( $handler, $request );
 	}
 
 	public function testGetRequestIgnoresEmptyBody() {
@@ -1216,8 +1225,7 @@ class HandlerTest extends MediaWikiUnitTestCase {
 			]
 		] );
 		$handler = new EchoHandler();
-		$this->initHandlerPartially( $handler );
-		$handler->initForExecute( $request );
+		$this->initHandler( $handler, $request );
 		$this->addToAssertionCount( 1 );
 	}
 
@@ -1230,7 +1238,10 @@ class HandlerTest extends MediaWikiUnitTestCase {
 		$this->initHandlerPartially( $handler );
 
 		$this->expectExceptionCode( 400 );
-		$handler->initForExecute( $request );
+
+		$responseFactory = $this->newResponseFactory();
+
+		$handler->initForExecute( $request, $responseFactory );
 	}
 
 	public function testEmptyBodyWithoutContentTypePasses() {
@@ -1243,8 +1254,7 @@ class HandlerTest extends MediaWikiUnitTestCase {
 		] );
 
 		$handler = new EchoHandler();
-		$this->initHandlerPartially( $handler );
-		$handler->initForExecute( $request );
+		$this->initHandler( $handler, $request );
 		$this->addToAssertionCount( 1 );
 	}
 
@@ -1255,10 +1265,9 @@ class HandlerTest extends MediaWikiUnitTestCase {
 			'bodyContents' => '{"foo":"bar"}', // Request body without content-type
 		] );
 		$handler = new EchoHandler();
-		$this->initHandlerPartially( $handler );
 
 		$this->expectExceptionCode( 415 );
-		$handler->initForExecute( $request );
+		$this->initHandler( $handler, $request );
 	}
 
 	public function testDeleteRequestWithoutBody() {
@@ -1268,8 +1277,7 @@ class HandlerTest extends MediaWikiUnitTestCase {
 			'method' => 'DELETE',
 		] );
 		$handler = new EchoHandler();
-		$this->initHandlerPartially( $handler );
-		$handler->initForExecute( $request );
+		$this->initHandler( $handler, $request );
 		$this->addToAssertionCount( 1 );
 	}
 
@@ -1282,8 +1290,7 @@ class HandlerTest extends MediaWikiUnitTestCase {
 			'headers' => [ "content-type" => 'application/json' ]
 		] );
 		$handler = new EchoHandler();
-		$this->initHandlerPartially( $handler );
-		$handler->initForExecute( $request );
+		$this->initHandler( $handler, $request );
 		$this->addToAssertionCount( 1 );
 	}
 
@@ -1295,10 +1302,9 @@ class HandlerTest extends MediaWikiUnitTestCase {
 			'headers' => [ "content-type" => 'text/plain' ] // Unsupported content type
 		] );
 		$handler = new EchoHandler();
-		$this->initHandlerPartially( $handler );
 
 		$this->expectExceptionCode( 415 );
-		$handler->initForExecute( $request );
+		$this->initHandler( $handler, $request );
 	}
 
 	public function testHandlerCanAccessParsedBodyForJsonRequest() {
@@ -2127,8 +2133,7 @@ class HandlerTest extends MediaWikiUnitTestCase {
 		$handler->method( 'getResponseHeaderSettings' )->willReturn( $responseHeaderSettings );
 
 		// The "body" parameter should be processed as "body", not as "parameter".
-		$module = $this->createNoOpMock( Module::class, [ 'getModuleDescription' ] );
-		$module->method( 'getModuleDescription' )->willReturn( [] );
+		$module = $this->newModuleForSpec();
 		$handler->initContext(
 			$module,
 			$routeConfig['path'],
@@ -2136,17 +2141,11 @@ class HandlerTest extends MediaWikiUnitTestCase {
 			$openApiSpec
 		);
 
-		// Because the dummy text formatter uses MessageValue::dump(), translated message keys
-		// will contain html. This html is a testing artifact and not representative of the spec
-		// presented to users at runtime.
-		$formatter = $this->getDummyTextFormatter( true );
-
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
-		$authority = $this->mockAnonUltimateAuthority();
-		$hookContainer = $this->createHookContainer();
-		$handler->initServices( $authority, $responseFactory, $hookContainer );
+		$this->initHandlerServices( $handler );
 
 		$spec = $handler->getOpenApiSpec( $method );
+		// Localization happens when the whole OAD is rendered, see ModuleSpecHandler.
+		$spec = $module->getJsonLocalizer()->localizeJson( $spec );
 
 		$assertions( $spec );
 	}
@@ -2171,15 +2170,10 @@ class HandlerTest extends MediaWikiUnitTestCase {
 		$handler->method( 'getResponseBodyExample' )->willReturn( $expectedExample );
 		$handler->method( 'getResponseHeaderSettings' )->willReturn( [] );
 
-		$module = $this->createNoOpMock( Module::class, [ 'getModuleDescription' ] );
-		$module->method( 'getModuleDescription' )->willReturn( [] );
+		$module = $this->newModuleForSpec();
 		$handler->initContext( $module, '/test', [ 'path' => '/test' ], [] );
 
-		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
-		$authority = $this->mockAnonUltimateAuthority();
-		$hookContainer = $this->createHookContainer();
-		$handler->initServices( $authority, $responseFactory, $hookContainer );
+		$this->initHandlerServices( $handler );
 
 		$spec = $handler->getOpenApiSpec( 'GET' );
 
@@ -2211,15 +2205,10 @@ class HandlerTest extends MediaWikiUnitTestCase {
 		$handler->method( 'getResponseHeaderSettings' )->willReturn( [] );
 		$handler->method( 'getRequestBodyDescription' )->willReturn( 'The page content to create or update.' );
 
-		$module = $this->createNoOpMock( Module::class, [ 'getModuleDescription' ] );
-		$module->method( 'getModuleDescription' )->willReturn( [] );
+		$module = $this->newModuleForSpec();
 		$handler->initContext( $module, '/test', [ 'path' => '/test' ], [] );
 
-		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
-		$authority = $this->mockAnonUltimateAuthority();
-		$hookContainer = $this->createHookContainer();
-		$handler->initServices( $authority, $responseFactory, $hookContainer );
+		$this->initHandlerServices( $handler );
 
 		$spec = $handler->getOpenApiSpec( 'PUT' );
 
@@ -2250,15 +2239,10 @@ class HandlerTest extends MediaWikiUnitTestCase {
 		$handler->method( 'getResponseBodySchema' )->willReturn( null );
 		$handler->method( 'getResponseHeaderSettings' )->willReturn( [] );
 
-		$module = $this->createNoOpMock( Module::class, [ 'getModuleDescription' ] );
-		$module->method( 'getModuleDescription' )->willReturn( [] );
+		$module = $this->newModuleForSpec();
 		$handler->initContext( $module, '/test', [ 'path' => '/test' ], [] );
 
-		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
-		$authority = $this->mockAnonUltimateAuthority();
-		$hookContainer = $this->createHookContainer();
-		$handler->initServices( $authority, $responseFactory, $hookContainer );
+		$this->initHandlerServices( $handler );
 
 		$spec = $handler->getOpenApiSpec( 'PUT' );
 
@@ -2304,17 +2288,13 @@ class HandlerTest extends MediaWikiUnitTestCase {
 		$handler->method( 'getResponseBodySchema' )->willReturn( null );
 		$handler->method( 'getResponseHeaderSettings' )->willReturn( [] );
 
-		$module = $this->createNoOpMock( Module::class, [ 'getModuleDescription' ] );
-		$module->method( 'getModuleDescription' )->willReturn( [] );
+		$module = $this->newModuleForSpec();
 		$handler->initContext( $module, '/test', [ 'path' => '/test' ], [] );
 
-		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
-		$authority = $this->mockAnonUltimateAuthority();
-		$hookContainer = $this->createHookContainer();
-		$handler->initServices( $authority, $responseFactory, $hookContainer );
+		$this->initHandlerServices( $handler );
 
 		$spec = $handler->getOpenApiSpec( 'POST' );
+		$spec = $module->getJsonLocalizer()->localizeJson( $spec );
 
 		$schema = $spec['requestBody']['content']['application/json']['schema'];
 		// Properties without an x-i18n-description are left untouched.
@@ -2359,15 +2339,10 @@ class HandlerTest extends MediaWikiUnitTestCase {
 		$handler->method( 'getResponseHeaderSettings' )->willReturn( [] );
 		$handler->method( 'getRequestBodyExample' )->willReturn( $expectedExample );
 
-		$module = $this->createNoOpMock( Module::class, [ 'getModuleDescription' ] );
-		$module->method( 'getModuleDescription' )->willReturn( [] );
+		$module = $this->newModuleForSpec();
 		$handler->initContext( $module, '/test', [ 'path' => '/test' ], [] );
 
-		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
-		$authority = $this->mockAnonUltimateAuthority();
-		$hookContainer = $this->createHookContainer();
-		$handler->initServices( $authority, $responseFactory, $hookContainer );
+		$this->initHandlerServices( $handler );
 
 		$spec = $handler->getOpenApiSpec( 'POST' );
 
@@ -2436,17 +2411,13 @@ class HandlerTest extends MediaWikiUnitTestCase {
 		$handler->method( 'getResponseBodySchema' )->willReturn( null );
 		$handler->method( 'getResponseHeaderSettings' )->willReturn( [] );
 
-		$module = $this->createNoOpMock( Module::class, [ 'getModuleDescription' ] );
-		$module->method( 'getModuleDescription' )->willReturn( [] );
+		$module = $this->newModuleForSpec();
 		$handler->initContext( $module, '/test', [ 'path' => '/test' ], [] );
 
-		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
-		$authority = $this->mockAnonUltimateAuthority();
-		$hookContainer = $this->createHookContainer();
-		$handler->initServices( $authority, $responseFactory, $hookContainer );
+		$this->initHandlerServices( $handler );
 
 		$spec = $handler->getOpenApiSpec( 'POST' );
+		$spec = $module->getJsonLocalizer()->localizeJson( $spec );
 
 		$this->assertArrayHasKey( 'requestBody', $spec );
 		// A composite example is produced only for application/json, and it omits
@@ -2499,20 +2470,67 @@ class HandlerTest extends MediaWikiUnitTestCase {
 		// A subclass may opt out of an example entirely by returning null.
 		$handler->method( 'getRequestBodyExample' )->willReturn( null );
 
-		$module = $this->createNoOpMock( Module::class, [ 'getModuleDescription' ] );
-		$module->method( 'getModuleDescription' )->willReturn( [] );
+		$module = $this->newModuleForSpec();
 		$handler->initContext( $module, '/test', [ 'path' => '/test' ], [] );
 
-		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
-		$authority = $this->mockAnonUltimateAuthority();
-		$hookContainer = $this->createHookContainer();
-		$handler->initServices( $authority, $responseFactory, $hookContainer );
+		$this->initHandlerServices( $handler );
 
 		$spec = $handler->getOpenApiSpec( 'PUT' );
 
 		$this->assertArrayHasKey( 'requestBody', $spec );
 		$this->assertArrayNotHasKey( 'example', $spec['requestBody']['content']['application/json'] );
+	}
+
+	public function testGetOpenApiSpecIsNotLocalized() {
+		$handler = $this->newHandler( [
+			'getParamSettings',
+			'getSupportedRequestTypes',
+			'getResponseBodySchema',
+			'getResponseHeaderSettings',
+		] );
+		$handler->method( 'getParamSettings' )->willReturn( [
+			'q' => [
+				Handler::PARAM_SOURCE => 'query',
+				ParamValidator::PARAM_TYPE => 'string',
+				Handler::PARAM_DESCRIPTION => new MessageValue( 'rest-param-desc-mock-desc' ),
+				Handler::PARAM_EXAMPLE => new MessageValue( 'rest-param-desc-mock-desc' ),
+			],
+		] );
+		$handler->method( 'getSupportedRequestTypes' )->willReturn( [] );
+		$handler->method( 'getResponseBodySchema' )->willReturn( [
+			'type' => 'object',
+			'x-i18n-description' => 'rest-schema-desc-mock-desc',
+		] );
+		$handler->method( 'getResponseHeaderSettings' )->willReturn( [] );
+
+		$module = $this->newModuleForSpec();
+		$handler->initContext( $module, '/test', [ 'path' => '/test' ], [] );
+		$this->initHandlerServices( $handler );
+
+		$spec = $handler->getOpenApiSpec( 'GET' );
+
+		// The contract: the spec still carries localization placeholders,
+		// and the caller (ModuleSpecHandler) resolves them.
+		$param = $spec['parameters'][0];
+		$this->assertInstanceOf( MessageValue::class, $param['description'] );
+		$this->assertInstanceOf( MessageValue::class, $param['example'] );
+		$schema = $spec['responses'][200]['content']['application/json']['schema'];
+		$this->assertSame( 'rest-schema-desc-mock-desc', $schema['x-i18n-description'] );
+		$this->assertArrayNotHasKey( 'description', $schema );
+	}
+
+	/**
+	 * @return (object&MockObject)|(object&MockObject&Module)|(object&MockObject&Module&object&MockObject)
+	 */
+	private function newModuleForSpec(): MockObject&Module {
+		$module = $this->createNoOpMock(
+			Module::class,
+			[ 'getModuleDescription', 'getJsonLocalizer' ]
+		);
+		$module->method( 'getModuleDescription' )->willReturn( [] );
+		$module->method( 'getJsonLocalizer' )->willReturn( $this->jsonLocalizer );
+
+		return $module;
 	}
 
 }

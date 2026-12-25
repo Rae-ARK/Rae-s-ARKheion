@@ -1,18 +1,17 @@
 'use strict';
 
 const { action, assert, REST, utils } = require( 'api-testing' );
+const useModuleSpec = require( '../useModuleSpec.js' );
 const supertest = require( 'supertest' );
 
 const chai = require( 'chai' );
 const expect = chai.expect;
 
-const chaiResponseValidator = require( 'chai-openapi-response-validator' ).default;
-
 const pathPrefix = '/v1';
 const specModule = '/-';
 
 describe( 'POST /page', () => {
-	let client, mindy, anon, anonToken, openApiSpec;
+	let client, mindy, anon, anonToken;
 
 	beforeEach( async () => {
 		// Reset the client and token before each test
@@ -23,12 +22,7 @@ describe( 'POST /page', () => {
 		anon = await action.getAnon();
 		anonToken = await anon.token();
 
-		const specPath = '/specs/v0/module' + specModule;
-		const { status, text } = await client.get( specPath );
-		assert.deepEqual( status, 200, text );
-
-		openApiSpec = JSON.parse( text );
-		chai.use( chaiResponseValidator( openApiSpec ) );
+		await useModuleSpec( specModule );
 
 	} );
 
@@ -79,7 +73,6 @@ describe( 'POST /page', () => {
 			const { status: editStatus, body: editBody, header } = newPage;
 			assert.equal( editStatus, 201 );
 			assert.match( header[ 'content-type' ], /^application\/json/ );
-			// eslint-disable-next-line no-unused-expressions
 			expect( newPage ).to.satisfyApiSpec;
 
 			assert.nestedProperty( header, 'location' );
@@ -101,7 +94,6 @@ describe( 'POST /page', () => {
 			assert.match( sourceHeader[ 'content-type' ], /^application\/json/ );
 			checkSourceResponse( title, reqBody, sourceBody );
 
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 
 		} );
@@ -125,7 +117,6 @@ describe( 'POST /page', () => {
 
 			assert.equal( editStatus, 201 );
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
-			// eslint-disable-next-line no-unused-expressions
 			expect( newPage ).to.satisfyApiSpec;
 			checkEditResponse( title, reqBody, editBody );
 
@@ -135,7 +126,6 @@ describe( 'POST /page', () => {
 			assert.match( sourceHeader[ 'content-type' ], /^application\/json/ );
 			checkSourceResponse( title, reqBody, sourceBody );
 
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 
 		} );
@@ -164,7 +154,7 @@ describe( 'POST /page', () => {
 				assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 				assert.nestedProperty( editBody, 'messageTranslations' );
 
-				expect( newPage.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+				expect( newPage.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 			} );
 		} );
 
@@ -184,7 +174,7 @@ describe( 'POST /page', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( newPage.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( newPage.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 
 		it( 'should fail if a bad token is given', async () => {
@@ -203,7 +193,7 @@ describe( 'POST /page', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( newPage.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( newPage.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 
 		it( 'should fail if a bad content model is given', async () => {
@@ -223,7 +213,7 @@ describe( 'POST /page', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( newPage.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( newPage.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 
 		} );
 
@@ -243,7 +233,7 @@ describe( 'POST /page', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( newPage.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( newPage.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 	} );
 
@@ -267,7 +257,7 @@ describe( 'POST /page', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( newPage.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( newPage.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 	} );
 
@@ -295,7 +285,7 @@ describe( 'POST /page', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( newPage.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( newPage.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 
 	} );

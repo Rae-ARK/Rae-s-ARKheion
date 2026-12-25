@@ -566,15 +566,13 @@ class Sanitizer {
 			# Allow any attribute beginning with "data-"
 			# However:
 			# * Disallow data attributes used by MediaWiki code
-			# * Ensure that the attribute is not namespaced by banning
-			#   colons.
-			# * Ensure attribute name will be accepted by the HTML
-			#   parser; see
-			#   https://github.com/whatwg/dom/issues/849#issuecomment-1007541209
+			# * Ensure that the attribute is not namespaced by banning colons.
+			# * Ensure attribute name will be accepted by the HTML parser;
+			#   see https://github.com/whatwg/dom/issues/849#issuecomment-1007541209
 			# * Underscore and double-wide underscore (U+FF3F) is disallowed
 			#   here (but not in Parsoid): T407131
 			if ( (
-				!preg_match( '|^data-[^:= \t\r\n/>\0_＿]*$|i', $attribute ) &&
+				!preg_match( '|^data-[^:= \t\r\f\n/>\0_＿]*$|Di', $attribute ) &&
 				!array_key_exists( $attribute, $allowed )
 			) || self::isReservedDataAttribute( $attribute ) ) {
 				continue;
@@ -777,7 +775,7 @@ class Sanitizer {
 		if ( preg_match( '/[\000-\010\013\016-\037\177]/', $value ) ||
 			str_contains( $value, \UtfNormal\Constants::UTF8_REPLACEMENT ) ) {
 			return '/* invalid control char */';
-		} elseif ( preg_match( self::INSECURE_RE, $value ) ) {
+		} elseif ( preg_match( self::INSECURE_RE, $value ) || preg_last_error() !== PREG_NO_ERROR ) {
 			return '/* insecure input */';
 		}
 		return $value;
@@ -790,7 +788,7 @@ class Sanitizer {
 		} elseif ( $matches[2] !== '' ) {
 			# hexdec could return a float if the match is too long, but the
 			# regexp in question limits the string length to 6.
-			$char = \UtfNormal\Utils::codepointToUtf8( hexdec( $matches[2] ) );
+			$char = self::decodeChar( hexdec( $matches[2] ) );
 		} elseif ( $matches[3] !== '' ) {
 			$char = $matches[3];
 		} else {
@@ -1300,14 +1298,24 @@ class Sanitizer {
 		}
 	}
 
-	private static function hexCharReference( string $codepoint ): ?string {
-		$point = hexdec( $codepoint );
-		// hexdec() might return a float if the string is too long
-		if ( is_int( $point ) && self::validateCodepoint( $point ) ) {
-			return sprintf( '&#x%x;', $point );
-		} else {
+	/**
+	 * Parse a hexadecimal character reference string into a codepoint integer,
+	 * or return null if it exceeds the valid Unicode range (> U+10FFFF).
+	 */
+	private static function parseHexCodepoint( string $hex ): ?int {
+		$trimmed = ltrim( $hex, '0' );
+		if ( strlen( $trimmed ) > 6 ) {
 			return null;
 		}
+		return intval( $trimmed, 16 );
+	}
+
+	private static function hexCharReference( string $codepoint ): ?string {
+		$point = self::parseHexCodepoint( $codepoint );
+		if ( $point !== null && self::validateCodepoint( $point ) ) {
+			return sprintf( '&#x%x;', $point );
+		}
+		return null;
 	}
 
 	/**
@@ -1370,9 +1378,8 @@ class Sanitizer {
 			// phpcs:ignore Generic.PHP.NoSilencedErrors.Discouraged
 			return self::decodeChar( @intval( $matches[2] ) );
 		} elseif ( isset( $matches[3] ) ) {
-			$point = hexdec( $matches[3] );
-			// hexdec() might return a float if the string is too long
-			if ( !is_int( $point ) ) {
+			$point = self::parseHexCodepoint( $matches[3] );
+			if ( $point === null ) {
 				// Invalid character reference.
 				return \UtfNormal\Constants::UTF8_REPLACEMENT;
 			}

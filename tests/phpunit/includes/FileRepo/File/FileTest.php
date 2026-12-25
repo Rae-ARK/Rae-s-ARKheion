@@ -1,11 +1,13 @@
 <?php
 
 use MediaWiki\FileRepo\File\File;
+use MediaWiki\FileRepo\File\UnregisteredLocalFile;
 use MediaWiki\FileRepo\FileRepo;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Media\BitmapHandler;
 use MediaWiki\Media\JpegHandler;
 use MediaWiki\Media\ThumbnailImage;
+use MediaWiki\Media\TransformationalImageHandler;
 use MediaWiki\Page\PageIdentityValue;
 use MediaWiki\Title\TitleValue;
 use MediaWiki\WikiMap\WikiMap;
@@ -606,11 +608,19 @@ class FileTest extends MediaWikiMediaTestCase {
 			'metadata' => []
 		];
 
-		$file->getHandler()->normaliseParams( $file, $params );
+		$handler = $file->getHandler();
+		if ( $handler instanceof TransformationalImageHandler ) {
+			$scalerType = TestingAccessWrapper::newFromObject( $handler )->getScalerType( null, false );
+			if ( $scalerType === 'client' ) {
+				$this->markTestSkipped( "Thumbnailing is not available for file type $type, try enabling ImageMagick" );
+			}
+		}
+
+		$handler->normaliseParams( $file, $params );
 		$thumbName = $file->thumbName( $params );
 		$thumbUrl = $file->getThumbUrl( $thumbName );
 		$thumbPath = $file->getThumbPath( $thumbName );
-		$thumb = $file->getHandler()->getTransform( $file, $thumbPath, $thumbUrl, $params );
+		$thumb = $handler->getTransform( $file, $thumbPath, $thumbUrl, $params );
 		$actual = array_last( explode( '/', $thumb->getUrl() ) );
 
 		if ( ( $expected >= $originalWidth && $type === 'image/jpeg' ) || $nativeSvg ) {
@@ -653,6 +663,77 @@ class FileTest extends MediaWikiMediaTestCase {
 		if ( $type === 'image/svg+xml' ) {
 			$this->overrideConfigValue( MainConfigNames::SVGNativeRendering, true );
 			$this->assertThumbNameEquals( $filename, $type, $originalWidth, $params, $expected, true );
+		}
+	}
+
+	public static function provideParseThumbName() {
+		return [
+			'simple JPEG' => [
+				'Test.jpg',
+				'200px-Test.jpg',
+				[
+					'width' => '200',
+					'interlace' => false
+				],
+			],
+			'no handler' => [
+				'Test.txt',
+				'200px-Test.txt',
+				null,
+			],
+			'extension change' => [
+				'Test.svg',
+				'200px-Test.svg.png',
+				[
+					'width' => '200',
+					'lang' => 'en',
+				],
+			],
+			'wrong source part' => [
+				'Test.jpg',
+				'200px-Nonexistent.jpg',
+				null,
+			],
+			'wrong source part, SVG case' => [
+				'Test.svg',
+				'200px-Foo.svg.png',
+				null,
+			],
+			'failed to parse' => [
+				'Test.jpg',
+				'200!px-Test.jpg',
+				null,
+			],
+			'wrong thumb extension' => [
+				'Test.svg',
+				'200px-Test.svg.jpg',
+				null,
+			],
+			'missing thumb extension' => [
+				'Test.svg',
+				'200px-Test.svg',
+				null,
+			],
+		];
+	}
+
+	/**
+	 * @dataProvider provideParseThumbName
+	 * @covers \MediaWiki\FileRepo\File\File::parseThumbName
+	 */
+	public function testParseThumbName(
+		string $origName,
+		string $thumbName,
+		?array $expected
+	) {
+		$mime = $this->getServiceContainer()->getMimeAnalyzer()
+			->getMimeTypeFromExtensionOrNull( FSFileBackend::extensionFromPath( $origName ) );
+		$file = new UnregisteredLocalFile( $origName, $this->repo, $origName, $mime );
+		$params = $file->parseThumbName( $thumbName );
+		$this->assertSame( $expected, $params );
+		// Test round trip to ensure the data provider is correct
+		if ( $expected ) {
+			$this->assertSame( $thumbName, $file->thumbName( $params ) );
 		}
 	}
 }

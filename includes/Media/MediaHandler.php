@@ -9,6 +9,7 @@ namespace MediaWiki\Media;
 use InvalidArgumentException;
 use MediaWiki\Context\IContextSource;
 use MediaWiki\FileRepo\File\File;
+use MediaWiki\FileRepo\File\FileMetadataSource;
 use MediaWiki\FileRepo\File\LocalFile;
 use MediaWiki\HookContainer\HookRunner;
 use MediaWiki\Language\Language;
@@ -47,13 +48,13 @@ abstract class MediaHandler {
 	/**
 	 * Get a MediaHandler for a given MIME type from the instance cache
 	 *
-	 * @param string $type
+	 * @param string|null $mimeType Null is allowed for convenience and always returns false
 	 * @param Language|null $lang
 	 * @return MediaHandler|false
 	 */
-	public static function getHandler( $type, ?Language $lang = null ) {
-		return MediaWikiServices::getInstance()
-			->getMediaHandlerFactory()->getHandler( $type, $lang );
+	public static function getHandler( ?string $mimeType, ?Language $lang = null ) {
+		$factory = MediaWikiServices::getInstance()->getMediaHandlerFactory();
+		return $mimeType ? $factory->getHandler( $mimeType, $lang ) ?? false : false;
 	}
 
 	/**
@@ -160,7 +161,7 @@ abstract class MediaHandler {
 	 *
 	 * @param MediaHandlerState $state An object for saving process-local state.
 	 *   This is normally a File object which will be passed back to other
-	 *   MediaHandler methods like pageCount(), if they are called in the same
+	 *   MediaHandler methods like getPageCount(), if they are called in the same
 	 *   request. The handler can use this object to save its state.
 	 * @param string $path The filename
 	 * @return array|null Null to fall back to getImageSize(), or an array with
@@ -212,6 +213,30 @@ abstract class MediaHandler {
 		$rc = new ReflectionClass( $this );
 		$rm = new ReflectionMethod( $this, $name );
 		return $rm->getDeclaringClass()->getName() === $rc->getName();
+	}
+
+	/**
+	 * Emit warnings for overriding a deprecated method.
+	 *
+	 * Use getSizeAndMetadata().
+	 *
+	 * @internal
+	 */
+	public function emitSubclassDeprecations() {
+		if ( $this->hasMostDerivedMethod( 'getMetadata' ) ) {
+			wfDeprecatedMsg(
+				static::class . ' overrides MediaHandler::getMetadata, ' .
+				'this was deprecated in MediaWiki 1.37',
+				'1.37'
+			);
+		}
+		if ( $this->hasMostDerivedMethod( 'getImageSize' ) ) {
+			wfDeprecatedMsg(
+				static::class . ' overrides MediaHandler::getImageSize, ' .
+				'this was deprecated in MediaWiki 1.37',
+				'1.37'
+			);
+		}
 	}
 
 	/**
@@ -279,7 +304,7 @@ abstract class MediaHandler {
 		}
 		if ( $blob !== false ) {
 			// phpcs:ignore Generic.PHP.NoSilencedErrors.Discouraged
-			$metadata = @unserialize( $blob );
+			$metadata = @unserialize( $blob, [ 'allowed_classes' => false ] );
 			if ( $metadata === false ) {
 				// Unserialize error
 				$metadata = [ '_error' => $blob ];
@@ -539,8 +564,9 @@ abstract class MediaHandler {
 	 * True if the type has multi-page capabilities
 	 *
 	 * @stable to override
+	 * @since 1.48 $file changed from File to FileMetadataSource.
 	 *
-	 * @param File $file
+	 * @param FileMetadataSource $file
 	 * @return bool
 	 */
 	public function isMultiPage( $file ) {
@@ -551,12 +577,27 @@ abstract class MediaHandler {
 	 * Page count for a multi-page document, false if unsupported or unknown
 	 *
 	 * @stable to override
+	 * @deprecated since 1.48, use $this->getPageCount() instead.
 	 *
 	 * @param File $file
 	 * @return int|false
 	 */
 	public function pageCount( File $file ) {
 		return false;
+	}
+
+	/**
+	 * Get the page count of a multi-page file.
+	 *
+	 * @stable to override
+	 * @since 1.48
+	 * @param FileMetadataSource $file
+	 * @return int|false The page count, or false if it can't be determined or is not applicable.
+	 */
+	public function getPageCount( FileMetadataSource $file ) {
+		// This still uses the deprecated pageCount method
+		// so that it supports extensions that have not yet been updated.
+		return $file instanceof File ? $this->pageCount( $file ) : false;
 	}
 
 	/**

@@ -9,13 +9,14 @@
 
 namespace MediaWiki\SpecialPage;
 
-use MediaWiki\Block\Block;
+use BadMethodCallException;
 use MediaWiki\Block\DatabaseBlockStore;
 use MediaWiki\Html\Html;
 use MediaWiki\HTMLForm\Field\HTMLMultiSelectField;
 use MediaWiki\HTMLForm\HTMLForm;
 use MediaWiki\Logging\LogEventsList;
 use MediaWiki\MainConfigNames;
+use MediaWiki\MediaWikiServices;
 use MediaWiki\Pager\ContributionsPager;
 use MediaWiki\Permissions\PermissionManager;
 use MediaWiki\PoolCounter\PoolCounterWorkViaCallback;
@@ -74,8 +75,6 @@ abstract class ContributionsSpecialPage extends IncludableSpecialPage {
 	 * @param DatabaseBlockStore $blockStore
 	 * @param UserGroupAssignmentService $userGroupAssignmentService
 	 * @param string $name
-	 * @param string $restriction
-	 *  Deprecated since 1.46, override the method getRestriction() instead.
 	 */
 	public function __construct(
 		protected readonly PermissionManager $permissionManager,
@@ -89,14 +88,17 @@ abstract class ContributionsSpecialPage extends IncludableSpecialPage {
 		protected readonly DatabaseBlockStore $blockStore,
 		protected readonly UserGroupAssignmentService $userGroupAssignmentService,
 		$name,
-		$restriction = ''
 	) {
-		$parentParams = [ $name ];
+		parent::__construct( $name );
 		if ( func_num_args() > 11 ) {
-			wfDeprecated( __CLASS__ . ' constructor parameter $restriction', '1.46' );
-			$parentParams[] = $restriction;
+			// Throw an exception if extra parameters were provided, as the special page can otherwise be used without
+			// the required permission if the code in an extension was not updated and still passes $restriction
+			// instead of overriding ::getRestriction().
+			throw new BadMethodCallException(
+				'The constructor parameters $restriction, $listed, $function, $file and $includable of '
+				. __CLASS__ . ' were removed in 1.47.'
+			);
 		}
-		parent::__construct( ...$parentParams );
 	}
 
 	/**
@@ -339,10 +341,11 @@ abstract class ContributionsSpecialPage extends IncludableSpecialPage {
 				}
 				$work = new PoolCounterWorkViaCallback( 'Special' . $this->mName, $poolKey, [
 					'doWork' => function () use ( $pager, $out ) {
-						# Show a message about replica DB lag, if applicable
-						$lag = $pager->getDatabase()->getSessionLagStatus()['lag'];
-						if ( $lag > 0 ) {
-							$out->showLagWarning( $lag );
+						$laggedReplicaMode = MediaWikiServices::getInstance()->getDBLoadBalancerFactory()
+							->laggedReplicaUsed();
+						$dbLag = MediaWikiServices::getInstance()->getDBLoadBalancer()->getMaxLag()[1];
+						if ( $laggedReplicaMode && $dbLag > 0 ) {
+							$out->showLagWarning( $dbLag );
 						}
 
 						$output = $pager->getBody();
@@ -454,6 +457,26 @@ abstract class ContributionsSpecialPage extends IncludableSpecialPage {
 				);
 				if ( $blockLogBox !== null ) {
 					$out->addHTML( $blockLogBox );
+				}
+
+				$softBlockRange = $this->getSystemSoftBlockTarget( $userObj );
+				if ( $softBlockRange ) {
+					$warningText = $this
+						->msg( 'sp-contributions-blocked-config' )
+						->rawParams(
+							$this->getLinkRenderer()->makeKnownLink(
+								$this->getPageTitle( $softBlockRange ),
+								$softBlockRange
+							),
+						)
+						->escaped();
+					$warning = Html::warningBox(
+						Html::rawElement( 'p', [], $warningText ),
+						'mw-contributions-softblock',
+					);
+
+					$out->addModuleStyles( 'mediawiki.codex.messagebox.styles' );
+					$out->addHTML( $warning );
 				}
 			}
 		}
@@ -675,7 +698,13 @@ abstract class ContributionsSpecialPage extends IncludableSpecialPage {
 
 		# Block links
 		if ( $this->permissionManager->userHasRight( $sp->getUser(), 'block' ) ) {
-			if ( $target->getBlock() && $target->getBlock()->getType() != Block::TYPE_AUTO ) {
+			// Only a block on this wiki can be changed or removed here, so ignore
+			// blocks from elsewhere, such as global blocks (T373127). Look only for
+			// a block on exactly this target, not on IP ranges or autoblocks.
+			$localBlock = $this->blockStore->newFromTarget(
+				$target, null, false, DatabaseBlockStore::AUTO_NONE
+			);
+			if ( $localBlock ) {
 				if ( $this->getConfig()->get( MainConfigNames::UseCodexSpecialBlock ) ) {
 					$tools['block'] = $linkRenderer->makeKnownLink( # Manage block link
 						SpecialPage::getTitleFor( 'Block', $username ),
@@ -1090,5 +1119,44 @@ abstract class ContributionsSpecialPage extends IncludableSpecialPage {
 	 */
 	public function shouldShowBlockLogExtract( UserIdentity $target ): bool {
 		return !$this->including();
+	}
+
+	/**
+	 * Search system soft blocks ({@link MainConfigSchema::SoftBlockRanges}) affecting the given
+	 * target IP address or range, and return the blocked range if there is one.
+	 *
+	 * @param UserIdentity $target Target to search blocks for.
+	 * @return string|null IP range blocked, or null if the target is not affected by system soft blocks.
+	 */
+	protected function getSystemSoftBlockTarget( UserIdentity $target ): ?string {
+		if ( $target->isRegistered() ) {
+			// Registered users cannot be targeted by $wgSoftBlockRanges
+			return null;
+		}
+
+		$ip = $target->getName();
+
+		if ( IPUtils::isValidRange( $ip ) ) {
+			[ $startHex, $endHex ] = IPUtils::parseRange( $ip );
+			$startIp = IPUtils::formatHex( $startHex );
+			$endIp = IPUtils::formatHex( $endHex );
+
+			// Look for entries covering the entire provided range
+			foreach ( $this->getConfig()->get( MainConfigNames::SoftBlockRanges ) as $range ) {
+				if ( IPUtils::isInRange( $startIp, $range ) && IPUtils::isInRange( $endIp, $range ) ) {
+					return $range;
+				}
+			}
+
+			return null;
+		}
+
+		foreach ( $this->getConfig()->get( MainConfigNames::SoftBlockRanges ) as $range ) {
+			if ( IPUtils::isInRange( $ip, $range ) ) {
+				return $range;
+			}
+		}
+
+		return null;
 	}
 }

@@ -65,12 +65,14 @@ describe( 'Block store', () => {
 		store.targetUser = 'ExampleUser';
 		store.targetExists = true;
 		store.type = 'partial';
+		store.createPageNamespaces = [ 0 ];
 		store.expiry = 'infinite';
 		store.reason = 'This is a test';
 		store.resetForm();
 		expect( store.targetUser ).toStrictEqual( 'ExampleUser' );
 		expect( store.targetExists ).toStrictEqual( true );
 		expect( store.type ).toStrictEqual( 'sitewide' );
+		expect( store.createPageNamespaces ).toStrictEqual( [] );
 		expect( store.expiry ).toStrictEqual( '' );
 		expect( store.reason ).toStrictEqual( '' );
 		store.resetForm( true );
@@ -149,6 +151,77 @@ describe( 'Block API', () => {
 		expect( spy ).toHaveBeenCalledWith( expected );
 	} );
 
+	it( 'should only pass the deferred param if the user can place deferred blocks', () => {
+		mockMwConfigGet( { blockEnableMultiblocks: false, blockDeferredVisible: false } );
+		let store = useBlockStore();
+		const spy = jest.spyOn( mw.Api.prototype, 'postWithEditToken' );
+		store.deferred = true;
+		store.doBlock();
+		expect( spy ).toHaveBeenLastCalledWith( expect.not.objectContaining( { deferred: 1 } ) );
+
+		mockMwConfigGet( { blockEnableMultiblocks: false, blockDeferredVisible: true } );
+		setActivePinia( createPinia() );
+		store = useBlockStore();
+		store.deferred = true;
+		store.doBlock();
+		expect( spy ).toHaveBeenLastCalledWith( expect.objectContaining( { deferred: 1 } ) );
+
+		store.deferred = false;
+		store.doBlock();
+		expect( spy ).toHaveBeenLastCalledWith( expect.not.objectContaining( { deferred: 1 } ) );
+	} );
+
+	it( 'should not pass the deferred param when the target is an IP address or range', () => {
+		mockMwConfigGet( { blockDeferredVisible: true } );
+		const store = useBlockStore();
+		const spy = jest.spyOn( mw.Api.prototype, 'postWithEditToken' );
+		mw.util.isIPAddress.mockReturnValue( true );
+		store.targetUser = '192.0.2.34';
+		store.deferred = true;
+		expect( store.deferredVisible ).toStrictEqual( false );
+		store.doBlock();
+		expect( spy ).toHaveBeenLastCalledWith( expect.not.objectContaining( { deferred: 1 } ) );
+	} );
+
+	it( 'should disable the deferred option only when editing a block that is in effect', () => {
+		mockMwConfigGet( { blockDeferredVisible: true } );
+		const store = useBlockStore();
+		const blockData = { id: 1, restrictions: {}, deferred: false };
+		expect( store.deferredDisabled ).toStrictEqual( false );
+
+		store.loadFromData( blockData );
+		expect( store.deferredDisabled ).toStrictEqual( true );
+
+		store.loadFromData( Object.assign( {}, blockData, { deferred: true } ) );
+		expect( store.deferredDisabled ).toStrictEqual( false );
+
+		store.resetForm();
+		expect( store.deferredDisabled ).toStrictEqual( false );
+	} );
+
+	it( 'should warn only when a deferred block will not be deferred anymore', () => {
+		mockMwConfigGet( { blockDeferredVisible: true } );
+		const store = useBlockStore();
+		const blockData = { id: 1, restrictions: {}, deferred: true };
+		store.deferred = false;
+		expect( store.undeferWarningVisible ).toStrictEqual( false );
+
+		store.loadFromData( blockData );
+		expect( store.deferred ).toStrictEqual( true );
+		expect( store.undeferWarningVisible ).toStrictEqual( false );
+
+		store.deferred = false;
+		expect( store.undeferWarningVisible ).toStrictEqual( true );
+
+		store.loadFromData( Object.assign( {}, blockData, { deferred: false } ) );
+		expect( store.undeferWarningVisible ).toStrictEqual( false );
+
+		store.loadFromData( blockData );
+		store.deferred = false;
+		store.resetForm();
+		expect( store.undeferWarningVisible ).toStrictEqual( false );
+	} );
+
 	it( 'should pass the newblock param and not the reblock param (Multiblocks ON)', () => {
 		mockMwConfigGet( { blockAlreadyBlocked: false, blockEnableMultiblocks: true } );
 		const store = useBlockStore();
@@ -174,6 +247,43 @@ describe( 'Block API', () => {
 		store.alreadyBlocked = true;
 		store.doBlock();
 		expect( spy ).toHaveBeenCalledWith( expected );
+	} );
+
+	it( 'should pass create page namespace restrictions to the API', () => {
+		const store = useBlockStore();
+		store.type = 'partial';
+		store.createPageNamespaces = [ 0, 2 ];
+		store.doBlock();
+		const spy = jest.spyOn( mw.Api.prototype, 'postWithEditToken' );
+		expect( spy ).toHaveBeenCalledWith( expect.objectContaining( {
+			partial: 1,
+			actionrestrictions: '',
+			createpagenamespacerestrictions: '0|2'
+		} ) );
+	} );
+
+	it( 'should load create page namespace restrictions from block data', () => {
+		const store = useBlockStore();
+		store.loadFromData( {
+			id: 123,
+			user: 'ExampleUser',
+			partial: true,
+			restrictions: {
+				pages: [],
+				namespaces: [],
+				createpagenamespaces: [ 0, 2 ],
+				actions: []
+			},
+			expiry: 'infinite',
+			reason: '',
+			nocreate: true,
+			noemail: false,
+			allowusertalk: true,
+			anononly: false,
+			hidden: false,
+			autoblock: true
+		} );
+		expect( store.createPageNamespaces ).toStrictEqual( [ 0, 2 ] );
 	} );
 
 	it( 'should make one API request for the block log and active blocks', async () => {
@@ -260,4 +370,5 @@ describe( 'Block API', () => {
 
 afterEach( () => {
 	jest.clearAllMocks();
+	mw.util.isIPAddress.mockReset();
 } );

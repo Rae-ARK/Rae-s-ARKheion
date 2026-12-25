@@ -6,9 +6,9 @@
 
 namespace MediaWiki;
 
-use Liuggio\StatsdClient\Factory\StatsdDataFactoryInterface;
 use LogicException;
 use MediaWiki\Actions\ActionFactory;
+use MediaWiki\Api\Vocab\VocabRendererFactory;
 use MediaWiki\Auth\AuthManager;
 use MediaWiki\Block\AutoblockExemptionList;
 use MediaWiki\Block\BlockActionInfo;
@@ -24,12 +24,12 @@ use MediaWiki\Block\BlockUtilsFactory;
 use MediaWiki\Block\CrossWikiBlockTargetFactory;
 use MediaWiki\Block\DatabaseBlockStore;
 use MediaWiki\Block\DatabaseBlockStoreFactory;
+use MediaWiki\Block\DeferredBlockMaterializer;
 use MediaWiki\Block\HideUserUtils;
 use MediaWiki\Block\UnblockUserFactory;
 use MediaWiki\Cache\BacklinkCacheFactory;
 use MediaWiki\Cache\GenderCache;
 use MediaWiki\Cache\HTMLCacheUpdater;
-use MediaWiki\Cache\UserCache;
 use MediaWiki\Category\TrackingCategories;
 use MediaWiki\ChangeTags\ChangeTagsFormatter;
 use MediaWiki\ChangeTags\ChangeTagsStore;
@@ -41,7 +41,6 @@ use MediaWiki\CommentFormatter\RowCommentFormatter;
 use MediaWiki\CommentStore\CommentStore;
 use MediaWiki\Config\Config;
 use MediaWiki\Config\ConfigFactory;
-use MediaWiki\Config\ConfigRepository;
 use MediaWiki\Config\GlobalVarConfig;
 use MediaWiki\Content\CodeHighlighter;
 use MediaWiki\Content\ContentJsonCodec;
@@ -105,6 +104,7 @@ use MediaWiki\Mail\NotificationEmail\NotificationEmailSender;
 use MediaWiki\Media\MediaHandlerFactory;
 use MediaWiki\Notification\NotificationService;
 use MediaWiki\ObjectCache\ObjectCacheFactory;
+use MediaWiki\Output\OutputStrategy;
 use MediaWiki\OutputTransform\DefaultOutputPipelineFactory;
 use MediaWiki\OutputTransform\OutputTransformPipeline;
 use MediaWiki\Page\ContentModelChangeFactory;
@@ -136,6 +136,7 @@ use MediaWiki\Parser\Parsoid\Config\PageConfigFactory;
 use MediaWiki\Parser\Parsoid\Config\SiteConfig;
 use MediaWiki\Parser\Parsoid\HtmlTransformFactory;
 use MediaWiki\Parser\Parsoid\LintErrorChecker;
+use MediaWiki\Parser\Parsoid\PageBundleParserOutputConverter;
 use MediaWiki\Parser\Parsoid\ParsoidParserFactory;
 use MediaWiki\Password\PasswordFactory;
 use MediaWiki\Permissions\GrantsInfo;
@@ -171,6 +172,9 @@ use MediaWiki\Search\SearchEngineConfig;
 use MediaWiki\Search\SearchEngineFactory;
 use MediaWiki\Search\SearchResultThumbnailProvider;
 use MediaWiki\Search\TitleMatcher;
+use MediaWiki\Session\DeviceBoundSessionManager;
+use MediaWiki\Session\DeviceBoundSessionReporter;
+use MediaWiki\Session\DeviceBoundSessionStore;
 use MediaWiki\Session\SessionManagerInterface;
 use MediaWiki\Session\SessionStore;
 use MediaWiki\Settings\Config\ConfigSchema;
@@ -178,6 +182,7 @@ use MediaWiki\ShadowPage\ShadowPageLoader;
 use MediaWiki\Shell\CommandFactory;
 use MediaWiki\Shell\ShellboxClientFactory;
 use MediaWiki\Site\SiteLookup;
+use MediaWiki\Site\SiteSanitizer;
 use MediaWiki\Site\SiteStore;
 use MediaWiki\Skin\SkinFactory;
 use MediaWiki\SpecialPage\SpecialPageFactory;
@@ -193,7 +198,7 @@ use MediaWiki\Title\NamespaceInfo;
 use MediaWiki\Title\TitleFactory;
 use MediaWiki\Title\TitleFormatter;
 use MediaWiki\Title\TitleParser;
-use MediaWIki\Upload\UploadVerification;
+use MediaWiki\Upload\UploadVerification;
 use MediaWiki\User\ActorMigration;
 use MediaWiki\User\ActorNormalization;
 use MediaWiki\User\ActorStore;
@@ -253,7 +258,6 @@ use Wikimedia\RequestTimeout\CriticalSectionProvider;
 use Wikimedia\Services\NoSuchServiceException;
 use Wikimedia\Services\SalvageableService;
 use Wikimedia\Services\ServiceContainer;
-use Wikimedia\Stats\IBufferingStatsdDataFactory;
 use Wikimedia\Stats\StatsFactory;
 use Wikimedia\Telemetry\TracerInterface;
 use Wikimedia\UUID\GlobalIdGenerator;
@@ -530,24 +534,6 @@ class MediaWikiServices extends ServiceContainer {
 		}
 
 		return $instance;
-	}
-
-	/**
-	 * Disables all storage layer services. After calling this, any attempt to access the
-	 * storage layer will result in an error.
-	 *
-	 * @since 1.28
-	 * @deprecated since 1.40, use disableStorage() instead. Hard deprecated in 1.45.
-	 *
-	 * @warning This is intended for extreme situations, see the documentation of disableStorage() for details.
-	 *
-	 * @see resetGlobalInstance()
-	 * @see resetChildProcessServices()
-	 */
-	public static function disableStorageBackend() {
-		wfDeprecated( __METHOD__, '1.40' );
-		$services = self::getInstance();
-		$services->disableStorage();
 	}
 
 	/**
@@ -1015,15 +1001,6 @@ class MediaWikiServices extends ServiceContainer {
 	}
 
 	/**
-	 * @deprecated since 1.42. Unused.
-	 * @since 1.32
-	 */
-	public function getConfigRepository(): ConfigRepository {
-		wfDeprecated( __METHOD__, '1.42' );
-		return $this->getService( 'ConfigRepository' );
-	}
-
-	/**
 	 * @since 1.39
 	 */
 	public function getConfigSchema(): ConfigSchema {
@@ -1200,10 +1177,41 @@ class MediaWikiServices extends ServiceContainer {
 	}
 
 	/**
+	 * @since 1.48
+	 */
+	public function getDeferredBlockMaterializer(): DeferredBlockMaterializer {
+		return $this->getService( 'DeferredBlockMaterializer' );
+	}
+
+	/**
 	 * @since 1.37
 	 */
 	public function getDeletePageFactory(): DeletePageFactory {
 		return $this->getService( 'DeletePageFactory' );
+	}
+
+	/**
+	 * @since 1.48
+	 * @unstable until 1.49
+	 */
+	public function getDeviceBoundSessionManager(): DeviceBoundSessionManager {
+		return $this->getService( 'DeviceBoundSessionManager' );
+	}
+
+	/**
+	 * @since 1.48
+	 * @unstable until 1.49
+	 */
+	public function getDeviceBoundSessionReporter(): DeviceBoundSessionReporter {
+		return $this->getService( 'DeviceBoundSessionReporter' );
+	}
+
+	/**
+	 * @since 1.48
+	 * @unstable until 1.49
+	 */
+	public function getDeviceBoundSessionStore(): DeviceBoundSessionStore {
+		return $this->getService( 'DeviceBoundSessionStore' );
 	}
 
 	/**
@@ -1468,6 +1476,9 @@ class MediaWikiServices extends ServiceContainer {
 		return $this->getService( 'LeximorphFactory' );
 	}
 
+	/**
+	 * @since 1.47
+	 */
 	public function getLinkAlwaysKnownLookup(): LinkAlwaysKnownLookup {
 		return $this->getService( 'LinkAlwaysKnownLookup' );
 	}
@@ -1602,14 +1613,11 @@ class MediaWikiServices extends ServiceContainer {
 	}
 
 	/**
-	 * Returns the main WAN cache, yielding EmptyBagOStuff if there is none
-	 *
-	 * The cache should relay any purge operations to all datacenters
-	 *
+	 * @deprecated since 1.47 Use getWANObjectCache() instead.
 	 * @since 1.28
 	 */
 	public function getMainWANObjectCache(): WANObjectCache {
-		return $this->getService( 'MainWANObjectCache' );
+		return $this->getWANObjectCache();
 	}
 
 	/**
@@ -1721,6 +1729,21 @@ class MediaWikiServices extends ServiceContainer {
 	}
 
 	/**
+	 * @since 1.48
+	 */
+	public function getOutputStrategy(): OutputStrategy {
+		return $this->getService( 'OutputStrategy' );
+	}
+
+	/**
+	 * @since 1.47
+	 * @internal
+	 */
+	public function getPageBundleParserOutputConverter(): PageBundleParserOutputConverter {
+		return $this->getService( 'PageBundleParserOutputConverter' );
+	}
+
+	/**
 	 * @since 1.34
 	 */
 	public function getPageEditStash(): PageEditStash {
@@ -1781,6 +1804,7 @@ class MediaWikiServices extends ServiceContainer {
 
 	/**
 	 * @since 1.30
+	 * @deprecated since 1.47 Use ParserOutputAccess instead
 	 */
 	public function getParserCache(): ParserCache {
 		return $this->getService( 'ParserCache' );
@@ -1873,22 +1897,6 @@ class MediaWikiServices extends ServiceContainer {
 	 */
 	public function getPatrolManager(): PatrolManager {
 		return $this->getService( 'PatrolManager' );
-	}
-
-	/**
-	 * @since 1.32
-	 * @deprecated since 1.44 Use StatsFactory with `setLabel()` instead
-	 *
-	 * For example:
-	 *
-	 * ```
-	 * $statsFactory
-	 *      ->getCounter( 'example_total' )
-	 *      ->setLabel( 'wiki', WikiMap::getCurrentWikiId() )
-	 * ```
-	 */
-	public function getPerDbNameStatsdDataFactory(): StatsdDataFactoryInterface {
-		return $this->getService( 'PerDbNameStatsdDataFactory' );
 	}
 
 	/**
@@ -2174,6 +2182,14 @@ class MediaWikiServices extends ServiceContainer {
 	}
 
 	/**
+	 * @since 1.47
+	 */
+	public function getSiteSanitizer(): SiteSanitizer {
+		return $this->getService( 'SiteSanitizer' );
+	}
+
+	/**
+	 * @deprecated since 1.47, use getSiteLookup
 	 * @since 1.27
 	 */
 	public function getSiteStore(): SiteStore {
@@ -2213,13 +2229,6 @@ class MediaWikiServices extends ServiceContainer {
 	 */
 	public function getSpecialPageFactory(): SpecialPageFactory {
 		return $this->getService( 'SpecialPageFactory' );
-	}
-
-	/**
-	 * @since 1.27
-	 */
-	public function getStatsdDataFactory(): IBufferingStatsdDataFactory {
-		return $this->getService( 'StatsdDataFactory' );
 	}
 
 	/**
@@ -2353,14 +2362,6 @@ class MediaWikiServices extends ServiceContainer {
 	}
 
 	/**
-	 * @since 1.36
-	 * @deprecated since 1.43, use ActorStore
-	 */
-	public function getUserCache(): UserCache {
-		return $this->getService( 'UserCache' );
-	}
-
-	/**
 	 * @since 1.35
 	 */
 	public function getUserEditTracker(): UserEditTracker {
@@ -2471,6 +2472,29 @@ class MediaWikiServices extends ServiceContainer {
 	 */
 	public function getUserRequirementsConditionValidator(): UserRequirementsConditionValidator {
 		return $this->getService( 'UserRequirementsConditionValidator' );
+	}
+
+	/**
+	 * @since 1.48
+	 * @unstable Experimental, see T440117
+	 */
+	public function getVocabRendererFactory(): VocabRendererFactory {
+		return $this->getService( 'VocabRendererFactory' );
+	}
+
+	/**
+	 * The primary cache interface for MediaWiki.
+	 *
+	 * WANObjectCache is backend by $wgMainCacheType and transparently
+	 * takes care of various scalability and performance concerns, and
+	 * adds the ability reliably purge a key across data centers.
+	 *
+	 * @see https://www.mediawiki.org/wiki/Object_cache#Services
+	 * @see \MediaWiki\MainConfigSchema::WANObjectCache
+	 * @since 1.47
+	 */
+	public function getWANObjectCache(): WANObjectCache {
+		return $this->getService( 'WANObjectCache' );
 	}
 
 	/**

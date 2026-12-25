@@ -16,22 +16,16 @@ use Wikimedia\Parsoid\Core\ResourceLimitExceededException;
 
 /**
  * A handler that returns linter errors for main (text) content of pages
- *
- * @package MediaWiki\Rest\Handler
  */
 class PageLintHandler extends SimpleHandler {
 
-	private PageRestHelperFactory $helperFactory;
 	private PageContentHelper $contentHelper;
-	private LintErrorChecker $lintErrorChecker;
 
 	public function __construct(
-		PageRestHelperFactory $helperFactory,
-		LintErrorChecker $lintErrorChecker
+		private readonly PageRestHelperFactory $helperFactory,
+		private readonly LintErrorChecker $lintErrorChecker,
 	) {
-		$this->helperFactory = $helperFactory;
 		$this->contentHelper = $helperFactory->newPageContentHelper();
-		$this->lintErrorChecker = $lintErrorChecker;
 	}
 
 	public function getParamSettings(): array {
@@ -75,7 +69,7 @@ class PageLintHandler extends SimpleHandler {
 		// With ?redirect=no, non-existing pages with an existing variant will get a 404.
 		$redirectResponse = $redirectHelper->createRedirectResponseIfNeeded(
 			$page,
-			$this->contentHelper->getTitleText()
+			$this->contentHelper->getTitleAsRequested()
 		);
 
 		if ( $redirectResponse !== null ) {

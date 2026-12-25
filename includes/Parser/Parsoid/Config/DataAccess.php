@@ -37,6 +37,7 @@ use Wikimedia\Parsoid\Config\PageContent as IPageContent;
 use Wikimedia\Parsoid\Config\SiteConfig as ISiteConfig;
 use Wikimedia\Parsoid\Core\ContentMetadataCollector;
 use Wikimedia\Parsoid\Core\LinkTarget as ParsoidLinkTarget;
+use Wikimedia\Parsoid\Ext\ParsoidExtensionAPI;
 use Wikimedia\Parsoid\Fragments\ExtTagPFragment;
 use Wikimedia\Parsoid\Fragments\HtmlPFragment;
 use Wikimedia\Parsoid\Fragments\PFragment;
@@ -230,7 +231,14 @@ class DataAccess extends IDataAccess {
 		foreach ( $files as $f ) {
 			$keys[] = $f[0];
 		}
-		$fileObjs = $this->repoGroup->findFiles( $keys );
+		// Use findFile() for a single lookup to take advantage of the WAN cache.
+		if ( count( $keys ) === 1 ) {
+			$key = $keys[0];
+			$file = $this->repoGroup->findFile( $key );
+			$fileObjs = $file ? [ $key => $file ] : [];
+		} else {
+			$fileObjs = $this->repoGroup->findFiles( $keys );
+		}
 
 		$ret = [];
 		foreach ( $files as $f ) {
@@ -257,9 +265,10 @@ class DataAccess extends IDataAccess {
 				'url' => $file->getFullUrl(),
 				'mustRender' => $file->mustRender(),
 				'isVectorized' => $file->isVectorized(),
-				'badFile' => $this->badFileLookup->isBadFile( $filename, $page ),
+				'badFile' => $this->badFileLookup->isBadFile( $file, $page ),
 				'timestamp' => $file->getTimestamp(),
 				'sha1' => $file->getSha1(),
+				'canonicaltitle' => $file->getTitle(),
 			];
 
 			$length = $file->getLength();
@@ -295,13 +304,16 @@ class DataAccess extends IDataAccess {
 					// UrlUtils::expand(), which wouldn't respect the wiki's
 					// protocol preferences -- instead it would use the
 					// protocol used for the API request.
-					if ( is_callable( [ $mto, 'getAPIData' ] ) ) {
-						$result['thumbdata'] = $mto->getAPIData( [ 'withhash' ] );
+					$getAPIData = [ $mto, 'getAPIData' ];
+					if ( is_callable( $getAPIData ) ) {
+						$result['thumbdata'] = $getAPIData( [ 'withhash' ] );
 					}
 
 					$result['thumburl'] = $mto->getUrl();
 					$result['thumbwidth'] = $mto->getWidth();
 					$result['thumbheight'] = $mto->getHeight();
+
+					$result['thumbattribs'] = $mto->getAttribs();
 				}
 			} else {
 				$result['thumberror'] = "Presumably, invalid parameters, despite validation.";
@@ -403,11 +415,12 @@ class DataAccess extends IDataAccess {
 		// some useful caches.
 		if ( $clearState ) {
 			$this->ppFrame = $this->parser->getPreprocessor()->newFrame();
-			// If $clearState is true, then we've reset the parser output and
-			// clobbered the watcher on the parser options; restore the old
-			// one.
-			$parserOptions->registerWatcher( $oldWatcher );
 		}
+		// If $clearState is true, then we've reset the parser output and
+		// clobbered the watcher on the parser options; restore the old
+		// one. If not, we have 'null' here anyway, so we want to restore it as well.
+		$parserOptions->registerWatcher( $oldWatcher );
+
 		return $this->parser;
 	}
 
@@ -424,22 +437,12 @@ class DataAccess extends IDataAccess {
 	}
 
 	/** @inheritDoc */
-	public function parseWikitext(
-		IPageConfig $pageConfig,
-		ContentMetadataCollector $metadata,
-		string $wikitext,
-	): string {
-		return $this->parseWikitextWithTitle(
-			$pageConfig, $metadata, $wikitext, null
-		);
-	}
-
-	/** @inheritDoc */
 	public function parseWikitextWithTitle(
 		IPageConfig $pageConfig,
 		ContentMetadataCollector $metadata,
-		string $wikitext,
-		?ParsoidLinkTarget $titleOverride = null
+		string|PFragment $wikitext,
+		?ParsoidLinkTarget $titleOverride = null,
+		?ParsoidExtensionAPI $extApi = null,
 	): string {
 		'@phan-var PageConfig $pageConfig'; // @var PageConfig $pageConfig
 		$parser = $this->prepareParser( $pageConfig, Parser::OT_HTML );
@@ -453,6 +456,7 @@ class DataAccess extends IDataAccess {
 		$oldWatcher = $parserOptions->registerWatcher( null );
 		$parser->resetOutput();
 
+		$wikitext = $this->parsoidToStrip( $wikitext, $parser );
 		$frame = false;
 		if ( $titleOverride !== null ) {
 			$frame = $this->ppFrame->newChild(
@@ -460,12 +464,14 @@ class DataAccess extends IDataAccess {
 			);
 		}
 		$html = $parser->parseExtensionTagAsTopLevelDoc( $wikitext, $frame );
+		$html = $parser->getStripState()->unstripParsoid( $html, $extApi );
+		$html = Parser::extractBody( $html );
 
 		$out = $parser->getOutput();
 		$out->collectMetadata( $metadata ); # merges $out into $metadata
 		$parserOptions->registerWatcher( $oldWatcher );
 
-		return Parser::extractBody( $html );
+		return $html;
 	}
 
 	/** @inheritDoc */
@@ -487,6 +493,29 @@ class DataAccess extends IDataAccess {
 		$oldWatcher = $parserOptions->registerWatcher( null );
 		$parser->resetOutput();
 
+		$wikitext = $this->parsoidToStrip( $wikitext, $parser );
+		$this->hookRunner->onParserBeforePreprocess(
+			# $wikitext is passed by reference and mutated
+			$parser, $wikitext, $parser->getStripState()
+		);
+		// New PFragment-based support (T374616)
+		$wikitext = $parser->replaceVariables(
+			$wikitext, $this->ppFrame, false, [
+				'parsoidTopLevelCall' => true,
+			]
+		);
+
+		$out = $parser->getOutput();
+		$out->collectMetadata( $metadata ); # merges $out into $metadata
+		$parserOptions->registerWatcher( $oldWatcher );
+
+		return self::unstripForParsoid( $wikitext, $parser );
+	}
+
+	/**
+	 * Convert Parsoid PFragments to strip markers.
+	 */
+	public function parsoidToStrip( PFragment|string $wikitext, Parser $parser ): string {
 		if ( $wikitext instanceof PFragment ) {
 			$result = [];
 			$index = 1;
@@ -505,22 +534,7 @@ class DataAccess extends IDataAccess {
 			}
 			$wikitext = implode( $result );
 		}
-		$this->hookRunner->onParserBeforePreprocess(
-			# $wikitext is passed by reference and mutated
-			$parser, $wikitext, $parser->getStripState()
-		);
-		// New PFragment-based support (T374616)
-		$wikitext = $parser->replaceVariables(
-			$wikitext, $this->ppFrame, false, [
-				'parsoidTopLevelCall' => true,
-			]
-		);
-
-		$out = $parser->getOutput();
-		$out->collectMetadata( $metadata ); # merges $out into $metadata
-		$parserOptions->registerWatcher( $oldWatcher );
-
-		return self::unstripForParsoid( $wikitext, $parser );
+		return $wikitext;
 	}
 
 	/**
@@ -556,7 +570,7 @@ class DataAccess extends IDataAccess {
 					if ( $extra !== null ) {
 						$content = Html::rawElement( 'span', [
 							'typeof' => 'mw:Nowiki',
-						], $content );
+						], $parser->getStripState()->unstripNoWiki( $content ) );
 					}
 					$pieces[$i] = $content ? HtmlPFragment::newFromHtmlString( $content, null ) : '';
 				} elseif ( $type === 'exttag' && $useExtTagPFragments ) {
@@ -622,7 +636,7 @@ class DataAccess extends IDataAccess {
 			$ret # value returned by reference
 		);
 
-		// Cast value to array since the hook returns this as a stdclass
+		// Cast value to array since the hook returns this as a stdClass
 		$tplData = $ret[$title] ?? null;
 		if ( $tplData ) {
 			// Deep convert to associative array
@@ -656,16 +670,25 @@ class DataAccess extends IDataAccess {
 		}
 
 		$revId = $pageConfig->getRevisionId();
-		$title = Title::newFromLinkTarget(
-			$pageConfig->getLinkTarget()
-		)->getPrefixedText();
-		$pageInfo = $this->getPageInfo( $pageConfig, [ $title ] );
-		$latest = $pageInfo[$title]['revId'];
+		if ( $revId === null ) {
+			// The revision is not saved yet. Do not look up the page here,
+			// because the page row can be missing (T432762).
+			return;
+		}
+		// Do not use getPageInfo() here. It gets the Title from the
+		// Title::newFromText() cache, and it keeps page fields (for example
+		// the redirect flag) in that Title. During a save, these fields can
+		// be out of date. Other code then gets the incorrect values from
+		// the cache (T432762). Use a new Title object instead.
+		$titleObj = Title::newFromLinkTarget(
+			$pageConfig->getLinkTarget(), Title::NEW_CLONE
+		);
+		$latest = $titleObj->getLatestRevID();
 
 		// Only send the request if it the latest revision
-		if ( $revId !== null && $revId === $latest ) {
+		if ( $revId === $latest ) {
 			$this->hookRunner->onParserLogLinterData(
-				$title, $revId, $lints
+				$titleObj->getPrefixedText(), $revId, $lints
 			);
 		}
 	}

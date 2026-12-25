@@ -46,8 +46,6 @@ use MediaWiki\User\UserIdentity;
 use MediaWiki\Watchlist\WatchedItemStoreInterface;
 use MediaWiki\Watchlist\WatchlistManager;
 use Psr\Log\LoggerInterface;
-use Wikimedia\Message\MessageSpecifier;
-use Wikimedia\Message\MessageValue;
 use Wikimedia\Rdbms\IConnectionProvider;
 use Wikimedia\Rdbms\IDBAccessObject;
 
@@ -144,7 +142,7 @@ class PageEdit implements IEditObject {
 		$page = $this->wikiPageFactory->newFromTitle( $this->inputs->getPage() );
 
 		$changingContentModel = false;
-		if ( $this->inputs->getContentModel() !== $page->getTitle()->getContentModel() ) {
+		if ( !$page->getTitle()->hasContentModel( $this->inputs->getContentModel() ) ) {
 			$changingContentModel = true;
 			$oldContentModel = $page->getTitle()->getContentModel();
 		}
@@ -156,7 +154,6 @@ class PageEdit implements IEditObject {
 
 		$preliminaryChecksRunner = $this->getPreliminaryChecksRunner(
 			$new,
-			$textbox_content,
 			$requestUser,
 			$page->getTitle(),
 		);
@@ -188,7 +185,7 @@ class PageEdit implements IEditObject {
 
 			$pageUpdater = $page->newPageUpdater( $pstUser )
 				->setContent( SlotRecord::MAIN, $content );
-			$pageUpdater->prepareUpdate( $flags );
+			$preparedUpdate = $pageUpdater->prepareUpdate( $flags );
 
 			$newPageChecksRunner = $this->getNewPageChecksRunner( $content, $pstUser, $markAsMinor );
 			$status = $newPageChecksRunner->checkConstraints();
@@ -266,14 +263,12 @@ class PageEdit implements IEditObject {
 			}
 
 			if ( $this->isConflict ) {
-				return PageEditStatus::newGood( self::AS_CONFLICT_DETECTED )
-					// This message isn't shown, it's just for some logging code (T423754)
-					->fatal( 'editconflict', (string)$this->inputs->getContextPage() );
+				return PageEditStatus::newGood( self::AS_CONFLICT_DETECTED )->fatal( 'edit-conflict' );
 			}
 
 			$pageUpdater = $page->newPageUpdater( $pstUser )
 				->setContent( SlotRecord::MAIN, $content );
-			$pageUpdater->prepareUpdate( $flags );
+			$preparedUpdate = $pageUpdater->prepareUpdate( $flags );
 
 			$existingPageChecksRunner = $this->getExistingPageChecksRunner( $content, $pstUser, $page, $markAsMinor );
 			$status = $existingPageChecksRunner->checkConstraints();
@@ -289,11 +284,11 @@ class PageEdit implements IEditObject {
 				# to edited section if header found.
 				# XXX: Might be better to integrate this into WikiPage::replaceSectionAtRev
 				# for duplicate heading checking and maybe parsing.
-				$hasmatch = preg_match( "/^ *([=]{1,6})(.*?)(\\1) *\\n/i", $this->textbox1, $matches );
+				$heading = $this->pageEditingHelper->extractSectionHeading( $this->textbox1 );
 				# We can't deal with anchors, includes, html etc in the header for now,
 				# headline would need to be parsed to improve this.
-				if ( $hasmatch && $matches[2] !== '' ) {
-					$this->sectionanchor = $this->pageEditingHelper->guessSectionName( $matches[2] );
+				if ( $heading !== null ) {
+					$this->sectionanchor = $this->pageEditingHelper->guessSectionName( $heading );
 				}
 			}
 
@@ -312,7 +307,10 @@ class PageEdit implements IEditObject {
 			$content, $this->inputs->getContentFormat(), $this->inputs->shouldEnableApiEditOverride()
 		) ?? '' );
 
-		$postMergeChecksRunner = $this->getPostMergeChecksRunner( $content, $page );
+		$postMergeChecksRunner = $this->getPostMergeChecksRunner(
+			$preparedUpdate->getRawContent( SlotRecord::MAIN ),
+			$page
+		);
 		$status = $postMergeChecksRunner->checkConstraints();
 		if ( !$status->isOK() ) {
 			return $status;
@@ -448,13 +446,11 @@ class PageEdit implements IEditObject {
 
 	/**
 	 * @param bool $new
-	 * @param Content $newContent
 	 * @param User $requestUser
 	 * @param Title $title
 	 */
 	private function getPreliminaryChecksRunner(
 		bool $new,
-		Content $newContent,
 		User $requestUser,
 		$title,
 	): EditConstraintRunner {
@@ -466,12 +462,6 @@ class PageEdit implements IEditObject {
 				$this->textbox1,
 				$this->inputs->getContext()->getRequest()->getIP(),
 				$this->inputs->getPage(),
-			),
-
-			new ImageRedirectConstraint(
-				$newContent,
-				$this->inputs->getPage(),
-				$this->inputs->getAuthority()
 			),
 
 			$this->constraintFactory->newReadOnlyConstraint(),
@@ -502,9 +492,8 @@ class PageEdit implements IEditObject {
 			// If the article has been deleted while editing, don't save it without confirmation
 			$this->constraintFactory->newAccidentalRecreationConstraint(
 				$title,
-				$this->inputs->shouldRecreate(),
+				$this->inputs->getAttemptState(),
 				$this->inputs->getStarttime(),
-				$this->getSubmitButtonLabel(),
 			)
 		);
 	}
@@ -521,9 +510,8 @@ class PageEdit implements IEditObject {
 			new DefaultTextConstraint(
 				$this->shadowPageLoader,
 				$this->inputs->getPage(),
-				$this->inputs->shouldAllowBlankArticle(),
 				$this->textbox1,
-				$this->getSubmitButtonLabel()
+				$this->inputs->getAttemptState(),
 			),
 
 			$this->constraintFactory->newEditFilterMergedContentHookConstraint(
@@ -551,9 +539,9 @@ class PageEdit implements IEditObject {
 		$revision = $this->inputs->getOldid()
 			? $this->revisionStore->getRevisionById( $this->inputs->getOldid() )
 			: $page->getRevisionRecord();
-		$allowBlankSummary = $this->shouldAllowBlankSummary();
+		$forceEditSummary = $this->shouldForceEditSummary();
 
-		return new EditConstraintRunner(
+		$runner = new EditConstraintRunner(
 			$this->constraintFactory->newEditFilterMergedContentHookConstraint(
 				$content,
 				$this->inputs->getContext(),
@@ -561,18 +549,12 @@ class PageEdit implements IEditObject {
 				$markAsMinor,
 				$pstUser
 			),
-			new NewSectionMissingSubjectConstraint(
-				$this->section,
-				$this->inputs->getSectiontitle() ?? '',
-				$allowBlankSummary,
-				$this->getSubmitButtonLabel()
-			),
 			new MissingCommentConstraint( $this->section, $this->textbox1 ),
 			new ExistingSectionEditConstraint(
 				$this->section,
 				$this->inputs->getSummary(),
 				$this->inputs->getAutoSumm(),
-				$allowBlankSummary,
+				$forceEditSummary,
 				$content,
 				$this->pageEditingHelper->getOriginalContent(
 					$this->inputs->getAuthority(),
@@ -581,45 +563,56 @@ class PageEdit implements IEditObject {
 					$this->inputs->getContentModel(),
 					$this->section,
 				),
-				$this->getSubmitButtonLabel()
+				$this->inputs->getAttemptState(),
 			),
 			new RevisionDeletedConstraint(
-				$this->inputs->shouldIgnoreRevisionDeletedWarning(),
+				$this->inputs->getAttemptState(),
 				$this->inputs->getOldid(),
 				$revision,
 				$this->section,
 				$page->getTitle(),
 				$this->inputs->getAuthority(),
-				MessageValue::new(
-					'edit-constraint-warning-wrapper-save-deleted-revision',
-					[ $this->getSubmitButtonLabel() ],
-				),
 			),
 		);
+
+		if ( !$this->inputs->shouldIgnoreMissingSubject() ) {
+			$runner->addConstraint(
+				new NewSectionMissingSubjectConstraint(
+					$this->section,
+					$this->inputs->getSectiontitle() ?? '',
+					$forceEditSummary,
+					$this->inputs->getAttemptState(),
+				),
+			);
+		}
+
+		return $runner;
 	}
 
 	/**
-	 * @param Content $content
+	 * @param Content $postPstContent
 	 * @param WikiPage $page
 	 */
 	private function getPostMergeChecksRunner(
-		Content $content,
+		Content $postPstContent,
 		$page,
 	): EditConstraintRunner {
-		$constraintRunner = new EditConstraintRunner();
+		$constraintRunner = new EditConstraintRunner(
+			new ImageRedirectConstraint(
+				$postPstContent,
+				$this->inputs->getPage(),
+				$this->inputs->getAuthority()
+			),
+		);
 		if ( !$this->inputs->shouldIgnoreProblematicRedirects() ) {
 			$constraintRunner->addConstraint(
 				$this->constraintFactory->newRedirectConstraint(
-					$this->inputs->getAllowedProblematicRedirectTarget(),
-					$content,
+					$this->inputs->getAttemptState(),
+					$postPstContent,
 					$this->pageEditingHelper->getCurrentContent(
 						$this->inputs->getContentModel(), $page,
 					),
 					$this->inputs->getPage(),
-					MessageValue::new(
-						'edit-constraint-warning-wrapper-save',
-						[ $this->getSubmitButtonLabel() ],
-					),
 					$this->inputs->getContentFormat(),
 				)
 			);
@@ -806,11 +799,6 @@ class PageEdit implements IEditObject {
 		$this->watchedItemStore->maybeEnqueueWatchlistExpiryJob();
 	}
 
-	private function getSubmitButtonLabel(): MessageSpecifier {
-		return $this->inputs->getSubmitButtonLabel() ??
-			new MessageValue( $this->pageEditingHelper->getSubmitButtonLabel( $this->inputs->getPage() ) );
-	}
-
 	/**
 	 * @return bool Whether the user marked the edit as a minor edit, the edit does not create a new page or section,
 	 * and the user is allowed to mark edits as minor.
@@ -830,19 +818,16 @@ class PageEdit implements IEditObject {
 	}
 
 	/**
-	 * @return bool Whether a blank edit summary should be allowed. This is the case when either
-	 * * the caller wants us to allow blank summaries
-	 * * the user is editing their own user or talk page
-	 * * the user does not have the preference for the warning enabled
+	 * @return bool Whether the user should be forced to specify an edit summary. This is the case when the user has
+	 * the 'forceeditsummary' preference enabled and they are not editing their own user or talk page.
 	 */
-	private function shouldAllowBlankSummary(): bool {
+	private function shouldForceEditSummary(): bool {
 		$user = $this->inputs->getContext()->getUser();
 		$page = $this->inputs->getPage();
 
-		return $this->inputs->shouldAllowBlankSummary()
-			|| ( in_array( $page->getNamespace(), [ NS_USER, NS_USER_TALK ] )
+		return !( in_array( $page->getNamespace(), [ NS_USER, NS_USER_TALK ] )
 				&& $this->titleFormatter->getText( $page ) === $user->getName() )
-			|| !$this->userOptionsLookup->getOption( $user, 'forceeditsummary' );
+			&& $this->userOptionsLookup->getOption( $user, 'forceeditsummary' );
 	}
 
 }

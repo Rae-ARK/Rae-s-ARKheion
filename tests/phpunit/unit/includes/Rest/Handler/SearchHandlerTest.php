@@ -7,7 +7,6 @@ use MediaWiki\Config\HashConfig;
 use MediaWiki\Config\ServiceOptions;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\Language\Language;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Message\Message;
 use MediaWiki\Page\PageIdentity;
@@ -31,6 +30,7 @@ use MediaWiki\SpecialPage\SpecialPage;
 use MediaWiki\SpecialPage\SpecialPageFactory;
 use MediaWiki\Status\Status;
 use MediaWiki\Tests\Unit\DummyServicesTrait;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleFormatter;
 use MediaWiki\Title\TitleValue;
@@ -240,7 +240,7 @@ class SearchHandlerTest extends MediaWikiUnitTestCase {
 		$this->assertSame( 'public, max-age=1200', $response->getHeaderLine( 'Cache-Control' ) );
 		$this->assertSame( 'a-search-id', $response->getHeaderLine( 'X-Search-ID' ) );
 
-		$data = json_decode( $response->getBody(), true );
+		$data = json_decode( (string)$response->getBody(), true );
 		$this->assertIsArray( $data, 'Body must be a JSON array' );
 
 		$this->assertArrayHasKey( 'pages', $data );
@@ -280,7 +280,7 @@ class SearchHandlerTest extends MediaWikiUnitTestCase {
 		$this->assertSame( 'public, max-age=1200', $response->getHeaderLine( 'Cache-Control' ) );
 		$this->assertSame( 'a-search-id', $response->getHeaderLine( 'X-Search-ID' ) );
 
-		$data = json_decode( $response->getBody(), true );
+		$data = json_decode( (string)$response->getBody(), true );
 		$this->assertIsArray( $data, 'Body must be a JSON array' );
 
 		$this->assertArrayHasKey( 'pages', $data );

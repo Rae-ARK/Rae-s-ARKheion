@@ -36,6 +36,7 @@ use MediaWiki\User\User;
 use MediaWiki\User\UserIdentity;
 use MediaWikiIntegrationTestCase;
 use PHPUnit\Framework\Assert;
+use TestLogger;
 
 /**
  * @covers \MediaWiki\Storage\PageUpdater
@@ -115,7 +116,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Page\WikiPage::newPageUpdater()
 	 */
 	public function testCreatePage() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$wikiPageFactory = $this->getServiceContainer()->getWikiPageFactory();
 
 		$title = $this->getDummyTitle( __METHOD__ );
@@ -230,7 +231,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Page\WikiPage::newPageUpdater()
 	 */
 	public function testUpdatePage() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$title = $this->getDummyTitle( __METHOD__ );
 		$this->insertPage( $title );
@@ -357,7 +358,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::saveRevision()
 	 */
 	public function testRevisionFromEditComplete() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$wikiPageFactory = $this->getServiceContainer()->getWikiPageFactory();
 		$tagsStore = $this->getServiceContainer()->getChangeTagsStore();
 
@@ -413,7 +414,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 			}
 		);
 
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$updater = $page->newPageUpdater( $user );
 
 		$oldRevId = $page->getLatest();
@@ -523,7 +524,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	}
 
 	public function testEventEmission_new() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$wikiPageFactory = $this->getServiceContainer()->getWikiPageFactory();
 
 		$title = $this->getDummyTitle( __METHOD__ );
@@ -583,7 +584,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 
 	public function testEventEmission_edit() {
 		$page = $this->getExistingTestPage();
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$updater = $page->newPageUpdater( $user );
 
@@ -616,7 +617,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 
 	public function testEventEmission_suppressed() {
 		$page = $this->getExistingTestPage();
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$this->runDeferredUpdates(); // flush
 
@@ -633,7 +634,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 
 	public function testEventEmission_implicit() {
 		$page = $this->getExistingTestPage();
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$updater = $page->newPageUpdater( $user );
 
@@ -657,7 +658,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 
 	public function testEventEmission_null() {
 		$page = $this->getExistingTestPage();
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$updater = $page->newPageUpdater( $user );
 
@@ -679,7 +680,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 
 	public function testEventEmission_dummy() {
 		$page = $this->getExistingTestPage();
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$updater = $page->newPageUpdater( $user );
 
@@ -706,7 +707,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 		$this->editPage( $page, 'Other content for ' . __METHOD__ );
 		$this->assertFalse( $page->getContent()->equals( $originalContent ) );
 
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$updater = $page->newPageUpdater( $user );
 
 		$this->expectDomainEvent(
@@ -727,8 +728,12 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	}
 
 	public function testEventEmission_derived() {
+		// 'derivedslot' is wikitext (see setUp()), and
+		// RevisionRenderer::combineSlotOutput() can only combine one
+		// Parsoid wikitext slot per revision. Use the legacy parser.
+		$this->overrideConfigValue( MainConfigNames::UseParsoidParser, false );
 		$page = $this->getExistingTestPage();
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$updater = $page->newPageUpdater( $user );
 
@@ -783,7 +788,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 			$this->makeUser( $userName );
 		}
 
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$wikiPageFactory = $this->getServiceContainer()->getWikiPageFactory();
 
 		$page = $wikiPageFactory->newFromTitle( $title );
@@ -820,7 +825,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 			$this->makeUser( $userName );
 		}
 
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$wikiPageFactory = $this->getServiceContainer()->getWikiPageFactory();
 
 		$wikiPageFactory->newFromTitle( $title );
@@ -858,7 +863,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 			$this->makeUser( $userName );
 		}
 
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$wikiPageFactory = $this->getServiceContainer()->getWikiPageFactory();
 
 		$wikiPageFactory->newFromTitle( $title );
@@ -886,7 +891,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	}
 
 	public function testSetForceEmptyRevisionSetsOriginalRevisionId() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$title = $this->getDummyTitle( __METHOD__ );
 		$this->insertPage( $title );
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
@@ -908,7 +913,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	}
 
 	public function testSetForceEmptyRevisionCausesSaveToFailWithChangedContent() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$title = $this->getDummyTitle( __METHOD__ );
 		$this->insertPage( $title );
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
@@ -927,7 +932,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 		// Setup a page with some edits
 		$page = $this->getExistingTestPage( __METHOD__ );
 
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$summary = CommentStoreComment::newUnsavedComment( '1' );
 		$updater = $page->newPageUpdater( $user )
@@ -942,7 +947,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 		$revId2 = $updater->getNewRevision()->getId();
 
 		// Perform a rollback
-		$updater = $page->newPageUpdater( $this->getTestSysop()->getUser() )
+		$updater = $page->newPageUpdater( $this->getTestSysop()->getUserIdentity() )
 			->setContent( SlotRecord::MAIN, new TextContent( '1' ) )
 			->markAsRevert( EditResult::REVERT_ROLLBACK, $revId2, $revId1 );
 		$summary = CommentStoreComment::newUnsavedComment( 'revert' );
@@ -989,6 +994,34 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 			->assertFieldValue( FormatJson::encode( $editResult ) );
 	}
 
+	public function testUndoWithEditsFromAnotherPage() {
+		$revA1 = $this->editPage( 'Page A', 'Content A1' )->getNewRevision();
+
+		$revB1 = $this->editPage( 'Page B', 'Content B1' )->getNewRevision();
+		$revB2 = $this->editPage( 'Page B', 'Content B2' )->getNewRevision();
+
+		$logger = new TestLogger( true );
+		$this->setLogger( 'editpage', $logger );
+
+		// Attempt an undo, passing revisions from the wrong page
+		$updater = ( new WikiPage( $revA1->getPage() ) )->newPageUpdater( $this->getTestSysop()->getUserIdentity() )
+			->setContent( SlotRecord::MAIN, $revB1->getContent( SlotRecord::MAIN ) )
+			->markAsRevert( EditResult::REVERT_UNDO, $revB2->getId(), $revB1->getId() );
+		$updater->saveRevision( '' );
+
+		$editResult = $updater->getEditResult();
+		$this->assertNotNull( $editResult );
+		$this->assertFalse( $editResult->isRevert(), 'Revisions from the wrong page were ignored, edit was not marked as a revert' );
+		$this->assertFalse( $editResult->getOriginalRevisionId() );
+		$this->assertNull( $editResult->getOldestRevertedRevisionId() );
+		$this->assertNull( $editResult->getNewestRevertedRevisionId() );
+
+		$this->assertContains(
+			[ 'warning', 'Revisions marked as reverted or restored did not belong to the edited page "{page}"' ],
+			$logger->getBuffer()
+		);
+	}
+
 	/**
 	 * Creates a revision in the database.
 	 *
@@ -999,7 +1032,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @return RevisionRecord|null
 	 */
 	private function createRevision( WikiPage $page, $summary, $content = null ) {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$comment = CommentStoreComment::newUnsavedComment( $summary );
 
@@ -1017,7 +1050,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::saveRevision()
 	 */
 	public function testMultiContentSaveHook() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$title = $this->getDummyTitle( __METHOD__ );
 
@@ -1036,7 +1069,6 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 		$summary = CommentStoreComment::newUnsavedComment( 'Just a test' );
 
 		$expected = [
-			'user' => $user,
 			'title' => $title,
 			'slots' => $slots,
 			'summary' => $summary
@@ -1079,7 +1111,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::saveRevision()
 	 */
 	public function testMultiContentSaveHookAbort() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$title = $this->getDummyTitle( __METHOD__ );
 
 		// start editing non-existing page
@@ -1115,7 +1147,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::saveRevision()
 	 */
 	public function testCompareAndSwapFailure() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$title = $this->getDummyTitle( __METHOD__ );
 		$wikiPageFactory = $this->getServiceContainer()->getWikiPageFactory();
@@ -1283,7 +1315,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::saveRevision()
 	 */
 	public function testFailureOnEditFlags() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$title = $this->getDummyTitle( __METHOD__ );
 
@@ -1320,7 +1352,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::saveRevision()
 	 */
 	public function testFailureOnBadContentModel() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$title = $this->getDummyTitle( __METHOD__ );
 
@@ -1351,9 +1383,9 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::setRcPatrolStatus()
 	 */
 	public function testSetRcPatrolStatus( $patrolled ) {
-		$revisionStore = $this->getServiceContainer()->getRevisionStore();
+		$recentChangeLookup = $this->getServiceContainer()->getRecentChangeLookup();
 
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$title = $this->getDummyTitle( __METHOD__ );
 
@@ -1364,7 +1396,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 			->setRcPatrolStatus( $patrolled )
 			->saveRevision( $summary );
 
-		$rc = $revisionStore->getRecentChange( $rev );
+		$rc = $recentChangeLookup->getRecentChangeByRevision( $rev );
 		$this->assertEquals( $patrolled, $rc->getAttribute( 'rc_patrolled' ) );
 	}
 
@@ -1372,7 +1404,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::makeNewRevision()
 	 */
 	public function testStalePageID() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$title = $this->getDummyTitle( __METHOD__ );
 		$summary = CommentStoreComment::newUnsavedComment( 'testing...' );
@@ -1409,7 +1441,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::setContent()
 	 */
 	public function testInheritSlot() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$title = $this->getDummyTitle( __METHOD__ );
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
@@ -1445,7 +1477,11 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::updateRevision()
 	 */
 	public function testUpdatingDerivedSlot() {
-		$user = $this->getTestUser()->getUser();
+		// 'derivedslot' is wikitext (see setUp()), and
+		// RevisionRenderer::combineSlotOutput() can only combine one
+		// Parsoid wikitext slot per revision. Use the legacy parser.
+		$this->overrideConfigValue( MainConfigNames::UseParsoidParser, false );
+		$user = $this->getTestUser()->getUserIdentity();
 		$title = $this->getDummyTitle( __METHOD__ );
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
 
@@ -1481,7 +1517,11 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::updateRevision()
 	 */
 	public function testUpdatingDerivedSlotCurrentRevision() {
-		$user = $this->getTestUser()->getUser();
+		// 'derivedslot' is wikitext (see setUp()), and
+		// RevisionRenderer::combineSlotOutput() can only combine one
+		// Parsoid wikitext slot per revision. Use the legacy parser.
+		$this->overrideConfigValue( MainConfigNames::UseParsoidParser, false );
+		$user = $this->getTestUser()->getUserIdentity();
 		$title = $this->getDummyTitle( __METHOD__ );
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
 
@@ -1506,7 +1546,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::updateRevision()
 	 */
 	public function testUpdatingDerivedSlotOldRevision() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$title = $this->getDummyTitle( __METHOD__ );
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
 
@@ -1535,7 +1575,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 
 	public function testSetUseAutomaticEditSummaries() {
 		$this->setContentLang( 'qqx' );
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$title = $this->getDummyTitle( __METHOD__ );
 		$wikiPageFactory = $this->getServiceContainer()->getWikiPageFactory();
@@ -1623,7 +1663,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 		$services->getDomainEventSource()
 			->registerSubscriber( $ingress );
 
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$title = $this->getDummyTitle( __METHOD__ . ( $use ? '_logged' : '_unlogged' ) );
 		$page = $services->getWikiPageFactory()->newFromTitle( $title );
@@ -1700,10 +1740,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 
 		$summary = CommentStoreComment::newUnsavedComment( 'Just a test' );
 		$rev = $updater->saveRevision( $summary, EDIT_UPDATE );
-
-		if ( !$rev ) {
-			$this->fail( $updater->getStatus()->getWikiText() );
-		}
+		$this->assertStatusGood( $updater->getStatus() );
 
 		$expected = strval( $callback( $rev ) );
 
@@ -1761,7 +1798,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Page\WikiPage::getCurrentUpdate()
 	 */
 	public function testPrepareUpdate() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 
 		$title = $this->getDummyTitle( __METHOD__ );
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
@@ -1776,7 +1813,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::isChange
 	 */
 	public function testPreventChange_modify() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$title = $this->getDummyTitle( __METHOD__ );
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
 		$updater = $page->newPageUpdater( $user );
@@ -1814,7 +1851,7 @@ class PageUpdaterTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Storage\PageUpdater::isChange
 	 */
 	public function testPreventChange_create() {
-		$user = $this->getTestUser()->getUser();
+		$user = $this->getTestUser()->getUserIdentity();
 		$title = $this->getDummyTitle( __METHOD__ );
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
 

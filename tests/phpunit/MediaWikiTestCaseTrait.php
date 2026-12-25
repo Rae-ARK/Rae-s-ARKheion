@@ -5,11 +5,13 @@ use MediaWiki\DomainEvent\DomainEventDispatcher;
 use MediaWiki\DomainEvent\EventDispatchEngine;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\HookContainer\StaticHookRegistry;
+use MediaWiki\MediaWikiServices;
 use MediaWiki\Message\Message;
 use MediaWiki\Tests\Unit\FakeQqxMessageLocalizer;
 use PHPUnit\Framework\Constraint\Constraint;
 use PHPUnit\Framework\ExpectationFailedException;
 use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Util\Annotation\DocBlock;
 use Psr\Container\ContainerInterface;
 use SebastianBergmann\Comparator\ComparisonFailure;
 use Wikimedia\ObjectFactory\ObjectFactory;
@@ -18,6 +20,10 @@ use Wikimedia\Timestamp\ConvertibleTimestamp;
 
 /**
  * For code common to both MediaWikiUnitTestCase and MediaWikiIntegrationTestCase.
+ *
+ * @method MediaWikiServices getServiceContainer() - Implemented in both classes
+ * @method void setService( string $name, $service ) - Implemented in both classes
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait MediaWikiTestCaseTrait {
 	/** @var int|null */
@@ -28,6 +34,26 @@ trait MediaWikiTestCaseTrait {
 
 	/** @var array */
 	private $actualDeprecations = [];
+
+	/**
+	 * Fail a non-static data provider (T332865).
+	 *
+	 * PHPUnit 9 makes a new instance without a name to call a non-static data provider.
+	 * FIXME: Remove this when we use PHPUnit 10, which reports these providers itself (T328919).
+	 *
+	 * @param string|null $name
+	 */
+	private static function assertNotDataProviderInstance( ?string $name ): void {
+		// PHPUnit also makes a test without a data provider without a name, so examine the caller.
+		if ( $name !== null ) {
+			return;
+		}
+		foreach ( debug_backtrace( DEBUG_BACKTRACE_IGNORE_ARGS, 8 ) as $frame ) {
+			if ( ( $frame['class'] ?? null ) === DocBlock::class ) {
+				throw new LogicException( static::class . ': PHPUnit data providers must be static (T332865)' );
+			}
+		}
+	}
 
 	/**
 	 * Returns a PHPUnit constraint that matches (with `===`) anything other than a fixed set of values.
@@ -95,7 +121,7 @@ trait MediaWikiTestCaseTrait {
 		$serviceContainer = $this->createMock( ContainerInterface::class );
 		$serviceContainer->method( 'has' )->willReturn( false );
 		$serviceContainer->method( 'get' )->willReturnCallback(
-			static function ( $serviceName ) {
+			static function ( $serviceName ): never {
 				throw new NoSuchServiceException( $serviceName );
 			}
 		);
@@ -339,7 +365,6 @@ trait MediaWikiTestCaseTrait {
 	 * Does an associative sort that works for objects.
 	 *
 	 * @since 1.20
-	 *
 	 * @param array &$array
 	 */
 	protected function objectAssociativeSort( array &$array ) {
@@ -359,6 +384,12 @@ trait MediaWikiTestCaseTrait {
 	}
 
 	/**
+	 * Assert that no error_reporting override has leaked.
+	 *
+	 * NOTE: Unlike MWDebug and fake timestamp checks, error_reporting may only be
+	 * overriden with expectPHPError(), and not from `setUp/before`. Therefore we can
+	 * use "postCondition" instead of "after", which runs between the test and "after".
+	 *
 	 * @postCondition
 	 */
 	protected function phpErrorFilterPostConditions() {
@@ -373,8 +404,10 @@ trait MediaWikiTestCaseTrait {
 	}
 
 	/**
-	 * Re-enable any disabled deprecation warnings and allow same deprecations to be thrown
-	 * multiple times in different tests, so the PHPUnit expectDeprecation() works.
+	 * Reset any disabled deprecation warnings
+	 *
+	 * This allows the same deprecations to be thrown multiple times in different tests,
+	 * so the PHPUnit expectDeprecation() works.
 	 *
 	 * @after
 	 */
@@ -384,30 +417,38 @@ trait MediaWikiTestCaseTrait {
 	}
 
 	/**
-	 * Reset any fake timestamps so that they don't mess with any other tests.
-	 *
-	 * @since 1.37 before that, integration tests had it reset in
-	 * MediaWikiIntegrationTestCase::mediaWikiTearDown, and unit tests didn't at all
+	 * Reset any fake timestamps so that they don't leak.
 	 *
 	 * @after
+	 * @since 1.37
 	 */
 	protected function fakeTimestampTearDown() {
 		ConvertibleTimestamp::setFakeTime( null );
 	}
 
 	/**
-	 * Check that no fake timestamp is set before the tests (e.g. in a test provider).
-	 * They should be only set in the tests and cleared by fakeTimestampTearDown().
+	 * Assert that no fake timestamp has leaked.
 	 *
+	 * Fake timestamps should only be set during a test, or in a `setUp/before` method directly
+	 * preceeding a test. Fake timestamps are automatically reset by fakeTimestampTearDown()
+	 * after each test.
+	 *
+	 * If you set fake a timestamp during MediaWikiIntegrationTestCase::addDBDataOnce(), which
+	 * runs during the setUp/before of your first test, then we automatically undo this afterward
+	 * to prevent leaking to the first test (but not other tests).
+	 *
+	 * Avoid setting fake timestamps from data providers or from a `setUpBeforeClass/beforeClass`
+	 * method, because this will by default leak. If you have to, then you must reset it yourself
+	 * within the same method by calling `ConvertibleTimestamp::setFakeTime( null )`.
+	 *
+	 * @beforeClass
 	 * @since 1.43
-	 * @before
 	 */
-	protected function fakeTimestampSetUp() {
-		$realTime = time();
-		$maybeFakeTime = ConvertibleTimestamp::time();
-		if ( abs( $maybeFakeTime - $realTime ) > 1 ) {
-			$this->assertTrue( false, "Someone set a fake timestamp ($maybeFakeTime) " .
-				"and did not clean it up. This will cause confusing test failures." );
+	protected function fakeTimestampSetUpBeforeClass() {
+		$fake = TestingAccessWrapper::newFromClass( ConvertibleTimestamp::class )->fakeTimeCallback;
+		if ( $fake !== null ) {
+			$fakeTs = ConvertibleTimestamp::time();
+			$this->fail( "Someone set a fake timestamp ($fakeTs) and did not clean it up." );
 		}
 	}
 
@@ -433,7 +474,7 @@ trait MediaWikiTestCaseTrait {
 		return $msg;
 	}
 
-	private function failStatus( StatusValue $status, string $reason, string $message = '' ) {
+	private function failStatus( StatusValue $status, string $reason, string $message = '' ): never {
 		$reason = $message === '' ? $reason : "$message\n$reason";
 		$this->fail( "$reason\n$status" );
 	}

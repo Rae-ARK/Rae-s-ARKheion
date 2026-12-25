@@ -15,6 +15,7 @@ use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Parser\Parsoid\Config\PageConfigFactory;
 use MediaWiki\Parser\Parsoid\HtmlToContentTransform;
 use MediaWiki\Parser\Parsoid\HtmlTransformFactory;
+use MediaWiki\Parser\Parsoid\PageBundleParserOutputConverter;
 use MediaWiki\Parser\RevisionOutputCache;
 use MediaWiki\Permissions\UltimateAuthority;
 use MediaWiki\Registration\ExtensionRegistry;
@@ -26,13 +27,11 @@ use MediaWiki\Rest\LocalizedHttpException;
 use MediaWiki\Rest\RequestData;
 use MediaWiki\Rest\RequestInterface;
 use MediaWiki\Rest\Response;
-use MediaWiki\Rest\ResponseFactory;
 use MediaWiki\Revision\MutableRevisionRecord;
 use MediaWiki\Revision\RevisionLookup;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Tests\Rest\RestTestTrait;
-use MediaWiki\Tests\Unit\DummyServicesTrait;
 use MediaWiki\Title\Title;
 use MediaWiki\User\UserIdentityValue;
 use MediaWikiIntegrationTestCase;
@@ -55,7 +54,6 @@ use Wikimedia\Stats\StatsFactory;
  * @covers \MediaWiki\Parser\Parsoid\HtmlToContentTransform
  */
 class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
-	use DummyServicesTrait;
 	use RestTestTrait;
 
 	/**
@@ -114,12 +112,15 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 		$siteConfig = $serviceOverrides['ParsoidSiteConfig'] ?? $this->getServiceContainer()->getParsoidSiteConfig();
 		$pageConfigFactory = $serviceOverrides['ParsoidPageConfigFactory']
 			?? $this->getServiceContainer()->getParsoidPageConfigFactory();
+		$pageBundleParserOutputConverter = $serviceOverrides['PageBundleParserOutputConverter']
+			?? $this->getServiceContainer()->getPageBundleParserOutputConverter();
 
 		$handler = new class (
 			$revisionLookup,
 			$siteConfig,
 			$pageConfigFactory,
 			$dataAccess,
+			$pageBundleParserOutputConverter,
 			$methodOverrides
 		) extends ParsoidHandler {
 			/** @var array */
@@ -130,13 +131,15 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 				SiteConfig $siteConfig,
 				PageConfigFactory $pageConfigFactory,
 				DataAccess $dataAccess,
+				PageBundleParserOutputConverter $pageBundleParserOutputConverter,
 				array $overrides
 			) {
 				parent::__construct(
 					$revisionLookup,
 					$siteConfig,
 					$pageConfigFactory,
-					$dataAccess
+					$dataAccess,
+					$pageBundleParserOutputConverter
 				);
 
 				$this->overrides = $overrides;
@@ -276,10 +279,7 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 		$router = $this->createRouter( $authority, $request );
 		$config = [];
 
-		$formatter = $this->getDummyTextFormatter( true );
-
-		/** @var ResponseFactory|MockObject $responseFactory */
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
+		$responseFactory = $this->newResponseFactory();
 
 		if ( !$request->hasBody() && $method === 'POST' ) {
 			// Send an empty body if none was provided.
@@ -287,9 +287,9 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 		}
 
 		$handler->initContext( $this->newModule( [ 'router' => $router ] ), 'test', $config );
-		$handler->initServices( $authority, $responseFactory, $this->createHookContainer() );
+		$handler->initServices( $authority, $this->createHookContainer() );
 		$handler->initSession( $this->getSession( true ) );
-		$handler->initForExecute( $request );
+		$handler->initForExecute( $request, $responseFactory );
 
 		return $handler;
 	}
@@ -309,9 +309,11 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 			$rev = $revIdOrText;
 		}
 
+		$parserOptions = ParserOptions::newFromAnon();
+		$parserOptions->setUseParsoid();
 		return $this->getServiceContainer()->getParsoidPageConfigFactory()
 			->createFromParserOptions(
-				ParserOptions::newFromAnon(), $page, $rev
+				$parserOptions, $page, $rev
 			);
 	}
 
@@ -328,7 +330,7 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 
 	private static function getJsonFromFile( string $name ): array {
 		$text = self::getTextFromFile( $name );
-		return json_decode( $text, JSON_OBJECT_AS_ARRAY );
+		return json_decode( $text, true );
 	}
 
 	// Mostly lifted from the contentTypeMatcher in tests/api-testing/REST/Transform.js
@@ -1373,12 +1375,14 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 		$factory = $this->createNoOpMock( HtmlTransformFactory::class, [ 'getHtmlToContentTransform' ] );
 		$factory->method( 'getHtmlToContentTransform' )->willReturn( new HtmlToContentTransform(
 			$html,
+			null,
 			$page,
 			$parsoid,
 			[],
 			$this->getServiceContainer()->getParsoidSiteConfig(),
 			$this->getPageConfigFactory( $page ),
-			$this->getServiceContainer()->getContentHandlerFactory()
+			$this->getServiceContainer()->getContentHandlerFactory(),
+			$this->getServiceContainer()->getLanguageFactory()
 		) );
 
 		// Use an HtmlInputTransformHelper that uses the fake HtmlTransformFactory, so it ends up
@@ -1392,7 +1396,7 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 					$this->getServiceContainer()->getParserOutputAccess(),
 					$this->getServiceContainer()->getPageStore(),
 					$this->getServiceContainer()->getRevisionLookup(),
-					$this->getServiceContainer()->getParsoidSiteConfig(),
+					$this->getServiceContainer()->getPageBundleParserOutputConverter(),
 					[],
 					$page,
 					[ 'html' => $html ],
@@ -1490,6 +1494,9 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 		$page = $this->getNonexistingTestPage();
 		$this->editPage( $page, $origContent );
 		$expectedWikitext = $wikitext ?? $origContent;
+		$attribs['opts'] ??= [];
+		$attribs['opts'] += [ "format" => "wikitext" ];
+
 		$pageConfig = $this->newParsoidHandler()->tryToCreatePageConfig( $attribs, $wikitext, $html2WtMode );
 
 		$this->assertSame(
@@ -1553,22 +1560,25 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 			),
 		];
 
-		yield 'PageConfig for deleted revision when linting' => [
-			[
-				'oldid' => 1,
-				'pageName' => '',
-				'opts' => [ 'format' => 'lint' ],
-			],
-			'wikitext' => null,
-			'html2WtMode' => false,
-			'expected' => new LocalizedHttpException(
-				new MessageValue(
-					"rest-permission-denied-revision",
-					[ 'Not an available content version.' ]
+		foreach ( ParsoidFormatHelper::VALID_PAGE as $format ) {
+			if ( $format === ParsoidFormatHelper::FORMAT_PAGEBUNDLE || $format === ParsoidFormatHelper::FORMAT_HTML ) {
+				continue;
+			}
+			yield "PageConfig for deleted revision when accessing $format" => [
+				[
+					'oldid' => 1,
+					'pageName' => '',
+					'opts' => [ 'format' => $format ],
+				],
+				'wikitext' => null,
+				'html2WtMode' => false,
+				'expected' => new LocalizedHttpException(
+					new MessageValue(
+						"rest-permission-denied-revision", [ 'Not an available content version.' ]
+					), 403
 				),
-				403
-			),
-		];
+			];
+		}
 	}
 
 	/**
@@ -1588,6 +1598,8 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 		$this->revisionDelete( $firstRev );
 
 		try {
+			$attribs['opts'] ??= [];
+			$attribs['opts'] += [ "format" => "html" ];
 			$this->newParsoidHandler()->tryToCreatePageConfig( $attribs, $wikitext, $html2WtMode );
 			$this->fail( 'Expected exception: ' . get_class( $expected ) );
 		} catch ( HttpException $e ) {
@@ -1664,7 +1676,7 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 		$body->rewind();
 		$pbJson = $body->getContents();
 
-		$pbData = json_decode( $pbJson, JSON_OBJECT_AS_ARRAY );
+		$pbData = json_decode( $pbJson, true );
 		$html = $pbData['html']['body']; // HTML with data-parsoid stripped out
 
 		// Got HTML, now convert back
@@ -1713,7 +1725,7 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 		$body->rewind();
 		$pbJson = $body->getContents();
 
-		$pbData = json_decode( $pbJson, JSON_OBJECT_AS_ARRAY );
+		$pbData = json_decode( $pbJson, true );
 		$html = $pbData['html']['body']; // HTML with data-parsoid stripped out
 
 		// Got HTML, now convert back
@@ -1844,7 +1856,8 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 		array $expectedHeaders
 	) {
 		$handler = $this->newParsoidHandler();
-
+		$attribs['opts'] ??= [];
+		$attribs['opts'] += [ "format" => "html" ];
 		$pageConfig = $handler->tryToCreatePageConfig( $attribs, null, true );
 		$response = $handler->languageConversion( $pageConfig, $attribs, $revision );
 
@@ -2082,8 +2095,8 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 
 		// should be rendered as table, not interpreted as wikitext
 		$expectedText = [
-			'>color</th>',
-			'>green</td>',
+			'>color</span>',
+			'>"green"</td>',
 			'<html',
 		];
 
@@ -2094,12 +2107,15 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 				'contentmodel' => CONTENT_MODEL_JSON,
 			]
 		];
+
+		$dummyContentType = 'text/html; charset=utf-8; profile="https://www.mediawiki.org/wiki/Specs/HTML/0.0.0"';
+
 		yield 'should parse the given JSON' => [
 			$attribs,
 			$wikitext,
 			$expectedText,
 			$unexpectedText,
-			$htmlHeaders
+			[ 'content-type' => $dummyContentType ]
 		];
 	}
 
@@ -2161,7 +2177,7 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 		}
 
 		// HACK: try to parse as json, just in case:
-		$jsonData = json_decode( $data, JSON_OBJECT_AS_ARRAY );
+		$jsonData = json_decode( $data, true );
 
 		foreach ( $expectedData as $index => $exp ) {
 			if ( is_int( $index ) ) {
@@ -2337,7 +2353,7 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 		$body->rewind();
 		$data = $body->getContents();
 
-		$jsonData = json_decode( $data, JSON_OBJECT_AS_ARRAY );
+		$jsonData = json_decode( $data, true );
 
 		$this->assertIsArray( $jsonData );
 		$this->assertStringContainsString( "not wikitext", $jsonData['html']['body'] );
@@ -2389,6 +2405,49 @@ class ParsoidHandlerTest extends MediaWikiIntegrationTestCase {
 			$this->fail( 'Should have thrown' );
 		} catch ( LocalizedHttpException $e ) {
 			$this->assertSame( 403, $e->getCode() );
+		}
+	}
+
+	public function testSelser_Forbidden() {
+		$page = $this->getNonexistingTestPage( __METHOD__ );
+		$firstRev = $this->editPage( $page, 'First' )->getNewRevision();
+		$secondRev = $this->editPage( $page, 'Second' )->getNewRevision();
+
+		$this->revisionDelete( $firstRev );
+		$pageConfig = $this->getPageConfig( $page, $firstRev );
+
+		$attribs = self::DEFAULT_ATTRIBS;
+		$attribs['opts'] += self::DEFAULT_ATTRIBS['opts'];
+		$attribs['opts']['from'] ??= 'html';
+		$attribs['envOptions'] += self::DEFAULT_ATTRIBS['envOptions'];
+
+		$profileVersion = Parsoid::AVAILABLE_VERSIONS[0];
+		$htmlProfileUri = 'https://www.mediawiki.org/wiki/Specs/HTML/' . $profileVersion;
+		$htmlContentType = "text/html; charset=utf-8; profile=\"$htmlProfileUri\"";
+
+		// HTML is the same as the original so that selser
+		// returns the original wikitext
+		$html = '<html lang="en"><body>123</body></html>';
+
+		$attribs['opts']['original'] = [
+			'revid' => $firstRev->getId(),
+			'html' => [
+				'body' => $html,
+				'headers' => [ 'content-type' => $htmlContentType ],
+			],
+		];
+
+		$handler = $this->newParsoidHandler();
+		try {
+			$response = $handler->html2wt( $pageConfig, $attribs, $html );
+			$body = $response->getBody();
+			$body->rewind();
+			$wikitext = $body->getContents();
+			$this->assertSame( 'First', $wikitext );
+			$this->fail( 'Should have thrown' );
+		} catch ( LocalizedHttpException $e ) {
+			$this->assertSame( 404, $e->getCode() );
+			$this->assertSame( 'rest-specified-revision-unavailable', $e->getErrorKey() );
 		}
 	}
 

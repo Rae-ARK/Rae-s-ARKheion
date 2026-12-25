@@ -576,6 +576,79 @@ function mockMwApiGet( additionalMocks = [] ) {
 		},
 		{
 			params: {
+				list: 'logevents',
+				letype: 'deferredblock',
+				letitle: 'User:DeferredBlockedUser'
+			},
+			response: {
+				query: {
+					logevents: [
+						{
+							logid: 1041,
+							ns: 2,
+							title: 'User:DeferredBlockedUser',
+							params: {
+								logid: 1040
+							},
+							type: 'deferredblock',
+							action: 'materialize',
+							user: 'DeferredBlockedUser',
+							timestamp: '2024-11-15T07:30:00Z',
+							comment: ''
+						},
+						{
+							logid: 1039,
+							ns: 2,
+							title: 'User:DeferredBlockedUser',
+							params: {
+								duration: 'infinity',
+								'duration-l10n': 'infinite',
+								flags: [ 'deferred' ],
+								sitewide: true
+							},
+							type: 'deferredblock',
+							action: 'block',
+							user: 'Admin',
+							timestamp: '2024-11-14T07:30:00Z',
+							comment: ''
+						}
+					]
+				}
+			}
+		},
+		{
+			params: {
+				list: 'logevents|blocks',
+				letype: 'block',
+				letitle: 'User:PartiallyBlockedNoPagesUser'
+			},
+			response: {
+				query: {
+					blocks: [
+						{
+							id: 1112,
+							user: 'PartiallyBlockedNoPagesUser',
+							by: 'Admin',
+							timestamp: '2024-09-17T14:30:51Z',
+							expiry: '2094-09-17T14:30:51Z',
+							'duration-l10n': '50 years',
+							reason: 'The only page in this block was deleted',
+							anononly: false,
+							nocreate: false,
+							autoblock: true,
+							noemail: false,
+							hidden: false,
+							allowusertalk: true,
+							partial: true,
+							restrictions: []
+						}
+					],
+					logevents: []
+				}
+			}
+		},
+		{
+			params: {
 				list: 'logevents|blocks',
 				letype: 'block',
 				letitle: 'User:PartiallyBlockedUser'

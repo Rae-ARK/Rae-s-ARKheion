@@ -3,8 +3,8 @@
 use MediaWiki\Config\ConfigException;
 use MediaWiki\Config\HashConfig;
 use MediaWiki\Config\ServiceOptions;
+use MediaWiki\Logger\LoggerFactory;
 use MediaWiki\MainConfigNames;
-use MediaWiki\Upload\SVGCSSChecker;
 use MediaWiki\Upload\UploadVerification;
 use Wikimedia\Mime\XmlTypeCheck;
 use Wikimedia\TestingAccessWrapper;
@@ -38,7 +38,7 @@ class UploadVerificationTest extends MediaWikiIntegrationTestCase {
 					] )
 				),
 				$sc->getMimeAnalyzer(),
-				new SVGCSSChecker
+				LoggerFactory::getInstance( 'UploadVerification' )
 			)
 		);
 
@@ -67,12 +67,20 @@ class UploadVerificationTest extends MediaWikiIntegrationTestCase {
 
 	/**
 	 * @covers \MediaWiki\Upload\UploadVerification::checkSvgScriptCallback
-	 * @covers \MediaWiki\Upload\SVGCSSChecker
+	 * @covers \MediaWiki\Upload\SvgCssChecker
 	 * @covers \MediaWiki\Upload\UploadVerification::checkSvgExternalDTD
 	 * @covers \MediaWiki\Upload\UploadVerification::checkSvgPICallback
 	 * @dataProvider provideCheckSvgScriptCallback
 	 */
 	public function testCheckSvgScriptCallback( $svg, $wellFormed, $filterMatch, $message ) {
+		if (
+			version_compare( LIBXML_DOTTED_VERSION, '2.13.0', '>=' ) &&
+			version_compare( LIBXML_DOTTED_VERSION, '2.15.4', '<' )
+		) {
+			$this->markTestSkipped( "SVG files would be rejected with 'uploadinvalidxml' " .
+				"due to buggy libxml2 version (T399990)" );
+		}
+
 		[ $formed, $match ] = $this->uploadHarness->checkSvgString( $svg );
 		$this->assertSame( $wellFormed, $formed, $message . " (well-formed)" );
 		$this->assertSame( $filterMatch, $match, $message . " (filter match)" );
@@ -613,7 +621,6 @@ text {
 			],
 
 		];
-		// phpcs:enable
 	}
 
 	/**
@@ -621,6 +628,14 @@ text {
 	 * @dataProvider provideDetectScriptInSvg
 	 */
 	public function testDetectScriptInSvg( $svg, $expected, $message ) {
+		if (
+			version_compare( LIBXML_DOTTED_VERSION, '2.13.0', '>=' ) &&
+			version_compare( LIBXML_DOTTED_VERSION, '2.15.4', '<' )
+		) {
+			$this->markTestSkipped( "SVG files would be rejected with 'uploadinvalidxml' " .
+				"due to buggy libxml2 version (T399990)" );
+		}
+
 		// This only checks some weird cases, most tests are in testCheckSvgScriptCallback() above
 		$result = $this->uploadVerification->detectScriptInSvg( $svg, false );
 		$this->assertSame( $expected, $result, $message );
@@ -745,7 +760,7 @@ text {
 				] )
 			),
 			$sc->getMimeAnalyzer(),
-			new SVGCSSChecker
+			LoggerFactory::getInstance( 'UploadVerification' )
 		);
 		$this->expectException( ConfigException::class );
 		$uv->detectVirus( 'file.png' );
@@ -770,7 +785,7 @@ text {
 				] )
 			),
 			$sc->getMimeAnalyzer(),
-			new SVGCSSChecker
+			LoggerFactory::getInstance( 'UploadVerification' )
 		);
 		$this->assertSame( $expected, $uv->detectVirus( '$file.png' ) );
 	}

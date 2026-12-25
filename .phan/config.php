@@ -84,7 +84,6 @@ $indirectDeps = [
 	'guzzlehttp/psr7',
 	'okvpn/clock-lts',
 	'pear/net_url2',
-	'pear/pear-core-minimal',
 	'phpunit/phpunit',
 	'psr/http-client',
 	'psr/http-factory',
@@ -105,10 +104,6 @@ $cfg['exclude_analysis_directory_list'] = [
 	// The referenced classes are not available in vendor, only when
 	// included from composer.
 	'includes/Composer/',
-	// Directly references classes that only exist in Translate extension
-	'maintenance/language/',
-	// External class
-	'includes/libs/ObjectCache/Utils/MemcachedClient.php',
 	// File may be valid, but may contain numerous "errors" such as iterating over an
 	// empty array due to the version checking in T246594 not being currently used.
 	'includes/PHPVersionCheck.php',
@@ -151,7 +146,6 @@ $cfg['globals_type_map'] = array_merge( $cfg['globals_type_map'], [
 	'wgLogHeaders' => 'array<string,string>',
 	'wgLogActionsHandlers' => 'array<string,class-string>',
 	'wgPasswordPolicy' => 'array<string,array<string,string|array>>',
-	'wgVirtualRestConfig' => 'array<string,array>',
 	'wgLocalInterwikis' => 'string[]',
 	'wgDebugLogGroups' => 'string|false|array{destination:string,sample?:int,level:int}',
 	'wgCookiePrefix' => 'string|false',

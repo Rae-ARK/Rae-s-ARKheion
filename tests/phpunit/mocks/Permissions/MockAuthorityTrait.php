@@ -4,6 +4,7 @@ namespace MediaWiki\Tests\Unit\Permissions;
 
 use MediaWiki\Block\Block;
 use MediaWiki\Block\BlockErrorFormatter;
+use MediaWiki\Block\DeferredBlockMaterializer;
 use MediaWiki\Block\SystemBlock;
 use MediaWiki\Context\IContextSource;
 use MediaWiki\Language\Language;
@@ -22,6 +23,7 @@ use MediaWiki\Request\WebRequest;
 use MediaWiki\User\User;
 use MediaWiki\User\UserIdentity;
 use MediaWiki\User\UserIdentityValue;
+use MediaWikiTestCaseTrait;
 use PHPUnit\Framework\MockObject\MockObject;
 use StatusValue;
 use Wikimedia\Message\MessageValue;
@@ -29,8 +31,11 @@ use Wikimedia\Message\MessageValue;
 /**
  * Various useful Authority mocks.
  * @stable to use (since 1.37)
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait MockAuthorityTrait {
+
+	use MediaWikiTestCaseTrait;
 
 	/**
 	 * Create mock ultimate Authority for anon user.
@@ -493,6 +498,12 @@ trait MockAuthorityTrait {
 		return $request;
 	}
 
+	private function newDeferredBlockMaterializer(): DeferredBlockMaterializer {
+		$materializer = $this->createMock( DeferredBlockMaterializer::class );
+		$materializer->method( 'mergeDeferredAndOrdinaryBlocks' )->willReturnArgument( 1 );
+		return $materializer;
+	}
+
 	private function newUserAuthority( array $options = [] ): UserAuthority {
 		$permissionManager = $options['permissionManager']
 			?? $this->newPermissionsManager( $options['permissions'] ?? [] );
@@ -509,7 +520,8 @@ trait MockAuthorityTrait {
 			$options['context'] ?? $this->newContext(),
 			$permissionManager,
 			$rateLimiter,
-			$blockErrorFormatter
+			$blockErrorFormatter,
+			$options['deferredBlockMaterializer'] ?? $this->newDeferredBlockMaterializer()
 		);
 	}
 }

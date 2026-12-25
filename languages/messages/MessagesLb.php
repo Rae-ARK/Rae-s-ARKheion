@@ -64,7 +64,6 @@ $specialPageAliases = [
 	'BrokenRedirects'           => [ 'Futtis_Viruleedungen' ],
 	'Categories'                => [ 'Kategorien' ],
 	'ChangeEmail'               => [ 'E-Mailadress_änneren' ],
-	'ChangePassword'            => [ 'Passwuert_zrécksetzen' ],
 	'ComparePages'              => [ 'Säite_vergläichen' ],
 	'Confirmemail'              => [ 'E-Mail_confirméieren' ],
 	'Contributions'             => [ 'Kontributiounen' ],
@@ -113,7 +112,7 @@ $specialPageAliases = [
 	'Newpages'                  => [ 'Nei_Säiten' ],
 	'PageLanguage'              => [ 'Sprooch_vun_der_Säit' ],
 	'PagesWithProp'             => [ 'Säite_mat_Eegeschaften' ],
-	'PasswordReset'             => [ 'Zrécksetze_vum_Passwuert' ],
+	'PasswordReset'             => [ 'Zrécksetze_vum_Passwuert', 'Passwuert_zrécksetzen' ],
 	'PermanentLink'             => [ 'Permanente_Link' ],
 	'Preferences'               => [ 'Astellungen' ],
 	'Prefixindex'               => [ 'Indexsich' ],
@@ -192,3 +191,5 @@ $magicWords = [
 	'subjectpagename'           => [ '1', 'Haaptsäit', 'HAUPTSEITE', 'HAUPTSEITENNAME', 'VORDERSEITE', 'SUBJECTPAGENAME', 'ARTICLEPAGENAME' ],
 	'subjectspace'              => [ '1', 'Haaptnummraum', 'HAUPTNAMENSRAUM', 'SUBJECTSPACE', 'ARTICLESPACE' ],
 ];
+
+$linkTrail = '/^([äâàçëéêèïîöôüûßa-z]+)(.*)$/sDu';

@@ -10,6 +10,7 @@ use MediaWiki\Config\Config;
 use MediaWiki\Content\Renderer\ContentParseParams;
 use MediaWiki\Content\Transform\PreSaveTransformParams;
 use MediaWiki\MainConfigNames;
+use MediaWiki\MediaWikiServices;
 use MediaWiki\Page\WikiPage;
 use MediaWiki\Parser\ParserFactory;
 use MediaWiki\Parser\ParserOutput;
@@ -120,22 +121,17 @@ class JavaScriptContentHandler extends CodeContentHandler {
 		ParserOutput &$output
 	) {
 		'@phan-var JavaScriptContent $content';
-		if ( in_array( $content->getModel(), $this->textModelsToParse ) ) {
-			// parse just to get links etc into the database, HTML is replaced below.
-			$output = $this->parserFactory->getInstance()
-				->parse(
-					$content->getText(),
-					$cpoParams->getPage(),
-					WikiPage::makeParserOptionsFromTitleAndModel(
-						$cpoParams->getPage(),
-						$content->getModel(),
-						'canonical'
-					),
-					true,
-					true,
-					$cpoParams->getRevId()
-				);
-		}
+
+		$parsoidParserFactory = MediaWikiServices::getInstance()->getParsoidParserFactory();
+		$parserOptions = WikiPage::makeParserOptionsFromTitleAndModel(
+			$cpoParams->getPage(),
+			$content->getModel(),
+			'canonical'
+		);
+		$this->collectMetadata(
+			$content, $cpoParams, $output, $this->textModelsToParse, $this->parserFactory,
+			$parsoidParserFactory, $parserOptions
+		);
 
 		if ( $cpoParams->getGenerateHtml() ) {
 			$highlightOutput = $this->codeHighlighter->highlight( $content->getText(), new CodeHighlighterOptions(

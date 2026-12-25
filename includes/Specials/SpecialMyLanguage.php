@@ -8,6 +8,7 @@ namespace MediaWiki\Specials;
 
 use MediaWiki\Language\LanguageNameUtils;
 use MediaWiki\Page\RedirectLookup;
+use MediaWiki\Search\SearchEngineFactory;
 use MediaWiki\SpecialPage\RedirectSpecialArticle;
 use MediaWiki\Title\Title;
 
@@ -27,18 +28,18 @@ class SpecialMyLanguage extends RedirectSpecialArticle {
 	public function __construct(
 		private readonly LanguageNameUtils $languageNameUtils,
 		private readonly RedirectLookup $redirectLookup,
+		private readonly SearchEngineFactory $searchEngineFactory,
 	) {
 		parent::__construct( 'MyLanguage' );
 	}
 
-	/**
-	 * If the special page is a redirect, then get the Title object it redirects to.
-	 * False otherwise.
-	 *
-	 * @param string|null $subpage
-	 * @return Title
-	 */
+	/** @inheritDoc */
 	public function getRedirect( $subpage ) {
+		// T120386, T442575 - disallow raw action
+		if ( strtolower( $this->getRequest()->getRawVal( 'action' ) ?? '' ) === 'raw' ) {
+			return false;
+		}
+
 		$title = $this->findTitle( $subpage );
 		// Go to the main page if given invalid title.
 		if ( !$title ) {
@@ -182,6 +183,16 @@ class SpecialMyLanguage extends RedirectSpecialArticle {
 	 */
 	public function personallyIdentifiableTarget() {
 		return true;
+	}
+
+	protected function showNoRedirectPage() {
+		$this->getOutput()->setPageTitleMsg( $this->msg( 'errorpagetitle' ) );
+		$this->getOutput()->addHTML( $this->msg( 'special-disallowed-raw-action' )->escaped() );
+	}
+
+	/** @inheritDoc */
+	public function prefixSearchSubpages( $search, $limit, $offset ) {
+		return $this->prefixSearchString( $search, $limit, $offset, $this->searchEngineFactory );
 	}
 }
 

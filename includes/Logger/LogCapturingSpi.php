@@ -32,11 +32,13 @@ class LogCapturingSpi implements Spi {
 		return $this->logs;
 	}
 
+	public function clearLogs(): void {
+		$this->logs = [];
+	}
+
 	/** @inheritDoc */
 	public function getLogger( $channel ) {
-		if ( !isset( $this->singletons[$channel] ) ) {
-			$this->singletons[$channel] = $this->createLogger( $channel );
-		}
+		$this->singletons[$channel] ??= $this->createLogger( $channel );
 		return $this->singletons[$channel];
 	}
 
@@ -45,15 +47,12 @@ class LogCapturingSpi implements Spi {
 	}
 
 	private function createLogger( string $channel ): LoggerInterface {
-		$inner = $this->inner->getLogger( $channel );
-		return new class( $channel, $inner, $this ) extends AbstractLogger {
+		return new class( $channel, $this ) extends AbstractLogger {
 			private string $channel;
-			private LoggerInterface $logger;
 			private LogCapturingSpi $parent;
 
-			public function __construct( string $channel, LoggerInterface $logger, LogCapturingSpi $parent ) {
+			public function __construct( string $channel, LogCapturingSpi $parent ) {
 				$this->channel = $channel;
-				$this->logger = $logger;
 				$this->parent = $parent;
 			}
 
@@ -65,7 +64,9 @@ class LogCapturingSpi implements Spi {
 					'message' => $message,
 					'context' => $context
 				] );
-				$this->logger->log( $level, $message, $context );
+				// T448625: Obtain inner logger lazily so that we don't hold a LegacySpi
+				// logger from MediaWikiIntegrationTestCase during a MediaWikiUnitTestCase.
+				$this->parent->getInnerSpi()->getLogger( $this->channel )->log( $level, $message, $context );
 			}
 		};
 	}
@@ -75,6 +76,13 @@ class LogCapturingSpi implements Spi {
 	 */
 	public function getInnerSpi(): Spi {
 		return $this->inner;
+	}
+
+	/**
+	 * @internal For use by MediaWikiUnitTestCase
+	 */
+	public function setInnerSpi( Spi $inner ): void {
+		$this->inner = $inner;
 	}
 
 	/**

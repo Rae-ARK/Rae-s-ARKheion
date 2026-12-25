@@ -8,12 +8,14 @@ namespace MediaWiki\Skin;
 
 use MediaWiki\Block\Block;
 use MediaWiki\Context\ContextSource;
+use MediaWiki\Context\IContextSource;
 use MediaWiki\HookContainer\ProtectedHookAccessorTrait;
 use MediaWiki\Html\Html;
 use MediaWiki\Language\Language;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Output\OutputPage;
+use MediaWiki\Output\OutputStrategy;
 use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Parser\Sanitizer;
 use MediaWiki\ResourceLoader as RL;
@@ -92,6 +94,21 @@ abstract class Skin extends ContextSource {
 
 	private ?ParserOptions $parserOptions = null;
 
+	private ?OutputStrategy $outputStrategy = null;
+
+	/**
+	 * @inheritDoc
+	 */
+	public function setContext( IContextSource $context ) {
+		// Reset context-derived caches so they are rebuilt for the new context.
+		// mRelevantUser and mRelevantTitle are intentionally not reset here —
+		// they are explicitly set by callers via setRelevantUser/setRelevantTitle
+		// and must survive a context swap.
+		$this->sidebar = null;
+		$this->languageLinks = null;
+		parent::setContext( $context );
+	}
+
 	/**
 	 * Get the current major version of Skin. This is used to manage changes
 	 * to underlying data and for providing support for older and new versions of code.
@@ -149,7 +166,7 @@ abstract class Skin extends ContextSource {
 			// design their home page differently. This came up in T290480.
 			// The parameter for logged in users is optional and may
 			// or may not be used.
-			$titleMsg = $user->isAnon() ?
+			$titleMsg = !$user->isNamed() ?
 				$this->msg( 'mainpage-title' ) :
 				$this->msg( 'mainpage-title-loggedin', $user->getName() );
 
@@ -202,6 +219,12 @@ abstract class Skin extends ContextSource {
 		];
 
 		$components = $this->componentRegistry->getComponents();
+		$usesFooterMenu = $this->supportsMenu( 'footer-places' ) || $this->supportsMenu( 'footer-info' ) ||
+			$this->supportsMenu( 'footer-icons' );
+		// Don't generate footer data if it is provided in the menu definition.
+		if ( $usesFooterMenu ) {
+			unset( $components['footer'] );
+		}
 		foreach ( $components as $componentName => $component ) {
 			$data['data-' . $componentName] = $component->getTemplateData();
 		}
@@ -327,6 +350,11 @@ abstract class Skin extends ContextSource {
 	 *     - `user-interface-preferences`
 	 *     - `user-page`
 	 *     - `user-menu`
+	 *
+	 *  - `fragments`: Which fragments the skin supports for ESI rendering. Fragments
+	 *    are used to render parts of the skin that can be cached and reused across pages.
+	 *
+	 *     Default: `[]`
 	 */
 	public function __construct( $options = null ) {
 		if ( is_string( $options ) ) {
@@ -358,18 +386,13 @@ abstract class Skin extends ContextSource {
 	/**
 	 * Indicates if this skin is responsive.
 	 * Responsive skins have skin--responsive added to <body> by OutputPage,
-	 * and a viewport <meta> tag set by Skin::initPage.
 	 *
 	 * @since 1.36
 	 * @stable to override
 	 * @return bool
 	 */
 	public function isResponsive() {
-		$isSkinResponsiveCapable = $this->getOptions()['responsive'];
-		$userOptionsLookup = MediaWikiServices::getInstance()->getUserOptionsLookup();
-
-		return $isSkinResponsiveCapable &&
-			$userOptionsLookup->getBoolOption( $this->getUser(), 'skin-responsive' );
+		return $this->getOptions()['responsive'];
 	}
 
 	/**
@@ -381,7 +404,18 @@ abstract class Skin extends ContextSource {
 		$siteName = $this->getConfig()->get( MainConfigNames::Sitename );
 		$this->preloadExistence();
 
-		if ( $this->isResponsive() ) {
+		$userOptionsLookup = MediaWikiServices::getInstance()->getUserOptionsLookup();
+		$userPrefersDesktop = !(
+			$userOptionsLookup->getBoolOption(
+				$this->getUser(),
+				'skin-responsive'
+			)
+		);
+		if ( $userPrefersDesktop ) {
+			$out->addHtmlClasses( 'skin-user-prefers-desktop-view' );
+		}
+
+		if ( $this->isResponsive() && !$userPrefersDesktop ) {
 			$out->addMeta(
 				'viewport',
 				'width=device-width, initial-scale=1.0, ' .
@@ -577,16 +611,6 @@ abstract class Skin extends ContextSource {
 			}
 		}
 
-		// Preload for self::getCategoryLinks
-		$allCats = $this->getOutput()->getCategoryLinks();
-		if ( isset( $allCats['normal'] ) && $allCats['normal'] !== [] ) {
-			$catLink = Title::newFromText( $this->msg( 'pagecategorieslink' )->inContentLanguage()->text() );
-			if ( $catLink ) {
-				// If this is a special page, the LinkBatch would skip it
-				$titles[] = $catLink;
-			}
-		}
-
 		$this->getHookRunner()->onSkinPreloadExistence( $titles, $this );
 
 		if ( $titles ) {
@@ -779,10 +803,11 @@ abstract class Skin extends ContextSource {
 			$t = $embed . implode( $pop . $embed, $allCats['normal'] ) . $pop;
 
 			$msg = $this->msg( 'pagecategories' )->numParams( count( $allCats['normal'] ) );
-			$linkPage = $this->msg( 'pagecategorieslink' )->inContentLanguage()->text();
+			$linkPage = $this->msg( 'pagecategorieslink' )->inContentLanguage()->plain();
 			$pageCategoriesLinkTitle = Title::newFromText( $linkPage );
 			if ( $pageCategoriesLinkTitle ) {
-				$link = $linkRenderer->makeLink( $pageCategoriesLinkTitle, $msg->text() );
+				// Optimization: No DB lookup for pagecategorieslink (T347123)
+				$link = $linkRenderer->makePreloadedLink( $pageCategoriesLinkTitle, $msg->text() );
 			} else {
 				$link = $msg->escaped();
 			}
@@ -1289,7 +1314,7 @@ abstract class Skin extends ContextSource {
 
 		// A print stylesheet is attached to all pages, but nobody ever
 		// figures that out. :)  Add a link...
-		if ( !$out->isPrintable() && ( $out->isArticle() || $title->isSpecialPage() ) ) {
+		if ( $out->isArticle() || $title->isSpecialPage() ) {
 			$nav_urls['print'] = [
 				'text' => $this->msg( 'printableversion' )->text(),
 				'href' => 'javascript:print();'
@@ -1335,7 +1360,7 @@ abstract class Skin extends ContextSource {
 		} else {
 			// Support finding the IP range if its the target
 			$pageTarget = $this->getPageTarget();
-			if ( $pageTarget ) {
+			if ( $pageTarget && str_contains( $pageTarget, '/' ) ) {
 				$CIDRLimit = $this->getConfig()
 					->get( MainConfigNames::BlockCIDRLimit );
 				[ $ip, $range ] = explode( '/', $pageTarget, 2 );
@@ -1417,7 +1442,13 @@ abstract class Skin extends ContextSource {
 			}
 
 			if ( $user->isRegistered() ) {
-				if ( $this->getUser()->isNamed() ) {
+				// Special:Mute shows an error instead of its form when user email is
+				// disabled or the viewer has no confirmed email address (T228932)
+				if (
+					$this->getUser()->isNamed() &&
+					$this->getConfig()->get( MainConfigNames::EnableUserEmail ) &&
+					$this->getUser()->isEmailConfirmed()
+				) {
 					$nav_urls['mute'] = [
 						'text' => $this->msg( 'mute-preferences' )->text(),
 						'href' => SkinComponentUtils::makeSpecialUrlSubpage( 'Mute', $target )
@@ -1668,7 +1699,7 @@ abstract class Skin extends ContextSource {
 
 				if ( str_contains( $line, '|' ) ) {
 					$line = $messageParser->transform( $line, false, null, $messageTitle );
-					$line = array_map( 'trim', explode( '|', $line, 2 ) );
+					$line = array_map( trim( ... ), explode( '|', $line, 2 ) );
 					if ( count( $line ) !== 2 ) {
 						// Second check, could be hit by people doing
 						// funky stuff with parserfuncs... (T35321)
@@ -1693,7 +1724,8 @@ abstract class Skin extends ContextSource {
 	private function getSidebarIcon( string $id ) {
 		switch ( $id ) {
 			case 'mainpage-description':
-				return 'home';
+				// 'home' is reserved for the user's personal Home (T434015)
+				return 'newspaper';
 			case 'randompage':
 				return 'die';
 			case 'recentchanges':
@@ -2461,6 +2493,7 @@ abstract class Skin extends ContextSource {
 			'scripts' => [],
 			'toc' => true,
 			'format' => 'html',
+			'fragments' => [],
 			'bodyClasses' => [],
 			'clientPrefEnabled' => false,
 			'responsive' => false,
@@ -2475,6 +2508,9 @@ abstract class Skin extends ContextSource {
 				'variants',
 				'personal',
 				// Opt-in menus
+				// * 'footer-info'
+				// * 'footer-places'
+				// * 'footer-icons'
 				// * 'associated-pages'
 				// * 'notifications'
 				// * 'user-interface-preferences',
@@ -2593,6 +2629,16 @@ abstract class Skin extends ContextSource {
 	public function getParserOptions(): ?ParserOptions {
 		return $this->parserOptions;
 	}
+
+	public function setOutputStrategy( OutputStrategy $outputStrategy ): void {
+		$this->outputStrategy = $outputStrategy;
+	}
+
+	protected function getOutputStrategy(): OutputStrategy {
+		$this->outputStrategy ??= MediaWikiServices::getInstance()->getOutputStrategy();
+		return $this->outputStrategy;
+	}
+
 }
 
 /** @deprecated class alias since 1.44 */

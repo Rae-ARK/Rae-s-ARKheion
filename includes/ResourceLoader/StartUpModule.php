@@ -273,10 +273,7 @@ class StartUpModule extends Module {
 			return null;
 		}
 
-		if ( !array_key_exists( $groupName, $this->groupIds ) ) {
-			$this->groupIds[$groupName] = count( $this->groupIds );
-		}
-
+		$this->groupIds[$groupName] ??= count( $this->groupIds );
 		return $this->groupIds[$groupName];
 	}
 
@@ -417,8 +414,7 @@ class StartUpModule extends Module {
 				[
 					'virtualFilePath' => new FilePath(
 						'resources/src/startup/startup.js',
-						MW_INSTALL_PATH,
-						$conf->get( MainConfigNames::ResourceBasePath )
+						MW_INSTALL_PATH
 					),
 					'content' => $startupCode,
 				],

@@ -1,5 +1,12 @@
 'use strict';
 
+// ESM-only dependencies that need to be transpiled to CommonJS for Jest
+const esmOnlyModules = [
+	'pinia',
+	'@pinia/testing',
+	'nostics'
+].join( '|' );
+
 /*
  * For a detailed explanation regarding each configuration property, visit:
  * https://jestjs.io/docs/configuration
@@ -23,6 +30,7 @@ module.exports = {
 	// An array of glob patterns indicating a set of files for which coverage information should be
 	// collected
 	collectCoverageFrom: [
+		'resources/src/components/**/*.{js,vue}',
 		'resources/src/mediawiki.special.block/**/*.{js,vue}',
 		'resources/src/mediawiki.special.createaccount/**/*.{js,vue}',
 		'resources/src/mediawiki.skinning.typeaheadSearch/**/*.{js,vue}'
@@ -84,6 +92,7 @@ module.exports = {
 	moduleFileExtensions: [
 		'js',
 		'json',
+		'mjs',
 		'vue'
 	],
 
@@ -91,6 +100,7 @@ module.exports = {
 	moduleNameMapper: {
 		'icons.json$': '@wikimedia/codex-icons',
 		'mediawiki.codex.typeaheadSearch': '@wikimedia/codex',
+		'mwComponents\\.js$': '<rootDir>/tests/jest/__mocks__/mwComponents.js',
 		'mediawiki.page.ready$': '<rootDir>/resources/src/mediawiki.page.ready/ready.js',
 		'^mediawiki\\.languageselector\\.core$': '<rootDir>/resources/src/mediawiki.languageselector/core.js',
 		'^mediawiki\\.languageselector\\.lookup$': '<rootDir>/resources/src/mediawiki.languageselector/lookup.js'
@@ -194,14 +204,18 @@ module.exports = {
 
 	// A map from regular expressions to paths to transformers
 	transform: {
-		'^.+\\.vue$': '<rootDir>/node_modules/@vue/vue3-jest'
-	}
+		'^.+\\.vue$': '<rootDir>/node_modules/@vue/vue3-jest',
+		[ `/node_modules/(${ esmOnlyModules })/.+\\.m?js$` ]: [
+			'babel-jest',
+			{ presets: [ [ '@babel/preset-env', { targets: { node: 'current' } } ] ] }
+		]
+	},
 
 	// An array of regexp pattern strings that are matched against all source file paths, matched files will skip transformation
-	// transformIgnorePatterns: [
-	//   '/node_modules/',
-	//   '\\.pnp\\.[^\\/]+$'
-	// ],
+	transformIgnorePatterns: [
+		`/node_modules/(?!(${ esmOnlyModules })/)`,
+		'\\.pnp\\.[^\\/]+$'
+	]
 
 	// An array of regexp pattern strings that are matched against all modules before the module loader will automatically return a mock for them
 	// unmockedModulePathPatterns: undefined,

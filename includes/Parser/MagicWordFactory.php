@@ -56,7 +56,6 @@ class MagicWordFactory {
 		'directionmark',
 		'fullpagename',
 		'fullpagenamee',
-		'isbn',
 		'language',
 		'localday',
 		'localday2',
@@ -117,6 +116,7 @@ class MagicWordFactory {
 
 	/** @var string[] */
 	private array $mDoubleUnderscoreIDs = [
+		'expectshortpage',
 		'expectunusedcategory',
 		'expectunusedtemplate',
 		'forcetoc',
@@ -181,17 +181,6 @@ class MagicWordFactory {
 			$this->mVariableIDsInitialised = true;
 		}
 		return $this->mVariableIDs;
-	}
-
-	/**
-	 * Get an array of parser substitution modifier IDs
-	 *
-	 * @return string[]
-	 * @deprecated since 1.42, use {@see getSubstArray} instead
-	 */
-	public function getSubstIDs(): array {
-		wfDeprecated( __METHOD__, '1.42' );
-		return [ 'subst', 'safesubst' ];
 	}
 
 	/**

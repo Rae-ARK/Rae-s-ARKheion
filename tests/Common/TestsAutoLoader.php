@@ -57,7 +57,6 @@ $wgAutoloadClasses += [
 	'EmptyResourceLoader' => "$testDir/phpunit/ResourceLoaderTestCase.php",
 	'JsonSchemaAssertionTrait' => "$testDir/phpunit/JsonSchemaAssertionTrait.php",
 	'MediaWiki\\Tests\\ResourceLoader\\EmptyResourceLoader' => "$testDir/phpunit/ResourceLoaderTestCase.php",
-	'HamcrestPHPUnitIntegration' => "$testDir/phpunit/HamcrestPHPUnitIntegration.php",
 	'MediaWikiCoversValidator' => "$testDir/phpunit/MediaWikiCoversValidator.php",
 	'MediaWikiGroupValidator' => "$testDir/phpunit/MediaWikiGroupValidator.php",
 	'MediaWikiLangTestCase' => "$testDir/phpunit/MediaWikiLangTestCase.php",
@@ -156,7 +155,7 @@ $wgAutoloadClasses += [
 	'MediaWiki\\Tests\\OutputTransform\\DummyDOMTransformStage' => "$testDir/phpunit/includes/OutputTransform/DummyDOMTransformStage.php",
 	'MediaWiki\\Tests\\OutputTransform\\TestUtils' => "$testDir/phpunit/includes/OutputTransform/TestUtils.php",
 	'MediaWiki\\Tests\\OutputTransform\\OutputTransformStageTestBase' => "$testDir/phpunit/includes/OutputTransform/OutputTransformStageTestBase.php",
-	'MediaWiki\\Tests\\OutputTransform\\Stages\\HandleTOCMarkersTestCommon' => "$testDir/phpunit/includes/OutputTransform/Stages/HandleTOCMarkersTestCommon.php",
+	'MediaWiki\\Tests\\OutputTransform\\Stages\\HandleTOCMarkersTestBase' => "$testDir/phpunit/includes/OutputTransform/Stages/HandleTOCMarkersTestBase.php",
 	'MediaWiki\\Tests\\OutputTransform\\Stages\\ExpandToAbsoluteUrlsTestBase' => "$testDir/phpunit/includes/OutputTransform/Stages/ExpandToAbsoluteUrlsTestBase.php",
 
 	# tests/phpunit/includes/Page
@@ -170,10 +169,6 @@ $wgAutoloadClasses += [
 		"$testDir/phpunit/includes/Parser/ParserCacheSerializationTestCases.php",
 	'MediaWiki\\Tests\\Parser\\TrackerWrapper' => "$testDir/phpunit/includes/Parser/TrackerWrapper.php",
 	'MediaWiki\\Tests\\Parser\\TrackingParserCache' => "$testDir/phpunit/includes/Parser/TrackingParserCache.php",
-	'Wikimedia\\Tests\\SerializationTestTrait' =>
-		"$testDir/phpunit/includes/libs/Serialization/SerializationTestTrait.php",
-	'Wikimedia\\Tests\\SerializationTestUtils' =>
-		"$testDir/phpunit/includes/libs/Serialization/SerializationTestUtils.php",
 
 	# tests/phpunit/includes/ResourceLoader
 	'MediaWiki\\Tests\\ResourceLoader\\ImageModuleTest' =>
@@ -228,8 +223,15 @@ $wgAutoloadClasses += [
 	# tests/phpunit/includes/libs
 	'BagOStuffTestBase' => "$testDir/phpunit/includes/libs/ObjectCache/BagOStuffTestBase.php",
 	'Wikimedia\\Tests\\Diff\FakeDiffOp' => "$testDir/phpunit/unit/includes/libs/Diff/FakeDiffOp.php",
+	'Wikimedia\Tests\JsonSerializationTestTrait' =>
+		"$testDir/phpunit/includes/libs/Serialization/JsonSerializationTestTrait.php",
+	'Wikimedia\\Tests\\ParamValidator\\TypeDef\\BooleanDefTest' => "$testDir/phpunit/unit/includes/libs/ParamValidator/TypeDef/BooleanDefTest.php",
 	'Wikimedia\\Tests\\ParamValidator\\TypeDef\\TypeDefTestCase' => "$testDir/phpunit/unit/includes/libs/ParamValidator/TypeDef/TypeDefTestCase.php",
 	'Wikimedia\\Tests\\ParamValidator\\TypeDef\\TypeDefTestCaseTrait' => "$testDir/phpunit/unit/includes/libs/ParamValidator/TypeDef/TypeDefTestCaseTrait.php",
+	'Wikimedia\\Tests\\SerializationTestTrait' =>
+		"$testDir/phpunit/includes/libs/Serialization/SerializationTestTrait.php",
+	'Wikimedia\\Tests\\SerializationTestUtils' =>
+		"$testDir/phpunit/includes/libs/Serialization/SerializationTestUtils.php",
 
 	# tests/phpunit/includes/ParamValidator
 	'MediaWiki\\Tests\\ParamValidator\\TypeDef\\TypeDefIntegrationTestCase' => "$testDir/phpunit/includes/ParamValidator/TypeDef/TypeDefIntegrationTestCase.php",
@@ -259,7 +261,6 @@ $wgAutoloadClasses += [
 	'MediaWiki\\Tests\\MockDatabase' => "$testDir/phpunit/mocks/MockDatabase.php",
 	'MediaWiki\\Tests\\NullDomainEventSubscriber' => "$testDir/phpunit/mocks/NullDomainEventSubscriber.php",
 	'MediaWiki\\Tests\\ExpectCallbackTrait' => "$testDir/phpunit/mocks/ExpectCallbackTrait.php",
-	'MediaWiki\\Tests\\MockWikiMapTrait' => "$testDir/phpunit/mocks/MockWikiMapTrait.php",
 	'MediaWiki\\Tests\\Unit\\DummyServicesTrait' => "$testDir/phpunit/mocks/DummyServicesTrait.php",
 	'MediaWiki\\Tests\\Unit\\FakeQqxMessageLocalizer' => "$testDir/phpunit/mocks/FakeQqxMessageLocalizer.php",
 	'MediaWiki\\Tests\\Unit\\MockBlockTrait' => "$testDir/phpunit/mocks/MockBlockTrait.php",
@@ -326,6 +327,11 @@ $wgAutoloadClasses += [
 	'MediaWiki\\Tests\\Unit\\Language\\LanguageFallbackTestTrait' => "$testDir/phpunit/unit/includes/Language/LanguageFallbackTestTrait.php",
 	'MediaWiki\\Tests\\Unit\\Language\\LanguageNameUtilsTestTrait' => "$testDir/phpunit/unit/includes/Language/LanguageNameUtilsTestTrait.php",
 
+	# tests/phpunit/unit/includes/libs
+	'Wikimedia\\Tests\\Unit\\StatusValueTest' => "$testDir/phpunit/unit/includes/libs/StatusValueTest.php",
+	'Wikimedia\\Tests\\Unit\\TestGenericStatusValue' => "$testDir/phpunit/unit/includes/libs/StatusValueTest.php",
+	'Wikimedia\\Tests\\Unit\\TestStatusValue' => "$testDir/phpunit/unit/includes/libs/StatusValueTest.php",
+
 	# tests/phpunit/unit/includes/libs/FileBackend/FSFile
 	'Wikimedia\\Tests\\FileBackend\\FSFile\\TempFSFileTestTrait' => "$testDir/phpunit/unit/includes/libs/FileBackend/FSFile/TempFSFileTestTrait.php",
 
@@ -352,6 +358,10 @@ $wgAutoloadClasses += [
 	# tests/phpunit/integration/includes
 	'MediaWiki\\Tests\\ExtensionJsonTestBase' => "$testDir/phpunit/integration/includes/ExtensionJsonTestBase.php",
 	'MediaWiki\\Tests\\ExtensionServicesTestBase' => "$testDir/phpunit/integration/includes/ExtensionServicesTestBase.php",
+	'MediaWiki\\Tests\\WrappingExtensionServices' => "$testDir/phpunit/integration/includes/WrappingExtensionServices.php",
+
+	# tests/phpunit/integration/includes/Block
+	'MediaWiki\\Tests\\Integration\\Block\\DeferredBlockTestTrait' => "$testDir/phpunit/integration/includes/Block/DeferredBlockTestTrait.php",
 
 	# tests/phpunit/integration/includes/ChangeTags
 	'MediaWiki\\Tests\\ChangeTags\\RestrictedTagTestTrait' => "$testDir/phpunit/includes/ChangeTags/RestrictedTagTestTrait.php",
@@ -381,6 +391,7 @@ $wgAutoloadClasses += [
 	# tests/phpunit/structure
 	'MediaWiki\\Tests\\Structure\\AbstractSchemaTestBase' => "$testDir/phpunit/structure/AbstractSchemaTestBase.php",
 	'MediaWiki\\Tests\\Structure\\BundleSizeTestBase' => "$testDir/phpunit/structure/BundleSizeTestBase.php",
+	'MediaWiki\\Tests\\Structure\\LoggedInUserCacheabilityTest' => "$testDir/phpunit/structure/LoggedInUserCacheabilityTest.php",
 	'MediaWiki\\Tests\\Structure\\OwnersStructureTestBase' => "$testDir/phpunit/structure/OwnersStructureTestBase.php",
 
 	# tests/phpunit/unit/includes/Rest
@@ -420,3 +431,5 @@ $wgAutoloadClasses += [
 	# tests/suites
 	'ParserTestFileTrait' => "$testDir/phpunit/ParserTestFileTrait.php",
 ];
+
+unset( $testDir );

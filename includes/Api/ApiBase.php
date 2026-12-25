@@ -13,13 +13,13 @@ use LogicException;
 use MediaWiki\Api\Validator\SubmoduleDef;
 use MediaWiki\Block\Block;
 use MediaWiki\Context\ContextSource;
-use MediaWiki\Context\IContextSource;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\Language\RawMessage;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Message\Message;
 use MediaWiki\Page\PageIdentity;
+use MediaWiki\Page\PageReference;
 use MediaWiki\Page\WikiPage;
 use MediaWiki\ParamValidator\TypeDef\NamespaceDef;
 use MediaWiki\Permissions\PermissionManager;
@@ -27,6 +27,7 @@ use MediaWiki\Permissions\PermissionStatus;
 use MediaWiki\Registration\ExtensionRegistry;
 use MediaWiki\Specials\SpecialVersion;
 use MediaWiki\Status\Status;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\User\User;
 use MediaWiki\User\UserRigorOptions;
@@ -761,12 +762,9 @@ abstract class ApiBase extends ContextSource {
 	 * Get a HookContainer, for running extension hooks or for hook metadata.
 	 *
 	 * @since 1.35
-	 * @return HookContainer
 	 */
-	protected function getHookContainer() {
-		if ( !$this->hookContainer ) {
-			$this->hookContainer = MediaWikiServices::getInstance()->getHookContainer();
-		}
+	protected function getHookContainer(): HookContainer {
+		$this->hookContainer ??= MediaWikiServices::getInstance()->getHookContainer();
 		return $this->hookContainer;
 	}
 
@@ -776,12 +774,9 @@ abstract class ApiBase extends ContextSource {
 	 * @internal This is for use by core only. Hook interfaces may be removed
 	 *  without notice.
 	 * @since 1.35
-	 * @return ApiHookRunner
 	 */
-	protected function getHookRunner() {
-		if ( !$this->hookRunner ) {
-			$this->hookRunner = new ApiHookRunner( $this->getHookContainer() );
-		}
+	protected function getHookRunner(): ApiHookRunner {
+		$this->hookRunner ??= new ApiHookRunner( $this->getHookContainer() );
 		return $this->hookRunner;
 	}
 
@@ -1103,14 +1098,7 @@ abstract class ApiBase extends ContextSource {
 			// In order to allow client code to choose the correct method (GET or POST) depending *only*
 			// on mustBePosted(), make sure that the module requires posting if any of its potential
 			// parameters require posting.
-
-			// TODO: Uncomment this
-			// throw new LogicException( 'mustBePosted() must be true when using requirePostedParameters()' );
-
-			// This seems to already be the case in all modules in practice, but deprecate it first just
-			// in case.
-			wfDeprecatedMsg( 'mustBePosted() must be true when using requirePostedParameters()',
-				'1.42' );
+			throw new LogicException( 'mustBePosted() must be true when using requirePostedParameters()' );
 		}
 
 		// Skip if $wgDebugAPI is set, or if we're in internal mode
@@ -1329,39 +1317,6 @@ abstract class ApiBase extends ContextSource {
 	}
 
 	/**
-	 * Create a Message from a string or array
-	 *
-	 * A string is used as a message key. An array has the message key as the
-	 * first value and message parameters as subsequent values.
-	 *
-	 * @since 1.25
-	 * @deprecated since 1.43, use ApiBase::msg()
-	 * @param string|array|Message $msg
-	 * @phan-param string|non-empty-array|Message $msg
-	 * @param IContextSource $context
-	 * @param array|null $params
-	 * @return Message|null
-	 */
-	public static function makeMessage( $msg, IContextSource $context, ?array $params = null ) {
-		wfDeprecated( __METHOD__, '1.43' );
-		if ( is_string( $msg ) ) {
-			$msg = wfMessage( $msg );
-		} elseif ( is_array( $msg ) ) {
-			$msg = wfMessage( ...$msg );
-		}
-		if ( !$msg instanceof Message ) {
-			return null;
-		}
-
-		$msg->setContext( $context );
-		if ( $params ) {
-			$msg->params( $params );
-		}
-
-		return $msg;
-	}
-
-	/**
 	 * Call wfTransactionalTimeLimit() if this request was POSTed.
 	 *
 	 * @since 1.26
@@ -1559,6 +1514,44 @@ abstract class ApiBase extends ContextSource {
 		);
 
 		$this->dieWithError( $msg );
+	}
+
+	/**
+	 * Get the block that prevents the user from using this module.
+	 *
+	 * If the module is in write mode and requires POST, this materializes the
+	 * deferred blocks that prevent the action. In read-only mode, these blocks
+	 * stay deferred, but the result includes them.
+	 *
+	 * @since 1.48
+	 * @param string|null $action The action. If null, get only a sitewide block.
+	 * @param LinkTarget|PageReference|null $page The page of the action. If null,
+	 *   get a block that prevents the action on any page.
+	 * @return Block|null
+	 */
+	protected function getUserBlock( ?string $action = null, $page = null ): ?Block {
+		$blockMaterializer = MediaWikiServices::getInstance()->getDeferredBlockMaterializer();
+		$materialize = $this->isWriteMode() && $this->mustBePosted();
+		return $action !== null
+			? $blockMaterializer->getBlockForAction( $action, $this->getUser(), $page, $materialize )
+			: $blockMaterializer->getBlockForSitewide( $this->getUser(), $materialize );
+	}
+
+	/**
+	 * Throw an ApiUsageException if a block prevents the user from using this module.
+	 *
+	 * @since 1.48
+	 * @see getUserBlock()
+	 * @param string|null $action The action. If null, check only for a sitewide block.
+	 * @param LinkTarget|PageReference|null $page The page of the action. If null,
+	 *   check for a block that prevents the action on any page.
+	 * @throws ApiUsageException if the user is blocked
+	 */
+	protected function dieIfBlocked( ?string $action = null, $page = null ): void {
+		$block = $this->getUserBlock( $action, $page );
+		if ( $block ) {
+			$this->dieBlocked( $block );
+		}
 	}
 
 	/**
@@ -1932,10 +1925,12 @@ abstract class ApiBase extends ContextSource {
 	 * needed.
 	 *
 	 * @since 1.25, returns array of Message[] rather than array of string[]
+	 * @since 1.48, accepts $prefix
+	 * @param string|null $prefix Passed to the messages as $1, defaults to getModulePrefix()
 	 * @return array Keys are parameter names, values are arrays of Message objects
 	 */
-	public function getFinalParamDescription() {
-		$prefix = $this->getModulePrefix();
+	public function getFinalParamDescription( ?string $prefix = null ) {
+		$prefix ??= $this->getModulePrefix();
 		$name = $this->getModuleName();
 		$path = $this->getModulePath();
 
@@ -1958,10 +1953,10 @@ abstract class ApiBase extends ContextSource {
 				if ( isset( $settings[SubmoduleDef::PARAM_SUBMODULE_MAP] ) ) {
 					$map = $settings[SubmoduleDef::PARAM_SUBMODULE_MAP];
 				} else {
-					$prefix = $this->isMain() ? '' : ( $this->getModulePath() . '+' );
+					$subModulePrefix = $this->isMain() ? '' : ( $this->getModulePath() . '+' );
 					$map = [];
 					foreach ( $this->getModuleManager()->getNames( $param ) as $submoduleName ) {
-						$map[$submoduleName] = $prefix . $submoduleName;
+						$map[$submoduleName] = $subModulePrefix . $submoduleName;
 					}
 				}
 

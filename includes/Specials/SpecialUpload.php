@@ -6,8 +6,10 @@
 
 namespace MediaWiki\Specials;
 
+use MediaWiki\Block\DeferredBlockMaterializer;
 use MediaWiki\ChangeTags\ChangeTags;
 use MediaWiki\Config\Config;
+use MediaWiki\Content\WikitextContent;
 use MediaWiki\Exception\ErrorPageError;
 use MediaWiki\Exception\PermissionsError;
 use MediaWiki\Exception\UserBlockedError;
@@ -26,7 +28,7 @@ use MediaWiki\Logging\LogEventsList;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Media\BitmapHandler;
 use MediaWiki\MediaWikiServices;
-use MediaWiki\Page\WikiFilePage;
+use MediaWiki\Page\WikiPageFactory;
 use MediaWiki\Request\FauxRequest;
 use MediaWiki\Request\WebRequest;
 use MediaWiki\SpecialPage\SpecialPage;
@@ -55,7 +57,9 @@ class SpecialUpload extends SpecialPage {
 	private readonly UserOptionsLookup $userOptionsLookup;
 	private readonly NamespaceInfo $nsInfo;
 	private readonly WatchlistManager $watchlistManager;
+	private readonly WikiPageFactory $wikiPageFactory;
 	private readonly JobQueueGroup $jobQueueGroup;
+	private readonly DeferredBlockMaterializer $deferredBlockMaterializer;
 	private readonly LoggerInterface $log;
 
 	public function __construct(
@@ -63,16 +67,19 @@ class SpecialUpload extends SpecialPage {
 		?UserOptionsLookup $userOptionsLookup = null,
 		?NamespaceInfo $nsInfo = null,
 		?WatchlistManager $watchlistManager = null,
+		?WikiPageFactory $wikiPageFactory = null
 	) {
 		parent::__construct( 'Upload' );
 		// This class is extended and therefor fallback to global state - T265300
 		$services = MediaWikiServices::getInstance();
 		$this->jobQueueGroup = $services->getJobQueueGroup();
+		$this->deferredBlockMaterializer = $services->getDeferredBlockMaterializer();
 		$repoGroup ??= $services->getRepoGroup();
 		$this->localRepo = $repoGroup->getLocalRepo();
 		$this->userOptionsLookup = $userOptionsLookup ?? $services->getUserOptionsLookup();
 		$this->nsInfo = $nsInfo ?? $services->getNamespaceInfo();
 		$this->watchlistManager = $watchlistManager ?? $services->getWatchlistManager();
+		$this->wikiPageFactory = $wikiPageFactory ?? $services->getWikiPageFactory();
 		$this->log = LoggerFactory::getInstance( 'SpecialUpload' );
 	}
 
@@ -156,9 +163,7 @@ class SpecialUpload extends SpecialPage {
 		$this->mRequest = $request = $this->getRequest();
 		$this->mSourceType = $request->getVal( 'wpSourceType', 'file' );
 		$this->mUpload = UploadBase::createFromRequest( $request );
-		$this->mUploadClicked = $request->wasPosted()
-			&& ( $request->getCheck( 'wpUpload' )
-				|| $request->getCheck( 'wpUploadIgnoreWarning' ) );
+		$this->mUploadClicked = $this->isUploadClicked( $request );
 
 		// Guess the desired name from the filename if not provided
 		$this->mDesiredDestName = $request->getText( 'wpDestFile' );
@@ -200,6 +205,12 @@ class SpecialUpload extends SpecialPage {
 
 		$this->uploadFormTextTop = '';
 		$this->uploadFormTextAfterSummary = '';
+	}
+
+	private function isUploadClicked( WebRequest $request ): bool {
+		return $request->wasPosted()
+			&& ( $request->getCheck( 'wpUpload' )
+				|| $request->getCheck( 'wpUploadIgnoreWarning' ) );
 	}
 
 	/**
@@ -249,10 +260,15 @@ class SpecialUpload extends SpecialPage {
 		}
 
 		# Check blocks
-		if ( $user->isBlockedFromUpload() ) {
+		$block = $this->deferredBlockMaterializer->getBlockForAction(
+			'upload',
+			$user,
+			null,
+			$this->isUploadClicked( $this->getRequest() )
+		);
+		if ( $block ) {
 			throw new UserBlockedError(
-				// @phan-suppress-next-line PhanTypeMismatchArgumentNullable Block is checked and not null
-				$user->getBlock(),
+				$block,
 				$user,
 				$this->getLanguage(),
 				$this->getRequest()->getIP()
@@ -336,10 +352,12 @@ class SpecialUpload extends SpecialPage {
 						$title = Title::makeTitleSafe( NS_FILE, $this->mRequest->getText( 'wpDestFile' ) );
 						if ( $title ) {
 							$this->log->debug( 'Purging page', [ 'title' => $title->getText() ] );
-							$page = new WikiFilePage( $title );
+							$page = $this->wikiPageFactory->newFromTitle( $title );
 							$page->doPurge();
 						}
-						$this->getOutput()->redirect( $this->mRequest->getText( 'wpDestUrl' ) );
+						$this->getOutput()->redirect(
+							$title ? $title->getFullURL() : Title::newMainPage()->getFullURL()
+						);
 						break;
 					case 'Warning':
 						$this->showUploadWarning( UploadBase::unserializeWarnings( $progress['warnings'] ) );
@@ -428,19 +446,6 @@ class SpecialUpload extends SpecialPage {
 		// $isActive = $options['active'] ?? false;
 		//$progressBarProperty = $isActive ? '' : 'disabled';
 		$message = $this->msg( $options['msg'] )->escaped();
-		$destUrl = $this->mRequest->getText( 'wpDestUrl', '' );
-		if ( !$destUrl && $this->mUpload ) {
-			if ( !$this->mLocalFile ) {
-				$this->mLocalFile = $this->mUpload->getLocalFile();
-			}
-			// This probably means the title is bad, so we can't get the URL
-			// but we need to wait for the job to execute.
-			if ( $this->mLocalFile === null ) {
-				$destUrl = '';
-			} else {
-				$destUrl = $this->mLocalFile->getTitle()->getFullURL();
-			}
-		}
 
 		$destName = $this->mDesiredDestName;
 		if ( !$destName ) {
@@ -455,10 +460,6 @@ class SpecialUpload extends SpecialPage {
 			'SourceType' => [
 				'type' => 'hidden',
 				'default' => $this->mSourceType,
-			],
-			'DestUrl' => [
-				'type' => 'hidden',
-				'default' => $destUrl,
 			],
 			'DestFile' => [
 				'type' => 'hidden',
@@ -820,7 +821,7 @@ class SpecialUpload extends SpecialPage {
 		if ( $changeTags === null || $changeTags === '' ) {
 			$changeTags = [];
 		} else {
-			$changeTags = array_filter( array_map( 'trim', explode( ',', $changeTags ) ) );
+			$changeTags = array_filter( array_map( trim( ... ), explode( ',', $changeTags ) ) );
 		}
 		if ( $changeTags ) {
 			$changeTagsStatus = ChangeTags::canAddTagsAccompanyingChange(
@@ -948,43 +949,44 @@ class SpecialUpload extends SpecialPage {
 			$config = MediaWikiServices::getInstance()->getMainConfig();
 		}
 
-		$msg = [];
+		$header = [];
 		$forceUIMsgAsContentMsg = (array)$config->get( MainConfigNames::ForceUIMsgAsContentMsg );
 		/* These messages are transcluded into the actual text of the description page.
 		 * Thus, forcing them as content messages makes the upload to produce an int: template
 		 * instead of hardcoding it there in the uploader language.
 		 */
 		foreach ( [ 'license-header', 'filedesc', 'filestatus', 'filesource' ] as $msgName ) {
-			if ( in_array( $msgName, $forceUIMsgAsContentMsg ) ) {
-				$msg[$msgName] = "{{int:$msgName}}";
+			$msg = wfMessage( $msgName )->inContentLanguage();
+			if ( $msg->isDisabled() ) {
+				$header[$msgName] = '';
 			} else {
-				$msg[$msgName] = wfMessage( $msgName )->inContentLanguage()->text();
+				$headerText = in_array( $msgName, $forceUIMsgAsContentMsg ) ? "{{int:$msgName}}" : $msg->text();
+				$header[$msgName] = WikitextContent::getSectionHeader( $headerText );
 			}
 		}
 
 		$licenseText = '';
 		if ( $license !== '' ) {
-			$licenseText = '== ' . $msg['license-header'] . " ==\n{{" . $license . "}}\n";
+			$licenseText = $header['license-header'] . "{{" . $license . "}}\n";
 		}
 
 		$pageText = $comment . "\n";
-		$headerText = '== ' . $msg['filedesc'] . ' ==';
-		if ( $comment !== '' && !str_contains( $comment, $headerText ) ) {
+		if ( $comment !== '' && !str_contains( $comment, $header['filedesc'] ) ) {
 			// prepend header to page text unless it's already there (or there is no content)
-			$pageText = $headerText . "\n" . $pageText;
+			$pageText = $header['filedesc'] . $pageText;
 		}
 
 		if ( $config->get( MainConfigNames::UseCopyrightUpload ) ) {
-			$pageText .= '== ' . $msg['filestatus'] . " ==\n" . $copyStatus . "\n";
+			$pageText .= $header['filestatus'] . $copyStatus . "\n";
 			$pageText .= $licenseText;
-			$pageText .= '== ' . $msg['filesource'] . " ==\n" . $source;
+			$pageText .= $header['filesource'] . $source;
 		} else {
 			$pageText .= $licenseText;
 		}
 
 		// allow extensions to modify the content
 		( new HookRunner( MediaWikiServices::getInstance()->getHookContainer() ) )
-			->onUploadForm_getInitialPageText( $pageText, $msg, $config );
+			->onUploadForm_getInitialPageText( $pageText, $header, $config );
 
 		return $pageText;
 	}

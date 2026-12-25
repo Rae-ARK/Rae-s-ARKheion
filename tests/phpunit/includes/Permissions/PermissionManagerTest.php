@@ -10,6 +10,7 @@ use MediaWiki\Block\BlockActionInfo;
 use MediaWiki\Block\CompositeBlock;
 use MediaWiki\Block\DatabaseBlock;
 use MediaWiki\Block\Restriction\ActionRestriction;
+use MediaWiki\Block\Restriction\CreatePageNamespaceRestriction;
 use MediaWiki\Block\Restriction\NamespaceRestriction;
 use MediaWiki\Block\Restriction\PageRestriction;
 use MediaWiki\Block\SystemBlock;
@@ -156,7 +157,7 @@ class PermissionManagerTest extends MediaWikiLangTestCase {
 		if ( !isset( $this->userUser ) || !( $this->userUser instanceof User ) ) {
 			$this->userUser = User::newFromName( $this->userName );
 
-			if ( !$this->userUser->getId() ) {
+			if ( !$this->userUser->isRegistered() ) {
 				$this->userUser = User::createNew( $this->userName, [
 					"email" => "test@example.com",
 					"real_name" => "Test User" ] );
@@ -164,7 +165,7 @@ class PermissionManagerTest extends MediaWikiLangTestCase {
 			}
 
 			$this->altUser = User::newFromName( $altUserName );
-			if ( !$this->altUser->getId() ) {
+			if ( !$this->altUser->isRegistered() ) {
 				$this->altUser = User::createNew( $altUserName, [
 					"email" => "alttest@example.com",
 					"real_name" => "Test User Alt" ] );
@@ -756,6 +757,75 @@ class PermissionManagerTest extends MediaWikiLangTestCase {
 				$user,
 				PermissionManager::RIGOR_FULL,
 				$title,
+				null
+			)
+		);
+	}
+
+	public function testCreatePageNamespaceRestrictionBlocksOnlyCreationInNamespace() {
+		$block = new DatabaseBlock( [
+			'target' => new AnonIpBlockTarget( '127.0.8.1' ),
+			'by' => UserIdentityValue::newRegistered( 100, 'TestUser' ),
+			'sitewide' => false,
+			'allowUsertalk' => true,
+		] );
+		$block->setRestrictions( [
+			new CreatePageNamespaceRestriction( 0, NS_MAIN ),
+			new CreatePageNamespaceRestriction( 0, NS_USER_TALK )
+		] );
+
+		$user = $this->createUserWithBlock( $block );
+		$this->overrideUserPermissions( $user, [ 'createpage', 'edit' ] );
+
+		$permissionManager = $this->getServiceContainer()->getPermissionManager();
+		$mainTitle = Title::makeTitle( NS_MAIN, 'CreatePageNamespaceRestrictionMain' );
+		$userTitle = Title::makeTitle( NS_USER, 'CreatePageNamespaceRestrictionUser' );
+		$otherUserTalkTitle = Title::makeTitle( NS_USER_TALK, 'AnotherUser' );
+
+		$this->assertSame(
+			$block,
+			$permissionManager->getApplicableBlock(
+				'create',
+				$user,
+				PermissionManager::RIGOR_FULL,
+				$mainTitle,
+				null
+			)
+		);
+		$this->assertNull(
+			$permissionManager->getApplicableBlock(
+				'edit',
+				$user,
+				PermissionManager::RIGOR_FULL,
+				$mainTitle,
+				null
+			)
+		);
+		$this->assertNull(
+			$permissionManager->getApplicableBlock(
+				'create',
+				$user,
+				PermissionManager::RIGOR_FULL,
+				$userTitle,
+				null
+			)
+		);
+		$this->assertNull(
+			$permissionManager->getApplicableBlock(
+				'create',
+				$user,
+				PermissionManager::RIGOR_FULL,
+				$user->getTalkPage(),
+				null
+			)
+		);
+		$this->assertSame(
+			$block,
+			$permissionManager->getApplicableBlock(
+				'create',
+				$user,
+				PermissionManager::RIGOR_FULL,
+				$otherUserTalkTitle,
 				null
 			)
 		);
@@ -1405,10 +1475,16 @@ class PermissionManagerTest extends MediaWikiLangTestCase {
 		$user = $this->getTestUser( 'interface-admin' )->getUser();
 		$siteJsPage = Title::makeTitle( NS_MEDIAWIKI, 'Foo.js' );
 		$operationStatus = AuthManager::SEC_REAUTH;
+		$expectingDone = false;
 		$mockAuthManager = $this->createMock( AuthManager::class );
 		$mockAuthManager->method( 'securitySensitiveOperationStatus' )
 			->willReturnCallback( static function () use ( &$operationStatus ) {
 				return $operationStatus;
+			} );
+		$mockAuthManager->method( 'securitySensitiveOperationDone' )
+			->willReturnCallback( function ( $operation ) use ( &$expectingDone ) {
+				$this->assertTrue( $expectingDone, 'securitySensitiveOperationDone should not be called when rigor is not RIGOR_SECURE or status is not SEC_OK' );
+				$this->assertSame( 'editsitejscss', $operation );
 			} );
 		// Set up the mock so that $authManager->getRequest()->getSession()->getUser() returns $user
 		$mockSession = $this->createMock( Session::class );
@@ -1419,12 +1495,15 @@ class PermissionManagerTest extends MediaWikiLangTestCase {
 		$this->setService( 'AuthManager', $mockAuthManager );
 
 		$result = $permissionManager->getPermissionStatus( 'edit', $user, $siteJsPage, PermissionManager::RIGOR_SECURE );
-		$this->assertStatusMessagesExactly(
-			StatusValue::newFatal( 'sitejsprotected', 'edit' )->fatal( 'badaccess-reauthenticate', 'editsitejscss' ),
-			$result,
-			'RIGOR_SECURE check returns reauth requirement in status message'
-		);
 		$this->assertStatusNotOK( $result, 'RIGOR_SECURE check sets status to not OK' );
+		$messages = $result->getMessages();
+		$this->assertCount( 2, $messages, 'Status has both sitejsprotected and reauth messages' );
+		$this->assertSame( 'sitejsprotected', $messages[0]->getKey() );
+		$reauthMessage = $messages[1];
+		$this->assertInstanceOf( ApiMessage::class, $reauthMessage );
+		$this->assertSame( 'badaccess-reauthenticate', $reauthMessage->getKey() );
+		$this->assertSame( 'reauthenticate', $reauthMessage->getApiCode() );
+		$this->assertSame( [ 'operation' => 'editsitejscss' ], $reauthMessage->getApiData() );
 		$this->assertSame( 'editsitejscss', $result->getReauthOperation(), 'RIGOR_SECURE check sets reauth operation is set' );
 
 		$result = $permissionManager->getPermissionStatus( 'edit', $user, $siteJsPage, PermissionManager::RIGOR_FULL );
@@ -1437,7 +1516,13 @@ class PermissionManagerTest extends MediaWikiLangTestCase {
 
 		// Test that operations are allowed when the user has reauthenticated
 		$operationStatus = AuthManager::SEC_OK;
+		// Verify that securitySensitiveOperationDone() is only called in this case, and not in other cases
+		$expectingDone = true;
+		$mockAuthManager->expects( $this->once() )
+			->method( 'securitySensitiveOperationDone' )
+			->with( 'editsitejscss' );
 		$result = $permissionManager->getPermissionStatus( 'edit', $user, $siteJsPage, PermissionManager::RIGOR_SECURE );
+		$expectingDone = false;
 		$this->assertStatusGood( $result, 'RIGOR_SECURE check is OK when user has reauthenticated' );
 		$this->assertNull( $result->getReauthOperation(), 'RIGOR_SECURE check sets reauth operation is set' );
 

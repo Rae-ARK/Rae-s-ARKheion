@@ -10,13 +10,21 @@ use MediaWiki\FileRepo\LocalRepo;
 use MediaWiki\FileRepo\RepoGroup;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Title\Title;
-use PHPUnit\Framework\Assert;
+use MediaWikiTestCaseTrait;
 use Wikimedia\FileBackend\FileBackend;
 use Wikimedia\FileBackend\FSFileBackend;
 
+/**
+ * @extends \PHPUnit\Framework\TestCase
+ */
 trait TestRepoTrait {
 
+	use MediaWikiTestCaseTrait;
+
 	private static ?string $mockRepoTraitDir = null;
+
+	/** @var callable|null */
+	private $testRepoHeaderFunc = null;
 
 	/**
 	 * Initializes a mock repository in a temporary directory.
@@ -144,6 +152,7 @@ trait TestRepoTrait {
 			"updateCompatibleMetadata" => false,
 			"reserializeMetadata" => false,
 			"backend" => 'local-backend',
+			"thumbProxySecret" => $options['thumbProxySecret'] ?? null,
 		];
 
 		if ( !$info['backend'] instanceof FileBackend ) {
@@ -162,7 +171,6 @@ trait TestRepoTrait {
 			'name' => $info['backend'] ?? 'local-backend',
 			'basePath' => $dir,
 			'obResetFunc' => static function () {
-				ob_end_flush();
 			},
 			'headerFunc' => function ( string $header ) {
 				$this->recordHeader( $header );
@@ -219,9 +227,7 @@ trait TestRepoTrait {
 		$file = $repo->newFile( $name );
 		$status = $file->upload( $path, 'test import', 'test image' );
 
-		if ( !$status->isOK() ) {
-			Assert::fail( "Error recording file $name: " . $status->getWikiText() );
-		}
+		$this->assertStatusGood( $status, "Error recording file $name" );
 
 		return $file;
 	}
@@ -246,23 +252,28 @@ trait TestRepoTrait {
 			$status = $backend->prepare(
 				[ 'op' => 'prepare', 'dir' => $dir ]
 			);
-
-			if ( !$status->isOK() ) {
-				Assert::fail( "Error copying file $src to $dst: " . $status );
-			}
+			$this->assertStatusGood( $status, "Error copying file $src to $dst" );
 		}
 
 		$status = $backend->store(
 			[ 'op' => 'store', 'src' => $src, 'dst' => $dst, ],
 		);
+		$this->assertStatusGood( $status, "Error copying file $src to $dst" );
+	}
 
-		if ( !$status->isOK() ) {
-			Assert::fail( "Error copying file $src to $dst: " . $status );
-		}
+	/**
+	 * Set a callback which will be called with header lines
+	 *
+	 * @param callable|null $func
+	 */
+	private function setTestRepoHeaderFunc( ?callable $func ) {
+		$this->testRepoHeaderFunc = $func;
 	}
 
 	private function recordHeader( string $header ) {
-		// no-op
+		if ( $this->testRepoHeaderFunc ) {
+			( $this->testRepoHeaderFunc )( $header );
+		}
 	}
 
 }

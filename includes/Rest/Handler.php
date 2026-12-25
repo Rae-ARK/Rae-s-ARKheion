@@ -58,47 +58,21 @@ abstract class Handler {
 	 */
 	private const MISSING_BODY_EXAMPLE = 'missing_example';
 
-	/** @var Module */
-	private $module;
-
-	/** @var RequestInterface */
-	private $request;
-
-	/** @var Authority */
-	private $authority;
-
-	/** @var string */
-	private $path;
-
-	/** @var array */
-	private $config;
-
-	/** @var array */
-	private $openApiSpec;
-
-	/** @var ResponseFactory */
-	private $responseFactory;
-
-	/** @var array|null */
-	private $validatedParams;
+	private ?Module $module = null;
+	private ?RequestInterface $request = null;
+	private ?Authority $authority = null;
+	private string $path;
+	private array $config;
+	private array $openApiSpec;
+	private ?ResponseFactory $responseFactory = null;
+	private ?array $validatedParams = null;
 
 	/** @var mixed|null */
 	private $validatedBody;
-
-	/** @var ConditionalHeaderUtil */
-	private $conditionalHeaderUtil;
-
-	/** @var JsonLocalizer */
-	private $jsonLocalizer;
-
-	/** @var HookContainer */
-	private $hookContainer;
-
-	/** @var Session */
-	private $session;
-
-	/** @var HookRunner */
-	private $hookRunner;
+	private ?ConditionalHeaderUtil $conditionalHeaderUtil = null;
+	private HookContainer $hookContainer;
+	private ?Session $session = null;
+	private HookRunner $hookRunner;
 
 	/**
 	 * Injects information about the handler's context in the Module.
@@ -138,13 +112,12 @@ abstract class Handler {
 	 * initContext() and before initSession().
 	 *
 	 * @param Authority $authority
-	 * @param ResponseFactory $responseFactory
 	 * @param HookContainer $hookContainer
 	 *
 	 * @internal
 	 */
 	final public function initServices(
-		Authority $authority, ResponseFactory $responseFactory, HookContainer $hookContainer
+		Authority $authority, HookContainer $hookContainer
 	) {
 		// Warn if a subclass overrides getBodyValidator()
 		MWDebug::detectDeprecatedOverride(
@@ -164,7 +137,6 @@ abstract class Handler {
 		);
 
 		$this->authority = $authority;
-		$this->responseFactory = $responseFactory;
 		$this->hookContainer = $hookContainer;
 		$this->hookRunner = new HookRunner( $hookContainer );
 	}
@@ -205,12 +177,13 @@ abstract class Handler {
 	 *
 	 * @internal
 	 *
-	 * @param RequestInterface $request
-	 *
 	 * @throws HttpException if the handler does not accept the request for
 	 *         some reason.
 	 */
-	final public function initForExecute( RequestInterface $request ) {
+	final public function initForExecute(
+		RequestInterface $request,
+		ResponseFactory $responseFactory
+	) {
 		Assert::precondition(
 			$this->session !== null,
 			'initForExecute() must not be called before initSession()'
@@ -221,6 +194,7 @@ abstract class Handler {
 		}
 
 		$this->request = $request;
+		$this->responseFactory = $responseFactory;
 
 		$this->postInitSetup();
 	}
@@ -326,6 +300,11 @@ abstract class Handler {
 	 * @todo Replace this with methods exposing narrower interfaces (T411521)
 	 */
 	protected function getModule(): Module {
+		Assert::precondition(
+			$this->module !== null,
+			'initContext() must be called before getModule()'
+		);
+
 		return $this->module;
 	}
 
@@ -385,21 +364,28 @@ abstract class Handler {
 	}
 
 	/**
-	 * Get the current request. The return type declaration causes it to raise
-	 * a fatal error if initForExecute() has not yet been called.
+	 * Get the current request.
+	 *
+	 * @throws \RuntimeException If initForExecute() has not yet been called
 	 */
 	public function getRequest(): RequestInterface {
+		if ( !$this->request ) {
+			throw new \RuntimeException( 'initForExecute() must be called before getRequest()' );
+		}
 		return $this->request;
 	}
 
 	/**
-	 * Get the current acting authority. The return type declaration causes it to raise
-	 * a fatal error if initServices() has not yet been called.
+	 * Get the current acting authority.
 	 *
 	 * @since 1.36
 	 * @return Authority
+	 * @throws \RuntimeException If initServices() has not yet been called
 	 */
 	public function getAuthority(): Authority {
+		if ( !$this->authority ) {
+			throw new \RuntimeException( 'initServices() must be called before getAuthority()' );
+		}
 		return $this->authority;
 	}
 
@@ -413,11 +399,31 @@ abstract class Handler {
 	}
 
 	/**
+	 * Returns the http method for which this module was registered.
+	 * Useful for inspection of handlers in a context other than request
+	 * handling, e.g. while generating an OpenAPI spec.
+	 *
+	 * While handling a request, this would typically be the same
+	 * as $this->getRequest()->getMethod(). The notable exception is a handler
+	 * that was registered for GET being used to handle a HEAD request.
+	 *
+	 * @return string the HTTP method (lower case), or the empty string if
+	 *         initContext() has not been called on the handler.
+	 */
+	public function getHttpMethod(): string {
+		return strtolower( $this->config['method'] ?? '' );
+	}
+
+	/**
 	 * Get the ResponseFactory which can be used to generate Response objects.
 	 * This will raise a fatal error if initServices() has not been
 	 * called.
 	 */
 	public function getResponseFactory(): ResponseFactory {
+		Assert::precondition(
+			$this->responseFactory !== null,
+			'getResponseFactory() must not be called before initForExecute()'
+		);
 		return $this->responseFactory;
 	}
 
@@ -458,7 +464,7 @@ abstract class Handler {
 	 * @return ?int deprecation date, as a unix timestamp, or null if none
 	 */
 	protected function getDeprecatedDate(): ?int {
-		return $this->getModule()->getModuleDescription()['info']['deprecationSettings']['since']
+		return $this->getModule()->getDeprecatedDate()
 			?? $this->openApiSpec['deprecationSettings']['since']
 			?? null;
 	}
@@ -481,7 +487,7 @@ abstract class Handler {
 			: $this->getBodyValidator( $bodyType );
 
 		if ( $legacyBodyValidator && !$legacyBodyValidator instanceof NullBodyValidator ) {
-			$this->validatedBody = $restValidator->validateBody( $this->request, $this );
+			$this->validatedBody = $restValidator->validateBody( $this->getRequest(), $this );
 		} else {
 			// Allow type coercion if the request body is form data.
 			// For JSON requests, insist on proper types.
@@ -571,15 +577,11 @@ abstract class Handler {
 	 */
 	protected function getJsonLocalizer(): JsonLocalizer {
 		Assert::precondition(
-			$this->responseFactory !== null,
-			'getJsonLocalizer() must not be called before initServices()'
+			$this->module !== null,
+			'getJsonLocalizer() must not be called before initContext()'
 		);
 
-		if ( $this->jsonLocalizer === null ) {
-			$this->jsonLocalizer = new JsonLocalizer( $this->responseFactory );
-		}
-
-		return $this->jsonLocalizer;
+		return $this->module->getJsonLocalizer();
 	}
 
 	/**
@@ -751,6 +753,9 @@ abstract class Handler {
 	 *
 	 * Subclasses may override this to provide additional information.
 	 *
+	 * The return value may contain localization placeholders that need to be
+	 * resolved using JsonLocalizer to produce human-readable values.
+	 *
 	 * @since 1.42
 	 * @stable to override
 	 *
@@ -777,22 +782,7 @@ abstract class Handler {
 				continue;
 			}
 
-			$setting[ Validator::PARAM_DESCRIPTION ] = $this->getJsonLocalizer()->localizeValue(
-				$setting, Validator::PARAM_DESCRIPTION,
-			);
-
-			if (
-				isset( $setting[ Validator::PARAM_EXAMPLE ] ) &&
-				$setting[ Validator::PARAM_EXAMPLE ] instanceof MessageValue
-			) {
-				$setting[ Validator::PARAM_EXAMPLE ] = $this->getJsonLocalizer()->localizeValue(
-					$setting, Validator::PARAM_EXAMPLE,
-				);
-			}
-
-			$param = Validator::getParameterSpec( $name, $setting );
-
-			$parameters[] = $param;
+			$parameters[] = Validator::getParameterSpec( $name, $setting );
 		}
 
 		foreach ( $this->getHeaderParamSettings() as $name => $setting ) {
@@ -802,22 +792,7 @@ abstract class Handler {
 				continue;
 			}
 
-			$setting[ Validator::PARAM_DESCRIPTION ] = $this->getJsonLocalizer()->localizeValue(
-				$setting, Validator::PARAM_DESCRIPTION,
-			);
-
-			if (
-				isset( $setting[ Validator::PARAM_EXAMPLE ] ) &&
-				$setting[ Validator::PARAM_EXAMPLE ] instanceof MessageValue
-			) {
-				$setting[ Validator::PARAM_EXAMPLE ] = $this->getJsonLocalizer()->localizeValue(
-					$setting, Validator::PARAM_EXAMPLE,
-				);
-			}
-
-			$param = Validator::getParameterSpec( $name, $setting );
-
-			$parameters[] = $param;
+			$parameters[] = Validator::getParameterSpec( $name, $setting );
 		}
 
 		$spec = [
@@ -868,7 +843,6 @@ abstract class Handler {
 			$schema = $this->getRequestBodySchema( $type );
 
 			if ( $schema ) {
-				$schema = $this->getJsonLocalizer()->localizeJson( $schema );
 				$mediaTypes[$type] = [ 'schema' => $schema ];
 				$example = $this->getRequestBodyExample( $type );
 				if ( $example ) {
@@ -890,10 +864,7 @@ abstract class Handler {
 
 		$description = $this->getRequestBodyDescription();
 		if ( $description ) {
-			$spec['description'] = $this->getJsonLocalizer()->localizeValue(
-				[ self::OPENAPI_DESCRIPTION_KEY => $description ],
-				self::OPENAPI_DESCRIPTION_KEY
-			);
+			$spec['description'] = $description;
 		}
 
 		return $spec;
@@ -961,10 +932,6 @@ abstract class Handler {
 
 			if ( !array_key_exists( Validator::PARAM_EXAMPLE, $settings ) ) {
 				$example[$name] = self::MISSING_BODY_EXAMPLE;
-			} elseif ( $settings[ Validator::PARAM_EXAMPLE ] instanceof MessageValue ) {
-				$example[$name] = $this->getJsonLocalizer()->localizeValue(
-					$settings, Validator::PARAM_EXAMPLE
-				);
 			} else {
 				$example[$name] = $settings[ Validator::PARAM_EXAMPLE ];
 			}
@@ -1025,19 +992,9 @@ abstract class Handler {
 				continue;
 			}
 
-			if (
-				isset( $settings[ Validator::PARAM_EXAMPLE ] ) &&
-				$settings[ Validator::PARAM_EXAMPLE ] instanceof MessageValue
-			) {
-				$settings[ Validator::PARAM_EXAMPLE ] = $this->getJsonLocalizer()->localizeValue(
-					$settings, Validator::PARAM_EXAMPLE,
-				);
-			}
-
 			$properties[$name] = Validator::getParameterSchema( $settings );
 			$properties[$name][self::OPENAPI_DESCRIPTION_KEY] =
-				$this->getJsonLocalizer()->localizeValue( $settings, Validator::PARAM_DESCRIPTION )
-				?? "$name parameter";
+				$settings[Validator::PARAM_DESCRIPTION] ?? "$name parameter";
 
 			if ( $isRequired ) {
 				$required[] = $name;
@@ -1094,9 +1051,7 @@ abstract class Handler {
 			$settings[ self::OPENAPI_DESCRIPTION_KEY  ] = new MessageValue( $settings[ 'messageKey' ] );
 			// 'messageKey' field no longer required
 			unset( $settings[ 'messageKey' ] );
-			$settings[ self::OPENAPI_DESCRIPTION_KEY ] = $this->getJsonLocalizer()->localizeValue(
-				$settings, self::OPENAPI_DESCRIPTION_KEY,
-			);
+
 			$responseHeaderSettings[ $headerName ] = [
 				self::OPENAPI_DESCRIPTION_KEY => $settings[ self::OPENAPI_DESCRIPTION_KEY ],
 				'schema' => $settings[ 'schema' ]
@@ -1214,7 +1169,6 @@ abstract class Handler {
 		$bodySchema = $this->getResponseBodySchema( $method );
 
 		if ( $bodySchema ) {
-			$bodySchema = $this->getJsonLocalizer()->localizeJson( $bodySchema );
 			$ok['content']['application/json']['schema'] = $bodySchema;
 		}
 
@@ -1223,12 +1177,8 @@ abstract class Handler {
 			$ok['content']['application/json']['example'] = $bodyExample;
 		}
 
-		// TODO: For Sitemap index and base tests the responsefactory is null.
-		// Follow up task to investigate this
-		if ( $this->responseFactory !== null ) {
-			$headersSpec = $this->getResponseHeaderSchemas();
-			$ok['headers'] = $headersSpec;
-		}
+		$headersSpec = $this->getResponseHeaderSchemas();
+		$ok['headers'] = $headersSpec;
 
 		// XXX: we should add info about redirects
 		return [
@@ -1339,7 +1289,7 @@ abstract class Handler {
 		$supportedTypes = $this->getSupportedRequestTypes();
 		if ( $contentType !== null && !in_array( $contentType, $supportedTypes ) ) {
 			throw new LocalizedHttpException(
-				new MessageValue( 'rest-unsupported-content-type', [ $contentType ] ),
+				MessageValue::new( 'rest-unsupported-content-type' )->plaintextParams( $contentType ),
 				415
 			);
 		}
@@ -1382,7 +1332,7 @@ abstract class Handler {
 			// no break, else fall through to the error below.
 			default:
 				throw new LocalizedHttpException(
-					new MessageValue( 'rest-unsupported-content-type', [ $contentType ?? '(null)' ] ),
+					MessageValue::new( 'rest-unsupported-content-type' )->plaintextParams( $contentType ?? '(null)' ),
 					415
 				);
 		}

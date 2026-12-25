@@ -8,14 +8,19 @@ namespace MediaWiki\ChangeTags;
 
 use InvalidArgumentException;
 use LogicException;
+use MediaWiki\ChangeTags\Event\LogTagsUpdatedEvent;
+use MediaWiki\ChangeTags\Event\RevisionTagsUpdatedEvent;
 use MediaWiki\Config\ServiceOptions;
+use MediaWiki\DomainEvent\DomainEventDispatcher;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\HookContainer\HookRunner;
+use MediaWiki\Logging\DatabaseLogEntry;
 use MediaWiki\Logging\ManualLogEntry;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Permissions\SimpleAuthority;
 use MediaWiki\RecentChanges\RecentChange;
+use MediaWiki\Revision\RevisionLookup;
 use MediaWiki\Status\Status;
 use MediaWiki\Storage\NameTableAccessException;
 use MediaWiki\Storage\NameTableStore;
@@ -26,6 +31,7 @@ use MediaWiki\User\UserIdentityValue;
 use Psr\Log\LoggerInterface;
 use Wikimedia\ObjectCache\WANObjectCache;
 use Wikimedia\Rdbms\IConnectionProvider;
+use Wikimedia\Rdbms\IDBAccessObject;
 use Wikimedia\Rdbms\IExpression;
 use Wikimedia\Rdbms\IReadableDatabase;
 use Wikimedia\Rdbms\LikeValue;
@@ -102,6 +108,8 @@ class ChangeTagsStore {
 	private HookRunner $hookRunner;
 	private UserFactory $userFactory;
 	private HookContainer $hookContainer;
+	private DomainEventDispatcher $eventDispatcher;
+	private RevisionLookup $revisionLookup;
 	private string|false $wiki;
 
 	/** @var array<string,string[]>|null Instance cache of the map of restricted tags to the rights */
@@ -115,6 +123,8 @@ class ChangeTagsStore {
 		LoggerInterface $logger,
 		UserFactory $userFactory,
 		ServiceOptions $options,
+		DomainEventDispatcher $eventDispatcher,
+		RevisionLookup $revisionLookup,
 		string|false $wiki = false
 	) {
 		$options->assertRequiredOptions( self::CONSTRUCTOR_OPTIONS );
@@ -126,6 +136,8 @@ class ChangeTagsStore {
 		$this->hookContainer = $hookContainer;
 		$this->userFactory = $userFactory;
 		$this->hookRunner = new HookRunner( $hookContainer );
+		$this->eventDispatcher = $eventDispatcher;
+		$this->revisionLookup = $revisionLookup;
 		$this->wiki = $wiki;
 	}
 
@@ -452,8 +464,6 @@ class ChangeTagsStore {
 		$this->wanCache->touchCheckKey( $this->wanCache->makeKey( 'valid-tags-db', $this->wiki ) );
 		$this->wanCache->touchCheckKey( $this->wanCache->makeKey( 'valid-tags-hook', $this->wiki ) );
 		$this->wanCache->touchCheckKey( $this->wanCache->makeKey( 'tags-usage-statistics', $this->wiki ) );
-
-		$this->changeTagDefStore->reloadMap();
 	}
 
 	/**
@@ -467,31 +477,30 @@ class ChangeTagsStore {
 		$dbProvider = $this->dbProvider;
 		$wiki = $this->wiki;
 
-		return $this->wanCache->getWithSetCallback(
-			$this->wanCache->makeKey( 'tags-usage-statistics', $wiki ),
-			WANObjectCache::TTL_HOUR,
-			static function ( $oldValue, &$ttl, array &$setOpts ) use ( $fname, $dbProvider, $wiki ) {
-				$dbr = $dbProvider->getReplicaDatabase( $wiki );
-				$res = $dbr->newSelectQueryBuilder()
-					->select( [ 'ctd_name', 'ctd_count' ] )
-					->from( self::CHANGE_TAG_DEF )
-					->orderBy( 'ctd_count', SelectQueryBuilder::SORT_DESC )
-					->caller( $fname )
-					->fetchResultSet();
+		$callback = static function () use ( $fname, $dbProvider, $wiki ) {
+			$dbr = $dbProvider->getReplicaDatabase( $wiki );
+			$res = $dbr->newSelectQueryBuilder()
+				->select( [ 'ctd_name', 'ctd_count' ] )
+				->from( self::CHANGE_TAG_DEF )
+				->orderBy( 'ctd_count', SelectQueryBuilder::SORT_DESC )
+				->caller( $fname )
+				->fetchResultSet();
 
-				$out = [];
-				foreach ( $res as $row ) {
-					$out[$row->ctd_name] = $row->ctd_count;
-				}
+			$out = [];
+			foreach ( $res as $row ) {
+				$out[$row->ctd_name] = $row->ctd_count;
+			}
 
-				return $out;
-			},
-			[
-				'checkKeys' => [ $this->wanCache->makeKey( 'tags-usage-statistics', $this->wiki ) ],
-				'lockTSE' => WANObjectCache::TTL_HOUR,
-				'pcTTL' => WANObjectCache::TTL_PROC_LONG
-			]
-		);
+			return $out;
+		};
+		return $this->wanCache->buildGetWithSetCallback()
+			->key( 'tags-usage-statistics', $wiki )
+			->keepForAnHour()
+			->invalidatedByKey( 'tags-usage-statistics', $this->wiki )
+			->allowStale( WANObjectCache::TTL_HOUR )
+			->longProcessCache()
+			->callback( $callback )
+			->fetch();
 	}
 
 	/**
@@ -507,26 +516,26 @@ class ChangeTagsStore {
 		$dbProvider = $this->dbProvider;
 		$wiki = $this->wiki;
 
-		return $this->wanCache->getWithSetCallback(
-			$this->wanCache->makeKey( 'valid-tags-db', $wiki ),
-			WANObjectCache::TTL_HOUR,
-			static function () use ( $fname, $dbProvider, $wiki ) {
-				$dbr = $dbProvider->getReplicaDatabase( $wiki );
-				$tags = $dbr->newSelectQueryBuilder()
-					->select( 'ctd_name' )
-					->from( self::CHANGE_TAG_DEF )
-					->where( [ 'ctd_user_defined' => 1 ] )
-					->caller( $fname )
-					->fetchFieldValues();
+		$callback = static function () use ( $fname, $dbProvider, $wiki ) {
+			$dbr = $dbProvider->getReplicaDatabase( $wiki );
+			$tags = $dbr->newSelectQueryBuilder()
+				->select( 'ctd_name' )
+				->from( self::CHANGE_TAG_DEF )
+				->where( [ 'ctd_user_defined' => 1 ] )
+				->caller( $fname )
+				->fetchFieldValues();
 
-				return array_unique( $tags );
-			},
-			[
-				'checkKeys' => [ $this->wanCache->makeKey( 'valid-tags-db', $this->wiki ) ],
-				'lockTSE' => WANObjectCache::TTL_HOUR,
-				'pcTTL' => WANObjectCache::TTL_PROC_LONG
-			]
-		);
+			return array_unique( $tags );
+		};
+
+		return $this->wanCache->buildGetWithSetCallback()
+			->key( 'valid-tags-db', $wiki )
+			->keepForAnHour()
+			->invalidatedByKey( 'valid-tags-db', $this->wiki )
+			->allowStale( WANObjectCache::TTL_HOUR )
+			->longProcessCache()
+			->callback( $callback )
+			->fetch();
 	}
 
 	/**
@@ -546,19 +555,18 @@ class ChangeTagsStore {
 		}
 		$hookRunner = $this->hookRunner;
 		$wiki = $this->wiki;
-		return $this->wanCache->getWithSetCallback(
-			$this->wanCache->makeKey( 'valid-tags-hook', $wiki ),
-			WANObjectCache::TTL_HOUR,
-			static function () use ( $tags, $hookRunner ) {
-				$hookRunner->onListDefinedTags( $tags );
-				return array_unique( $tags );
-			},
-			[
-				'checkKeys' => [ $this->wanCache->makeKey( 'valid-tags-hook', $this->wiki ) ],
-				'lockTSE' => WANObjectCache::TTL_HOUR,
-				'pcTTL' => WANObjectCache::TTL_PROC_LONG
-			]
-		);
+		$callback = static function () use ( $tags, $hookRunner ) {
+			$hookRunner->onListDefinedTags( $tags );
+			return array_unique( $tags );
+		};
+		return $this->wanCache->buildGetWithSetCallback()
+			->key( 'valid-tags-hook', $wiki )
+			->keepForAnHour()
+			->invalidatedByKey( 'valid-tags-hook', $this->wiki )
+			->allowStale( WANObjectCache::TTL_HOUR )
+			->longProcessCache()
+			->callback( $callback )
+			->fetch();
 	}
 
 	/**
@@ -634,6 +642,26 @@ class ChangeTagsStore {
 	}
 
 	/**
+	 * Returns the tag data for the EntityTagsUpdatedEvent domain events,
+	 * as a map of tag name to an array with the tag ID and the tag params.
+	 * If a tag name is not valid, the map does not contain it.
+	 *
+	 * @param string[] $tagNames
+	 * @param array<string,string|null> $tagParams Map of tag name to tag params
+	 * @return array<string,array{id:int,params:?string}>
+	 */
+	private function getTagIdsAndParams( array $tagNames, array $tagParams ): array {
+		$tagData = [];
+		foreach ( $this->getTagIdsFromNames( $tagNames ) as $tagName => $tagId ) {
+			$tagData[$tagName] = [
+				'id' => $tagId,
+				'params' => $tagParams[$tagName] ?? null,
+			];
+		}
+		return $tagData;
+	}
+
+	/**
 	 * Returns whether the given tag name is a restricted (private-prefixed) tag.
 	 *
 	 * @since 1.47
@@ -675,12 +703,17 @@ class ChangeTagsStore {
 
 	/**
 	 * Determine whether the given {@link Authority} may view the provided tag.
+	 * A user blocked sitewide may not view any restricted tags.
 	 *
 	 * @since 1.47
 	 */
 	public function canViewTag( string $tag, Authority $performer ): bool {
 		if ( !$this->isRestrictedTag( $tag ) ) {
 			return true;
+		}
+
+		if ( $performer->getBlock()?->isSitewide() ) {
+			return false;
 		}
 
 		$rights = $this->getRestrictedTagRights()[$tag] ?? [];
@@ -783,6 +816,27 @@ class ChangeTagsStore {
 
 		$dbw = $this->dbProvider->getPrimaryDatabase();
 
+		// Check if the change being requested would be a no-op, and if so, return early. We do this before
+		// expanding out any null IDs so that users can remove tags from log IDs where the rev ID has multiple
+		// associated log IDs.
+		// Also keep the params of the tags for the domain events below.
+		$prevTagParams = $this->getTagsWithData( $dbw, $rc_id, $rev_id, $log_id );
+		$prevTags = array_keys( $prevTagParams );
+
+		// add tags
+		$tagsToAdd = array_values( array_diff( $tagsToAdd, $prevTags ) );
+		$newTags = array_unique( array_merge( $prevTags, $tagsToAdd ) );
+
+		// remove tags
+		$tagsToRemove = array_values( array_intersect( $tagsToRemove, $newTags ) );
+		$newTags = array_values( array_diff( $newTags, $tagsToRemove ) );
+
+		sort( $prevTags );
+		sort( $newTags );
+		if ( $prevTags == $newTags ) {
+			return [ [], [], $prevTags ];
+		}
+
 		// Might as well look for rcids and so on.
 		if ( !$rc_id ) {
 			// Info might be out of date, somewhat fractionally, on replica DB.
@@ -842,102 +896,251 @@ class ChangeTagsStore {
 				->fetchField();
 		}
 
-		$prevTags = $this->getTags( $dbw, $rc_id, $rev_id, $log_id );
-
-		// add tags
-		$tagsToAdd = array_values( array_diff( $tagsToAdd, $prevTags ) );
-		$newTags = array_unique( array_merge( $prevTags, $tagsToAdd ) );
-
-		// remove tags
-		$tagsToRemove = array_values( array_intersect( $tagsToRemove, $newTags ) );
-		$newTags = array_values( array_diff( $newTags, $tagsToRemove ) );
-
-		sort( $prevTags );
-		sort( $newTags );
-		if ( $prevTags == $newTags ) {
-			return [ [], [], $prevTags ];
-		}
-
 		// insert a row into change_tag for each new tag
+		$tagsAdded = [];
 		if ( count( $tagsToAdd ) ) {
-			$changeTagMapping = [];
-			foreach ( $tagsToAdd as $tag ) {
-				$changeTagMapping[$tag] = $this->changeTagDefStore->acquireId( $tag );
-			}
 			$fname = __METHOD__;
-			// T207881: update the counts at the end of the transaction
-			$dbw->onTransactionPreCommitOrIdle( static function () use ( $dbw, $tagsToAdd, $fname ) {
-				$dbw->newUpdateQueryBuilder()
-					->update( self::CHANGE_TAG_DEF )
-					->set( [ 'ctd_count' => new RawSQLValue( 'ctd_count + 1' ) ] )
-					->where( [ 'ctd_name' => $tagsToAdd ] )
-					->caller( $fname )->execute();
-			}, $fname );
-
-			$tagsRows = [];
 			foreach ( $tagsToAdd as $tag ) {
-				// Filter so we don't insert NULLs as zero accidentally.
-				// Keep in mind that $rc_id === null means "I don't care/know about the
-				// rc_id, just delete $tag on this revision/log entry". It doesn't
-				// mean "only delete tags on this revision/log WHERE rc_id IS NULL".
-				$tagsRows[] = array_filter(
-					[
-						'ct_rc_id' => $rc_id,
-						'ct_log_id' => $log_id,
-						'ct_rev_id' => $rev_id,
-						'ct_params' => $params,
-						'ct_tag_id' => $changeTagMapping[$tag] ?? null,
-					]
-				);
+				$changeTagId = $this->changeTagDefStore->acquireId( $tag );
 
+				$row = array_filter( [
+					'ct_rc_id' => $rc_id,
+					'ct_log_id' => $log_id,
+					'ct_rev_id' => $rev_id,
+					'ct_params' => $params,
+					'ct_tag_id' => $changeTagId,
+				] );
+
+				$dbw->newInsertQueryBuilder()
+					->insertInto( self::CHANGE_TAG )
+					->ignore()
+					->row( $row )
+					->caller( __METHOD__ )->execute();
+				$insertOccurred = $dbw->affectedRows() > 0;
+
+				// If the insert failed due to unique constraint violation, insert a new row without the rev_id if
+				// the log_id on the conflicting row is different so both log entries can have the same tag (T437238)
+				if ( !$insertOccurred && $log_id && $rev_id ) {
+					$logIdOnExistingRow = $dbw->newSelectQueryBuilder()
+						->select( 'ct_log_id' )
+						->from( self::CHANGE_TAG )
+						->where( [
+							'ct_tag_id' => $changeTagId,
+							'ct_rev_id' => $rev_id,
+						] )
+						->caller( __METHOD__ )
+						->fetchField();
+					if ( $logIdOnExistingRow && (int)$logIdOnExistingRow !== (int)$log_id ) {
+						unset( $row['ct_rev_id'] );
+						$dbw->newInsertQueryBuilder()
+							->insertInto( self::CHANGE_TAG )
+							->ignore()
+							->row( $row )
+							->caller( __METHOD__ )
+							->execute();
+						$insertOccurred = $dbw->affectedRows() > 0;
+					}
+				}
+				if ( $insertOccurred ) {
+					$tagsAdded[] = $tag;
+				} else {
+					$prevTags[] = $tag;
+				}
 			}
 
-			$dbw->newInsertQueryBuilder()
-				->insertInto( self::CHANGE_TAG )
-				->ignore()
-				->rows( $tagsRows )
-				->caller( __METHOD__ )->execute();
+			if ( count( $tagsAdded ) ) {
+				// T207881: update the counts at the end of the transaction
+				$dbw->onTransactionPreCommitOrIdle( static function () use ( $dbw, $tagsAdded, $fname ) {
+					$dbw->newUpdateQueryBuilder()
+						->update( self::CHANGE_TAG_DEF )
+						->set( [ 'ctd_count' => new RawSQLValue( 'ctd_count + 1' ) ] )
+						->where( [ 'ctd_name' => $tagsAdded ] )
+						->caller( $fname )->execute();
+				}, $fname );
+			}
 		}
 
 		// delete from change_tag
+		$tagsRemoved = [];
 		if ( count( $tagsToRemove ) ) {
 			$fname = __METHOD__;
 			foreach ( $tagsToRemove as $tag ) {
-				$conds = array_filter(
-					[
-						'ct_rc_id' => $rc_id,
+				$matchingChangeIdConds = [ $dbw->andExpr( array_filter( [
+					'ct_rc_id' => $rc_id,
+					'ct_log_id' => $log_id,
+					'ct_rev_id' => $rev_id,
+				] ) ) ];
+
+				// If the more than one log ID is associated with a rev ID, the change_tag row to delete may have
+				// our log ID but the rev ID as null.
+				if ( $log_id !== null && $rev_id !== null ) {
+					$logSpecificCond = [
 						'ct_log_id' => $log_id,
-						'ct_rev_id' => $rev_id,
-						'ct_tag_id' => $this->changeTagDefStore->getId( $tag ),
-					]
-				);
+						'ct_rev_id' => null,
+					];
+					if ( $rc_id !== null ) {
+						$logSpecificCond['ct_rc_id'] = $rc_id;
+					}
+					$matchingChangeIdConds[] = $dbw->andExpr( $logSpecificCond );
+				}
+
 				$dbw->newDeleteQueryBuilder()
 					->deleteFrom( self::CHANGE_TAG )
-					->where( $conds )
+					->where( $dbw->expr( 'ct_tag_id', '=', $this->changeTagDefStore->getId( $tag ) ) )
+					->andWhere( $dbw->orExpr( $matchingChangeIdConds ) )
 					->caller( __METHOD__ )->execute();
 				if ( $dbw->affectedRows() ) {
-					// T207881: update the counts at the end of the transaction
-					$dbw->onTransactionPreCommitOrIdle( static function () use ( $dbw, $tag, $fname ) {
-						$dbw->newUpdateQueryBuilder()
-							->update( self::CHANGE_TAG_DEF )
-							->set( [ 'ctd_count' => new RawSQLValue( 'ctd_count - 1' ) ] )
-							->where( [ 'ctd_name' => $tag ] )
-							->caller( $fname )->execute();
-
-						$dbw->newDeleteQueryBuilder()
-							->deleteFrom( self::CHANGE_TAG_DEF )
-							->where( [ 'ctd_name' => $tag, 'ctd_count' => 0, 'ctd_user_defined' => 0 ] )
-							->caller( $fname )->execute();
-					}, $fname );
+					$tagsRemoved[] = $tag;
 				}
+			}
+
+			if ( count( $tagsRemoved ) ) {
+				// T207881: update the counts at the end of the transaction
+				$dbw->onTransactionPreCommitOrIdle( static function () use ( $dbw, $tagsRemoved, $fname ) {
+					$dbw->newUpdateQueryBuilder()
+						->update( self::CHANGE_TAG_DEF )
+						->set( [ 'ctd_count' => new RawSQLValue( 'ctd_count - 1' ) ] )
+						->where( [ 'ctd_name' => $tagsRemoved ] )
+						->caller( $fname )->execute();
+
+					$dbw->newDeleteQueryBuilder()
+						->deleteFrom( self::CHANGE_TAG_DEF )
+						->where( [ 'ctd_name' => $tagsRemoved, 'ctd_count' => 0, 'ctd_user_defined' => 0 ] )
+						->caller( $fname )->execute();
+				}, $fname );
+			}
+		}
+
+		// Emit domain events
+		// The added tags have the params of this update. The other tags have the
+		// params that they had before this update. If an insert above failed, the
+		// tag is in $prevTags but not in $prevTagParams, and its params are null.
+		$tagsBeforeData = $this->getTagIdsAndParams( $prevTags, $prevTagParams );
+		$tagsAfterData = array_diff_key(
+			$tagsBeforeData + $this->getTagIdsAndParams( $tagsAdded, array_fill_keys( $tagsAdded, $params ) ),
+			array_flip( $tagsRemoved )
+		);
+
+		if ( $rev_id ) {
+			$revisionRecord = $this->revisionLookup->getRevisionById( $rev_id, IDBAccessObject::READ_LATEST );
+			// The revision might be in the archive table if the log entry has an associated_rev_id that was archived.
+			// We only assume the happy case for now
+			if ( $revisionRecord ) {
+				$this->eventDispatcher->dispatch(
+					new RevisionTagsUpdatedEvent(
+						$revisionRecord,
+						$tagsBeforeData,
+						$tagsAfterData,
+						$params,
+						$user
+					),
+					$this->dbProvider
+				);
+			} else {
+				$this->logger->warning(
+					'Attempted emitting RevisionTagsUpdatedEvent
+					but revision {rev_id} does not exist in the RevisionStore.',
+					[ 'rev_id' => $rev_id ]
+				);
+			}
+		}
+
+		if ( $log_id ) {
+			$logEntry = DatabaseLogEntry::newFromId( $log_id, $dbw );
+			if ( $logEntry ) {
+				$this->eventDispatcher->dispatch(
+					new LogTagsUpdatedEvent(
+						$logEntry->getAsLogRecord(),
+						$tagsBeforeData,
+						$tagsAfterData,
+						$params,
+						$user
+					),
+					$this->dbProvider
+				);
 			}
 		}
 
 		$userObj = $user ? $this->userFactory->newFromUserIdentity( $user ) : null;
 		$this->hookRunner->onChangeTagsAfterUpdateTags(
-			$tagsToAdd, $tagsToRemove, $prevTags, $rc_id, $rev_id, $log_id, $params, $rc, $userObj );
+			$tagsAdded, $tagsRemoved, $prevTags, $rc_id, $rev_id, $log_id, $params, $rc, $userObj );
 
-		return [ $tagsToAdd, $tagsToRemove, $prevTags ];
+		return [ $tagsAdded, $tagsRemoved, $prevTags ];
+	}
+
+	/**
+	 * Replace the params of a tag already applied to a change.
+	 *
+	 * {@link self::updateTags()} writes ct_params when it applies a tag, and applying a tag the change
+	 * already has does nothing. Use this to change the params of a tag in place, rather
+	 * than removing the tag and applying it again.
+	 *
+	 * This operation is supported only for the local wiki.
+	 *
+	 * At least one of $rcId, $revId and $logId must be given.
+	 *
+	 * @since 1.47
+	 * @param string $tag Name of the tag to update
+	 * @param string|null $params Params to put in the ct_params field of table 'change_tag'
+	 * @param int|null $rcId The rc_id of the change the tag is on
+	 * @param int|null $revId The rev_id of the change the tag is on
+	 * @param int|null $logId The log_id of the change the tag is on
+	 * @return bool Whether the change carried the tag, and so was updated
+	 */
+	public function updateTagParams(
+		string $tag,
+		?string $params,
+		?int $rcId = null,
+		?int $revId = null,
+		?int $logId = null
+	): bool {
+		if ( $this->wiki !== false ) {
+			throw new LogicException( 'ChangeTagsStore does not support updating tag params on remote wikis' );
+		}
+
+		if ( !$rcId && !$logId && !$revId ) {
+			throw new InvalidArgumentException(
+				'At least one of: RCID, revision ID, and log ID MUST be ' .
+				'specified when updating the params of a tag on a change!'
+			);
+		}
+
+		try {
+			$tagId = $this->changeTagDefStore->getId( $tag );
+		} catch ( NameTableAccessException ) {
+			return false;
+		}
+
+		$dbw = $this->dbProvider->getPrimaryDatabase();
+
+		$matchingChangeIdConds = [ $dbw->andExpr( array_filter( [
+			'ct_rc_id' => $rcId,
+			'ct_log_id' => $logId,
+			'ct_rev_id' => $revId,
+		] ) ) ];
+
+		// If more than one log ID is associated with a rev ID, the change_tag row to update may
+		// have our log ID but the rev ID as null.
+		if ( $logId !== null && $revId !== null ) {
+			$logSpecificCond = [
+				'ct_log_id' => $logId,
+				'ct_rev_id' => null,
+			];
+			if ( $rcId !== null ) {
+				$logSpecificCond['ct_rc_id'] = $rcId;
+			}
+			$matchingChangeIdConds[] = $dbw->andExpr( $logSpecificCond );
+		}
+
+		$dbw->newUpdateQueryBuilder()
+			->update( self::CHANGE_TAG )
+			->set( [ 'ct_params' => $params ] )
+			->where( $dbw->expr( 'ct_tag_id', '=', $tagId ) )
+			->andWhere( $dbw->orExpr( $matchingChangeIdConds ) )
+			->caller( __METHOD__ )
+			->execute();
+
+		return (bool)$dbw->affectedRows();
 	}
 
 	/**
@@ -974,123 +1177,19 @@ class ChangeTagsStore {
 		}
 		$hookRunner = $this->hookRunner;
 		$wiki = $this->wiki;
-
-		return $this->wanCache->getWithSetCallback(
-			$this->wanCache->makeKey( 'active-tags', $wiki ),
-			WANObjectCache::TTL_HOUR,
-			static function () use ( $tags, $hookRunner ) {
-				// Ask extensions which tags they consider active
-				$hookRunner->onChangeTagsListActive( $tags );
-				return $tags;
-			},
-			[
-				'checkKeys' => [ $this->wanCache->makeKey( 'active-tags', $this->wiki ) ],
-				'lockTSE' => WANObjectCache::TTL_HOUR,
-				'pcTTL' => WANObjectCache::TTL_PROC_LONG
-			]
-		);
-	}
-
-	/**
-	 * Applies all tags-related changes to a query.
-	 * Handles selecting tags, and filtering.
-	 * Needs $tables to be set up properly, so we can figure out which join conditions to use.
-	 *
-	 * When querying table from a remote wiki, this function honors the local wiki's UseTagFilter
-	 * configuration setting.
-	 *
-	 * Restricted tags are always hidden from this method's output and cannot be filtered on; use
-	 * addTagsToDisplayQuery() instead.
-	 *
-	 * WARNING: If $filter_tag contains more than one tag and $exclude is false, this function
-	 * will add DISTINCT, which may cause performance problems for your query unless you put
-	 * the ID field of your table at the end of the ORDER BY, and set a GROUP BY equal to the
-	 * ORDER BY. For example, if you had ORDER BY foo_timestamp DESC, you will now need
-	 * GROUP BY foo_timestamp, foo_id ORDER BY foo_timestamp DESC, foo_id DESC.
-	 *
-	 * @deprecated since 1.41 use ChangeTagsStore::addTagsToDisplayQuery instead
-	 *
-	 * @param string|array &$tables Table names, see Database::select
-	 * @param string|array &$fields Fields used in query, see Database::select
-	 * @param string|array &$conds Conditions used in query, see Database::select
-	 * @param array &$join_conds Join conditions, see Database::select
-	 * @param string|array &$options Options, see Database::select
-	 * @param string|array|false|null $filter_tag Tag(s) to select on (OR)
-	 * @param bool $exclude If true, exclude tag(s) from $filter_tag (NOR)
-	 */
-	public function modifyDisplayQuery( &$tables, &$fields, &$conds,
-		&$join_conds, &$options, $filter_tag = '', bool $exclude = false
-	) {
-		wfDeprecated( __METHOD__, '1.41' );
-
-		$useTagFilter = $this->options->get( MainConfigNames::UseTagFilter );
-
-		// Normalize to arrays
-		$tables = (array)$tables;
-		$fields = (array)$fields;
-		$conds = (array)$conds;
-		$options = (array)$options;
-
-		$fields['ts_tags'] = $this->makeTagSummarySubquery( $tables, self::getAuthorityForPublicTags() );
-		// We use an alias and qualify the conditions in case there are
-		// multiple joins to this table.
-		// In particular for compatibility with the RC filters that extension Translate does.
-
-		// Figure out which ID field to use
-		if ( in_array( 'recentchanges', $tables ) ) {
-			$join_cond = self::DISPLAY_TABLE_ALIAS . '.ct_rc_id=rc_id';
-		} elseif ( in_array( 'logging', $tables ) ) {
-			$join_cond = self::DISPLAY_TABLE_ALIAS . '.ct_log_id=log_id';
-		} elseif ( in_array( 'revision', $tables ) ) {
-			$join_cond = self::DISPLAY_TABLE_ALIAS . '.ct_rev_id=rev_id';
-		} elseif ( in_array( 'archive', $tables ) ) {
-			$join_cond = self::DISPLAY_TABLE_ALIAS . '.ct_rev_id=ar_rev_id';
-		} else {
-			throw new InvalidArgumentException( 'Unable to determine appropriate JOIN condition for tagging.' );
-		}
-
-		if ( !$useTagFilter ) {
-			return;
-		}
-
-		if ( !is_array( $filter_tag ) ) {
-			// some callers provide false or null
-			$filter_tag = (string)$filter_tag;
-		}
-
-		if ( $filter_tag !== [] && $filter_tag !== '' ) {
-			// Somebody wants to filter on a tag.
-			// Add an INNER JOIN on change_tag
-			$viewableFilterTags = $this->filterViewableTags( (array)$filter_tag, self::getAuthorityForPublicTags() );
-			$filterTagIds = array_values( $this->getTagIdsFromNames( $viewableFilterTags ) );
-
-			if ( $exclude ) {
-				if ( $filterTagIds !== [] ) {
-					$tables[self::DISPLAY_TABLE_ALIAS] = self::CHANGE_TAG;
-					$join_conds[self::DISPLAY_TABLE_ALIAS] = [
-						'LEFT JOIN',
-						[ $join_cond, self::DISPLAY_TABLE_ALIAS . '.ct_tag_id' => $filterTagIds ]
-					];
-					$conds[self::DISPLAY_TABLE_ALIAS . '.ct_tag_id'] = null;
-				}
-			} else {
-				$tables[self::DISPLAY_TABLE_ALIAS] = self::CHANGE_TAG;
-				$join_conds[self::DISPLAY_TABLE_ALIAS] = [ 'JOIN', $join_cond ];
-				if ( $filterTagIds !== [] ) {
-					$conds[self::DISPLAY_TABLE_ALIAS . '.ct_tag_id'] = $filterTagIds;
-				} else {
-					// all tags were invalid, return nothing
-					$conds[] = '0=1';
-				}
-
-				if (
-					count( $viewableFilterTags ) > 1 &&
-					!in_array( 'DISTINCT', $options )
-				) {
-					$options[] = 'DISTINCT';
-				}
-			}
-		}
+		$callback = static function () use ( $tags, $hookRunner ) {
+			// Ask extensions which tags they consider active
+			$hookRunner->onChangeTagsListActive( $tags );
+			return $tags;
+		};
+		return $this->wanCache->buildGetWithSetCallback()
+			->key( 'active-tags', $wiki )
+			->keepForAnHour()
+			->invalidatedByKey( 'active-tags', $this->wiki )
+			->allowStale( WANObjectCache::TTL_HOUR )
+			->longProcessCache()
+			->callback( $callback )
+			->fetch();
 	}
 
 	/**

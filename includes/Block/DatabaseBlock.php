@@ -10,6 +10,7 @@ namespace MediaWiki\Block;
 
 use InvalidArgumentException;
 use MediaWiki\Block\Restriction\ActionRestriction;
+use MediaWiki\Block\Restriction\CreatePageNamespaceRestriction;
 use MediaWiki\Block\Restriction\NamespaceRestriction;
 use MediaWiki\Block\Restriction\PageRestriction;
 use MediaWiki\Block\Restriction\Restriction;
@@ -18,7 +19,6 @@ use MediaWiki\MediaWikiServices;
 use MediaWiki\Title\Title;
 use MediaWiki\User\UserIdentity;
 use stdClass;
-use Wikimedia\Rdbms\IDatabase;
 
 /**
  * A DatabaseBlock (unlike a SystemBlock) is stored in the database, may give
@@ -47,6 +47,8 @@ class DatabaseBlock extends AbstractBlock {
 	/** @var UserIdentity|null */
 	private $blocker;
 
+	private bool $deferred = false;
+
 	/**
 	 * Create a new block with specified option parameters on a user, IP or IP range.
 	 *
@@ -64,6 +66,8 @@ class DatabaseBlock extends AbstractBlock {
 	 *    except those specifically allowed by other block flags
 	 *  - by: (UserIdentity) UserIdentity object of the blocker.
 	 *  - restrictions: (Restriction[]) Array of partial block restrictions
+	 *  - deferred: (bool) The block is deferred: it is not enforced until the target
+	 *    attempts an action it would prevent (since 1.48)
 	 *
 	 * @since 1.26 $options array
 	 */
@@ -82,6 +86,7 @@ class DatabaseBlock extends AbstractBlock {
 			'sitewide'        => true,
 			'by'              => null,
 			'restrictions'    => null,
+			'deferred'        => false,
 		];
 
 		$options += $defaults;
@@ -96,7 +101,9 @@ class DatabaseBlock extends AbstractBlock {
 		if ( isset( $options['decodedExpiry'] ) ) {
 			$this->setExpiry( $options['decodedExpiry'] );
 		} else {
-			$this->setExpiry( $this->getDBConnection( DB_REPLICA )->decodeExpiry( $options['expiry'] ) );
+			$dbr = MediaWikiServices::getInstance()->getConnectionProvider()
+				->getReplicaDatabase( $this->getWikiId() );
+			$this->setExpiry( $dbr->decodeExpiry( $options['expiry'] ) );
 		}
 
 		if ( $options['restrictions'] !== null ) {
@@ -110,6 +117,7 @@ class DatabaseBlock extends AbstractBlock {
 		$this->isEmailBlocked( (bool)$options['blockEmail'] );
 		$this->isCreateAccountBlocked( (bool)$options['createAccount'] );
 		$this->isUsertalkEditAllowed( (bool)$options['allowUsertalk'] );
+		$this->setDeferred( (bool)$options['deferred'] );
 	}
 
 	/**
@@ -142,6 +150,7 @@ class DatabaseBlock extends AbstractBlock {
 			&& $this->isAutoblocking() == $block->isAutoblocking()
 			&& $this->getHideName() == $block->getHideName()
 			&& $this->getHideBlock() == $block->getHideBlock()
+			&& $this->isDeferred() == $block->isDeferred()
 			&& $this->isEmailBlocked() == $block->isEmailBlocked()
 			&& $this->isUsertalkEditAllowed() == $block->isUsertalkEditAllowed()
 			&& $this->getReasonComment()->text == $block->getReasonComment()->text
@@ -299,6 +308,26 @@ class DatabaseBlock extends AbstractBlock {
 		// initFromRow() we converted 0 to null, in case the object was serialized
 		// and then unserialized, force 0 back to null, see T282890
 		return $this->parentBlockId ?: null;
+	}
+
+	/**
+	 * Get whether the block is deferred. A deferred block is not enforced, and is
+	 * hidden from most lookups, until the target attempts an action that the block
+	 * would prevent. At that point, the block materializes and becomes a normal block.
+	 *
+	 * @since 1.48
+	 */
+	public function isDeferred(): bool {
+		return $this->deferred;
+	}
+
+	/**
+	 * Set whether the block is deferred.
+	 *
+	 * @since 1.48
+	 */
+	public function setDeferred( bool $deferred ): void {
+		$this->deferred = $deferred;
 	}
 
 	/**
@@ -553,6 +582,24 @@ class DatabaseBlock extends AbstractBlock {
 	/**
 	 * @inheritDoc
 	 */
+	public function appliesToCreatePageInNamespace( int $ns ): bool {
+		if ( $this->isSitewide() ) {
+			return true;
+		}
+
+		// Blocks do not apply to virtual namespaces.
+		if ( $ns < 0 ) {
+			return false;
+		}
+
+		$restriction = $this->findRestriction( CreatePageNamespaceRestriction::TYPE, $ns );
+
+		return (bool)$restriction;
+	}
+
+	/**
+	 * @inheritDoc
+	 */
 	public function appliesToRight( $right ) {
 		$res = parent::appliesToRight( $right );
 
@@ -644,16 +691,5 @@ class DatabaseBlock extends AbstractBlock {
 		}
 		$this->assertWiki( $user->getWikiId() );
 		$this->blocker = $user;
-	}
-
-	/**
-	 * @param int $i Specific or virtual (DB_PRIMARY/DB_REPLICA) server index
-	 * @return IDatabase
-	 */
-	private function getDBConnection( int $i ) {
-		return MediaWikiServices::getInstance()
-			->getDBLoadBalancerFactory()
-			->getMainLB( $this->getWikiId() )
-			->getConnection( $i, [], $this->getWikiId() );
 	}
 }

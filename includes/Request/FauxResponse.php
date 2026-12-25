@@ -43,7 +43,7 @@ class FauxResponse extends WebResponse {
 			$parts = explode( ' ', $string, 3 );
 			$this->code = intval( $parts[1] );
 		} else {
-			[ $key, $val ] = array_map( 'trim', explode( ":", $string, 2 ) );
+			[ $key, $val ] = array_map( trim( ... ), explode( ":", $string, 2 ) );
 
 			$key = strtoupper( $key );
 
@@ -95,9 +95,7 @@ class FauxResponse extends WebResponse {
 	}
 
 	private function getCookieConfig(): Config {
-		if ( !$this->cookieConfig ) {
-			$this->cookieConfig = MediaWikiServices::getInstance()->getMainConfig();
-		}
+		$this->cookieConfig ??= MediaWikiServices::getInstance()->getMainConfig();
 		return $this->cookieConfig;
 	}
 

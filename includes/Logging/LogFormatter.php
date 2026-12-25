@@ -20,11 +20,11 @@ use MediaWiki\Html\Html;
 use MediaWiki\Language\Language;
 use MediaWiki\Linker\Linker;
 use MediaWiki\Linker\LinkRenderer;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Message\Message;
 use MediaWiki\SpecialPage\SpecialPage;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\User\User;
 use MediaWiki\User\UserEditTracker;
@@ -667,7 +667,12 @@ class LogFormatter {
 		$params = $this->extractParameters();
 		$params[0] = Message::rawParam( $this->getPerformerElement() );
 		$params[1] = $this->canView( LogPage::DELETED_USER ) ? $entry->getPerformerIdentity()->getName() : '';
-		$params[2] = Message::rawParam( $this->makePageLink( $entry->getTarget() ) );
+		$target = $entry->getTarget();
+		// Link a page created as a redirect with redirect=no, so that the created
+		// page itself is shown rather than its target (T211943)
+		$query = $entry->getFullType() === 'create/create' && $target->isRedirect()
+			? [ 'redirect' => 'no' ] : [];
+		$params[2] = Message::rawParam( $this->makePageLink( $target, $query ) );
 
 		// Bad things happens if the numbers are not in correct order
 		ksort( $params );
@@ -1039,7 +1044,16 @@ class LogFormatter {
 					$title = SpecialPage::getTitleFor( 'Badtitle', $value );
 				}
 				$value = [];
-				ApiQueryBase::addTitleInfo( $value, $title, "{$name}_" );
+				if ( $title->isExternal() ) {
+					// A page of another wiki, not part of the vocabulary: keep the keys the API has always had.
+					// The namespace of an external title is meaningless (always 0), but clients
+					// may rely on the key being present, so it is kept for compatibility.
+					// TODO: Find a better representation for REST mode, e.g. an ExternalLink vocabulary term.
+					$value["{$name}_ns"] = $title->getNamespace();
+					$value["{$name}_title"] = $title->getPrefixedText();
+				} else {
+					ApiQueryBase::addTitleInfo( $value, $title, "{$name}_" );
+				}
 				return $value;
 
 			case 'user':

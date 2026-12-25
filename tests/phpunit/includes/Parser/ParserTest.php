@@ -13,6 +13,7 @@ use MediaWiki\Language\LanguageFactory;
 use MediaWiki\Language\LanguageNameUtils;
 use MediaWiki\Linker\LinkRendererFactory;
 use MediaWiki\Page\File\BadFileLookup;
+use MediaWiki\Page\LinkAlwaysKnownLookup;
 use MediaWiki\Page\PageReferenceValue;
 use MediaWiki\Parser\MagicWord;
 use MediaWiki\Parser\MagicWordFactory;
@@ -86,7 +87,8 @@ class ParserTest extends MediaWikiIntegrationTestCase {
 			$this->createNoOpMock( HttpRequestFactory::class ),
 			$this->createNoOpMock( TrackingCategories::class ),
 			$this->createNoOpMock( SignatureValidatorFactory::class ),
-			$this->createNoOpMock( UserNameUtils::class )
+			$this->createNoOpMock( UserNameUtils::class ),
+			$this->createNoOpMock( LinkAlwaysKnownLookup::class ),
 		];
 	}
 
@@ -152,5 +154,25 @@ class ParserTest extends MediaWikiIntegrationTestCase {
 		$parser->setTitle( $title );
 		$this->assertSame( $title, $parser->getTitle() );
 		$this->assertTrue( $title->isSamePageAs( $parser->getPage() ) );
+	}
+
+	/**
+	 * @dataProvider provideValidateSig
+	 */
+	public function testValidateSig( string $signature, $expected ) {
+		$parser = $this->newParser();
+		$this->assertSame( $expected, $parser->validateSig( $signature ) );
+	}
+
+	public static function provideValidateSig() {
+		return [
+			'HTML5 void <br>' => [ '[[User:Example|Example]]<br>[[User talk:Example|talk]]', '[[User:Example|Example]]<br />[[User talk:Example|talk]]' ],
+			'XML self-closed <br />' => [ '[[User:Example|Example]]<br />[[User talk:Example|talk]]', '[[User:Example|Example]]<br />[[User talk:Example|talk]]' ],
+			'plain text, no tags' => [ 'Example (talk)', 'Example (talk)' ],
+			'malformed tag' => [ '[[User:Example|Example]]<span>', false ],
+			'br with attribute containing gt' => [ '[[User:Example|Example]]<br foo=">">', false ],
+			'br-like tag name (hyphen)' => [ '[[User:Example|Example]]<br-k>', false ],
+			'br-like tag name (dot)' => [ '[[User:Example|Example]]<br.k>', false ],
+		];
 	}
 }

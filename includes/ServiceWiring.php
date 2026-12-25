@@ -29,8 +29,8 @@
 
 use GuzzleHttp\Client;
 use GuzzleHttp\Psr7\HttpFactory;
-use Liuggio\StatsdClient\Factory\StatsdDataFactoryInterface;
 use MediaWiki\Actions\ActionFactory;
+use MediaWiki\Api\Vocab\VocabRendererFactory;
 use MediaWiki\Auth\AuthManager;
 use MediaWiki\Auth\Throttler;
 use MediaWiki\Block\AutoblockExemptionList;
@@ -48,6 +48,7 @@ use MediaWiki\Block\CrossWikiBlockTargetFactory;
 use MediaWiki\Block\DatabaseBlock;
 use MediaWiki\Block\DatabaseBlockStore;
 use MediaWiki\Block\DatabaseBlockStoreFactory;
+use MediaWiki\Block\DeferredBlockMaterializer;
 use MediaWiki\Block\HideUserUtils;
 use MediaWiki\Block\UnblockUserFactory;
 use MediaWiki\Block\UserBlockCommandFactory;
@@ -55,7 +56,6 @@ use MediaWiki\Cache\BacklinkCache;
 use MediaWiki\Cache\BacklinkCacheFactory;
 use MediaWiki\Cache\GenderCache;
 use MediaWiki\Cache\HTMLCacheUpdater;
-use MediaWiki\Cache\UserCache;
 use MediaWiki\Category\TrackingCategories;
 use MediaWiki\ChangeTags\ChangeTagsFormatter;
 use MediaWiki\ChangeTags\ChangeTagsStore;
@@ -68,7 +68,6 @@ use MediaWiki\CommentStore\CommentStore;
 use MediaWiki\Config\Config;
 use MediaWiki\Config\ConfigException;
 use MediaWiki\Config\ConfigFactory;
-use MediaWiki\Config\ConfigRepository;
 use MediaWiki\Config\ServiceOptions;
 use MediaWiki\Content\CodeHighlighter;
 use MediaWiki\Content\ContentHandlerFactory;
@@ -160,6 +159,7 @@ use MediaWiki\Message\MessageFormatterFactory;
 use MediaWiki\Notification\MiddlewareChain;
 use MediaWiki\Notification\NotificationService;
 use MediaWiki\ObjectCache\ObjectCacheFactory;
+use MediaWiki\Output\OutputStrategy;
 use MediaWiki\OutputTransform\DefaultOutputPipelineFactory;
 use MediaWiki\OutputTransform\OutputTransformPipeline;
 use MediaWiki\Page\ContentModelChangeFactory;
@@ -194,6 +194,7 @@ use MediaWiki\Parser\Parsoid\Config\PageConfigFactory as MWPageConfigFactory;
 use MediaWiki\Parser\Parsoid\Config\SiteConfig as MWSiteConfig;
 use MediaWiki\Parser\Parsoid\HtmlTransformFactory;
 use MediaWiki\Parser\Parsoid\LintErrorChecker;
+use MediaWiki\Parser\Parsoid\PageBundleParserOutputConverter;
 use MediaWiki\Parser\Parsoid\ParsoidParserFactory;
 use MediaWiki\Password\PasswordFactory;
 use MediaWiki\Permissions\GrantsInfo;
@@ -213,6 +214,7 @@ use MediaWiki\RecentChanges\ChangeTrackingEventIngress;
 use MediaWiki\RecentChanges\PatrolManager;
 use MediaWiki\RecentChanges\RecentChangeFactory;
 use MediaWiki\RecentChanges\RecentChangeLookup;
+use MediaWiki\RecentChanges\RecentChangeNotificationHandler;
 use MediaWiki\RecentChanges\RecentChangeRCFeedNotifier;
 use MediaWiki\RecentChanges\RecentChangeStore;
 use MediaWiki\Registration\ExtensionRegistry;
@@ -237,6 +239,9 @@ use MediaWiki\Search\SearchEngineFactory;
 use MediaWiki\Search\SearchEventIngress;
 use MediaWiki\Search\SearchResultThumbnailProvider;
 use MediaWiki\Search\TitleMatcher;
+use MediaWiki\Session\DeviceBoundSessionManager;
+use MediaWiki\Session\DeviceBoundSessionReporter;
+use MediaWiki\Session\DeviceBoundSessionStore;
 use MediaWiki\Session\MultiBackendSessionStore;
 use MediaWiki\Session\SessionManager;
 use MediaWiki\Session\SessionManagerInterface;
@@ -251,6 +256,7 @@ use MediaWiki\Shell\ShellboxClientFactory;
 use MediaWiki\Site\CachingSiteStore;
 use MediaWiki\Site\DBSiteStore;
 use MediaWiki\Site\SiteLookup;
+use MediaWiki\Site\SiteSanitizer;
 use MediaWiki\Site\SiteStore;
 use MediaWiki\Skin\SkinApi;
 use MediaWiki\Skin\SkinAuthenticationPopup;
@@ -273,7 +279,6 @@ use MediaWiki\Title\NamespaceInfo;
 use MediaWiki\Title\TitleFactory;
 use MediaWiki\Title\TitleFormatter;
 use MediaWiki\Title\TitleParser;
-use MediaWiki\Upload\SVGCSSChecker;
 use MediaWiki\Upload\UploadVerification;
 use MediaWiki\User\ActorMigration;
 use MediaWiki\User\ActorNormalization;
@@ -340,10 +345,7 @@ use Wikimedia\Rdbms\IConnectionProvider;
 use Wikimedia\Rdbms\ReadOnlyMode;
 use Wikimedia\RequestTimeout\CriticalSectionProvider;
 use Wikimedia\RequestTimeout\RequestTimeout;
-use Wikimedia\Stats\IBufferingStatsdDataFactory;
-use Wikimedia\Stats\NullStatsdDataFactory;
 use Wikimedia\Stats\OutputFormats;
-use Wikimedia\Stats\PrefixingStatsdDataFactoryProxy;
 use Wikimedia\Stats\StatsCache;
 use Wikimedia\Stats\StatsFactory;
 use Wikimedia\Telemetry\Clock;
@@ -463,7 +465,7 @@ return [
 				$services->getMainConfig()
 			),
 			$services->getLinksMigration(),
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			$services->getHookContainer(),
 			$services->getConnectionProvider(),
 			$services->getRestrictionStore(),
@@ -491,7 +493,7 @@ return [
 		return new BlobStoreFactory(
 			$services->getDBLoadBalancerFactory(),
 			$services->getExternalStoreAccess(),
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			new ServiceOptions( BlobStoreFactory::CONSTRUCTOR_OPTIONS,
 				$services->getMainConfig() )
 		);
@@ -624,14 +626,16 @@ return [
 		return new ChangeTagsStoreFactory(
 			$services->getConnectionProvider(),
 			$services->getNameTableStoreFactory(),
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			$services->getHookContainer(),
 			LoggerFactory::getInstance( 'ChangeTags' ),
 			$services->getUserFactory(),
 			new ServiceOptions(
 				ChangeTagsStore::CONSTRUCTOR_OPTIONS,
 				$services->getMainConfig()
-			)
+			),
+			$services->getDomainEventDispatcher(),
+			$services->getRevisionLookup()
 		);
 	},
 
@@ -714,7 +718,8 @@ return [
 			$services->getContentLanguage(),
 			$services->getTitleParser(),
 			$services->getNamespaceInfo(),
-			$services->getHookContainer()
+			$services->getHookContainer(),
+			$services->getLinkAlwaysKnownLookup(),
 		);
 	},
 
@@ -731,10 +736,6 @@ return [
 			$factory->register( $name, $callback );
 		}
 		return $factory;
-	},
-
-	'ConfigRepository' => static function ( MediaWikiServices $services ): ConfigRepository {
-		return new ConfigRepository( $services->getConfigFactory() );
 	},
 
 	'ConfigSchema' => static function ( MediaWikiServices $services ): ConfigSchema {
@@ -857,7 +858,8 @@ return [
 			$services->getTempUserConfig(),
 			$services->getCrossWikiBlockTargetFactory(),
 			$services->getAutoblockExemptionList(),
-			$services->getSessionManager()
+			$services->getSessionManager(),
+			$services->getLockManager()
 		);
 	},
 
@@ -888,7 +890,7 @@ return [
 		) ) {
 			$wanCache = WANObjectCache::newEmpty();
 		} else {
-			$wanCache = $services->getMainWANObjectCache();
+			$wanCache = $services->getWANObjectCache();
 		}
 		$srvCache = $services->getLocalServerObjectCache();
 		if ( $srvCache instanceof EmptyBagOStuff ) {
@@ -916,13 +918,21 @@ return [
 
 		$lbFactoryConfigBuilder->setDomainAliases( $instance );
 
+		if (
+			isset( $lbConf['servers'] ) &&
+			count( $lbConf['servers'] ) === 1 &&
+			!defined( 'MW_PHPUNIT_TEST' )
+		) {
+			// Bound to this instance, which the installer keeps using after it resets the services
+			$wanCache->setPendingCallback( $instance->hasPrimaryChanges( ... ) );
+		}
+
 		return $instance;
 	},
 
 	'DBLoadBalancerFactoryConfig' => static function ( MediaWikiServices $services ): MWLBConfig {
 		return new MWLBConfig(
 			new ServiceOptions( MWLBConfig::APPLY_DEFAULT_CONFIG_OPTIONS, $services->getMainConfig() ),
-			ExtensionRegistry::getInstance()->getAttribute( 'DatabaseVirtualDomains' ),
 			$services->getMainConfig()->get( MainConfigNames::LBFactoryConf )
 		);
 	},
@@ -943,8 +953,74 @@ return [
 		);
 	},
 
+	'DeferredBlockMaterializer' => static function ( MediaWikiServices $services ): DeferredBlockMaterializer {
+		return new DeferredBlockMaterializer(
+			$services->getDatabaseBlockStore(),
+			$services->getConnectionProvider(),
+			$services->getHookContainer(),
+			$services->getUserFactory(),
+			LoggerFactory::getInstance( 'BlockManager' ),
+			$services->getReadOnlyMode(),
+			$services->getPermissionManager(),
+			$services->getBlockManager()
+		);
+	},
+
 	'DeletePageFactory' => static function ( MediaWikiServices $services ): DeletePageFactory {
 		return $services->getService( '_PageCommandFactory' );
+	},
+
+	'DeviceBoundSessionManager' => static function ( MediaWikiServices $s ): DeviceBoundSessionManager {
+		$config = $s->getMainConfig();
+		$store = $s->getService( 'DeviceBoundSessionStore' );
+		$restPath = $config->get( MainConfigNames::RestPath );
+		// Requests in scope are suspended while a credential is refreshed, so
+		// exclude paths that disable session handling.
+		$excludes = array_merge(
+			[ wfScript( 'load' ), $config->get( MainConfigNames::ResourceBasePath ) . '/' ],
+			(array)$config->get( MainConfigNames::DeviceBoundSessionScopeExcludes )
+		);
+		$manager = new DeviceBoundSessionManager(
+			static fn ( $audit ) => new \ReportUri\Dbsc\DbscServer(
+				new \ReportUri\Dbsc\Config(
+					cookieName: $config->get( MainConfigNames::DeviceBoundSessionCookieName ),
+					cookieMaxAgeSeconds: (int)$config->get( MainConfigNames::DeviceBoundSessionCredentialTTL ),
+					challengeTtlSeconds: (int)$config->get( MainConfigNames::DeviceBoundSessionChallengeTTL ),
+					registerPath: $restPath . '/dbsc/v0/register',
+					refreshPath: $restPath . '/dbsc/v0/refresh',
+					scopeSpecification: array_map(
+						static fn ( string $p ) => \ReportUri\Dbsc\ScopeRule::exclude( path: $p ),
+						$excludes
+					)
+				),
+				$store,
+				audit: $audit
+			),
+			$store,
+			$s->getSessionManager(),
+			$config->get( MainConfigNames::CanonicalServer )
+		);
+		$manager->setLogger( LoggerFactory::getInstance( 'session' ) );
+		return $manager;
+	},
+
+	'DeviceBoundSessionReporter' => static function ( MediaWikiServices $s ): DeviceBoundSessionReporter {
+		return new DeviceBoundSessionReporter(
+			$s->getDeviceBoundSessionManager(),
+			$s->getDeviceBoundSessionStore(),
+			LoggerFactory::getInstance( 'session' ),
+			$s->getMainConfig()->get( MainConfigNames::SecretKey )
+		);
+	},
+
+	'DeviceBoundSessionStore' => static function ( MediaWikiServices $s ): DeviceBoundSessionStore {
+		return new DeviceBoundSessionStore(
+			$s->getConnectionProvider(),
+			$s->getMainObjectStash(),
+			$s->getMainConfig()->get( MainConfigNames::CanonicalServer ),
+			(int)$s->getMainConfig()->get( MainConfigNames::DeviceBoundSessionBindingTTL ),
+			(int)$s->getMainConfig()->get( MainConfigNames::DeviceBoundSessionChallengeTTL )
+		);
 	},
 
 	'DomainEventDispatcher' => static function ( MediaWikiServices $services ): DomainEventDispatcher {
@@ -1047,7 +1123,7 @@ return [
 				[ 'fallbackWikiId' => $fallbackWikiId ] ),
 			$services->getReadOnlyMode(),
 			$cache,
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			$services->getMimeAnalyzer(),
 			$services->getLockManagerGroupFactory(),
 			$services->getTempFSFileFactory(),
@@ -1059,6 +1135,7 @@ return [
 		return new FormatterFactory(
 			$services->getMessageParser(),
 			$services->getTitleFormatter(),
+			$services->getTitleFactory(),
 			$services->getHookContainer(),
 			$services->getUserIdentityUtils(),
 			$services->getLanguageFactory(),
@@ -1156,7 +1233,8 @@ return [
 			$services->getParsoidSiteConfig(),
 			$services->getTitleFactory(),
 			$services->getLanguageConverterPipeline(),
-			$services->getLanguageFactory()
+			$services->getLanguageFactory(),
+			$services->getPageBundleParserOutputConverter(),
 		);
 	},
 
@@ -1179,7 +1257,7 @@ return [
 				[ 'wikiId' => WikiMap::getCurrentWikiId() ]
 			),
 			$services->getContentLanguage(),
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			$services->getHookContainer(),
 			$services->getConnectionProvider(),
 			$services->getLanguageNameUtils()
@@ -1318,7 +1396,6 @@ return [
 		return new LinkAlwaysKnownLookup(
 			new HookRunner( $services->getHookContainer() ),
 			$services->getTitleFactory(),
-			$services->getTitleFormatter(),
 			$services->getShadowPageLoader(),
 			$services->getRepoGroup(),
 			$services->getSpecialPageFactory(),
@@ -1342,14 +1419,14 @@ return [
 
 	'LinkCache' => static function ( MediaWikiServices $services ): LinkCache {
 		// Database layer may be disabled, so processing without database connection
-		$dbLoadBalancer = $services->isServiceDisabled( 'DBLoadBalancer' )
+		$dbProvider = $services->isServiceDisabled( 'DBLoadBalancerFactory' )
 			? null
-			: $services->getDBLoadBalancer();
+			: $services->getConnectionProvider();
 		$linkCache = new LinkCache(
 			$services->getTitleFormatter(),
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			$services->getNamespaceInfo(),
-			$dbLoadBalancer
+			$dbProvider
 		);
 		$linkCache->setLogger( LoggerFactory::getInstance( 'LinkCache' ) );
 		return $linkCache;
@@ -1388,7 +1465,7 @@ return [
 		return new LinkTargetStore(
 			$services->getConnectionProvider(),
 			$services->getLocalServerObjectCache(),
-			$services->getMainWANObjectCache()
+			$services->getWANObjectCache()
 		);
 	},
 
@@ -1441,7 +1518,7 @@ return [
 				// NOTE: Make sure we use the same cache object that is assigned in the
 				// constructor of the MessageBlobStore class used by ResourceLoader.
 				// T231866: Avoid circular dependency via ResourceLoader.
-				MessageBlobStore::clearGlobalCacheEntry( $services->getMainWANObjectCache() );
+				MessageBlobStore::clearGlobalCacheEntry( $services->getWANObjectCache() );
 			} ],
 			$services->getLanguageNameUtils(),
 			$services->getHookContainer()
@@ -1455,7 +1532,7 @@ return [
 	'LockManager' => static function ( MediaWikiServices $services ): LockManager {
 		// TODO: This probably should move to a dedicated factory but the current state
 		// of lock manager factories needs refactoring first.
-		if ( defined( 'MW_PHPUNIT_TEST' ) ) {
+		if ( defined( 'MW_PHPUNIT_TEST' ) || defined( 'MW_QUIBBLE_CI' ) ) {
 			return new NullLockManager( [] );
 		}
 		$lockManager = $services->getMainConfig()->get( MainConfigNames::DefaultLockManager );
@@ -1517,38 +1594,7 @@ return [
 	},
 
 	'MainWANObjectCache' => static function ( MediaWikiServices $services ): WANObjectCache {
-		$mainConfig = $services->getMainConfig();
-
-		$store = $services->getObjectCacheFactory()->getLocalClusterInstance();
-		$logger = $store->getLogger();
-		$logger->debug( 'MainWANObjectCache using store {class}', [
-			'class' => get_class( $store )
-		] );
-
-		$wanParams = $mainConfig->get( MainConfigNames::WANObjectCache ) + [
-			'cache' => $store,
-			'logger' => $logger,
-			'tracer' => $services->getTracer(),
-		];
-		if ( MW_ENTRY_POINT !== 'cli' ) {
-			// Send the statsd data post-send on HTTP requests; avoid in CLI mode (T181385)
-			$wanParams['stats'] = $services->getStatsFactory();
-			// Let pre-emptive refreshes happen post-send on HTTP requests
-			$wanParams['asyncHandler'] = DeferredUpdates::addCallableUpdate( ... );
-		}
-
-		// Only the callback only if it's a simple one-database setup.
-		$lbConf = $services->getDBLoadBalancerFactoryConfig()->getConfig();
-		if (
-			isset( $lbConf['servers'] ) &&
-			count( $lbConf['servers'] ) === 1 &&
-			!defined( 'MW_PHPUNIT_TEST' )
-		) {
-			$wanParams['pendingCallback'] = static function () use ( $services ) {
-				return $services->getDBLoadBalancer()->hasPrimaryChanges();
-			};
-		}
-		return new WANObjectCache( $wanParams );
+		return $services->getService( 'WANObjectCache' );
 	},
 
 	'MediaHandlerFactory' => static function ( MediaWikiServices $services ): MediaHandlerFactory {
@@ -1579,7 +1625,7 @@ return [
 		$options = new ServiceOptions( MessageCache::CONSTRUCTOR_OPTIONS, $mainConfig );
 
 		return new MessageCache(
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			$mainCache,
 			$srvCache,
 			$services->getContentLanguage(),
@@ -1603,7 +1649,12 @@ return [
 			$services->getParserFactory(),
 			$services->getDefaultOutputPipeline(),
 			$services->getLanguageFactory(),
-			LoggerFactory::getInstance( 'MessageParser' )
+			LoggerFactory::getInstance( 'MessageParser' ),
+			// Use closures for these to avoid a circular dependency on ParsoidParserFactory
+			// via PermissionManager
+			static function () use ( $services ) {
+				return $services->getParsoidParserFactory();
+			}
 		);
 	},
 
@@ -1702,7 +1753,7 @@ return [
 	'NameTableStoreFactory' => static function ( MediaWikiServices $services ): NameTableStoreFactory {
 		return new NameTableStoreFactory(
 			$services->getDBLoadBalancerFactory(),
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			LoggerFactory::getInstance( 'NameTableSqlStore' )
 		);
 	},
@@ -1722,7 +1773,7 @@ return [
 	'NotificationService' => static function ( MediaWikiServices $services ): NotificationService {
 		$handlers = ExtensionRegistry::getInstance()->getAttribute( 'NotificationHandlers' );
 		// Inject default MediaWiki handlers
-		$handlers[] = NotificationService::RECENT_CHANGE_HANDLER_SPEC;
+		$handlers[] = RecentChangeNotificationHandler::SPEC;
 
 		return new NotificationService(
 			LoggerFactory::getInstance( 'Notification' ),
@@ -1764,6 +1815,23 @@ return [
 			$services->getWikiPageFactory(),
 			$services->getPageUpdaterFactory(),
 			$services->getUserFactory()
+		);
+	},
+
+	'OutputStrategy' => static function ( MediaWikiServices $services ): OutputStrategy {
+		$config = $services->getMainConfig();
+		return new OutputStrategy(
+			$config->get( MainConfigNames::OutputUseFragments )
+		);
+	},
+
+	'PageBundleParserOutputConverter' => static function (
+		MediaWikiServices $services
+	): PageBundleParserOutputConverter {
+		return new PageBundleParserOutputConverter(
+			$services->getParsoidSiteConfig(),
+			$services->getRevisionLookup(),
+			$services->getLanguageFactory(),
 		);
 	},
 
@@ -1812,6 +1880,7 @@ return [
 			$services->getChangeTagsStore(),
 			$services->getStatsFactory(),
 			$services->getShadowPageLoader(),
+			$services->getPageBundleParserOutputConverter(),
 		);
 	},
 
@@ -1851,7 +1920,7 @@ return [
 			$services->getRevisionStore(),
 			$services->getRevisionRenderer(),
 			$services->getSlotRoleRegistry(),
-			$services->getParserCache(),
+			$services->getParserOutputAccess(),
 			$services->getJobQueueGroup(),
 			$services->getContentLanguage(),
 			$services->getDBLoadBalancerFactory(),
@@ -1868,7 +1937,7 @@ return [
 			$services->getTitleFormatter(),
 			$services->getContentTransformer(),
 			$services->getPageEditStash(),
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			$services->getWikiPageFactory(),
 			$services->getChangeTagsStore(),
 			$services->getChangeTagsStore()->getSoftwareTags()
@@ -1883,6 +1952,9 @@ return [
 	},
 
 	'ParserCache' => static function ( MediaWikiServices $services ): ParserCache {
+		// MediaWiki has quite a number of parser caches for various purposes.
+		// Using this service is highly discouraged; you should use
+		// ParserOutputAccess instead.
 		return $services->getParserCacheFactory()
 			->getParserCache( ParserCacheFactory::DEFAULT_NAME );
 	},
@@ -1890,7 +1962,7 @@ return [
 	'ParserCacheFactory' => static function ( MediaWikiServices $services ): ParserCacheFactory {
 		$config = $services->getMainConfig();
 		$cache = $services->getObjectCacheFactory()->getInstance( $config->get( MainConfigNames::ParserCacheType ) );
-		$wanCache = $services->getMainWANObjectCache();
+		$wanCache = $services->getWANObjectCache();
 
 		$options = new ServiceOptions( ParserCacheFactory::CONSTRUCTOR_OPTIONS, $config );
 
@@ -1941,14 +2013,15 @@ return [
 			$services->getLanguageNameUtils(),
 			$services->getHookContainer(),
 			$services->getTidy(),
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			$services->getUserOptionsLookup(),
 			$services->getUserFactory(),
 			$services->getTitleFormatter(),
 			$services->getHttpRequestFactory(),
 			$services->getTrackingCategories(),
 			$services->getSignatureValidatorFactory(),
-			$services->getUserNameUtils()
+			$services->getUserNameUtils(),
+			$services->getLinkAlwaysKnownLookup(),
 		);
 	},
 
@@ -2019,6 +2092,7 @@ return [
 			$services->getNamespaceInfo(),
 			$services->getTrackingCategories(),
 			$services->getParserFactory(),
+			$services->getPageBundleParserOutputConverter(),
 		);
 	},
 
@@ -2030,7 +2104,6 @@ return [
 			$parsoidSettings,
 			$services->getObjectFactory(),
 			$services->getContentLanguage(),
-			$services->getStatsdDataFactory(),
 			$services->getStatsFactory(),
 			$services->getMagicWordFactory(),
 			$services->getNamespaceInfo(),
@@ -2069,7 +2142,8 @@ return [
 			$services->getUserIdentityLookup(),
 			$services->getUserFactory(),
 			$services->getUserNameUtils(),
-			$services->getUserOptionsLookup()
+			$services->getUserOptionsLookup(),
+			$services->getDeferredBlockMaterializer()
 		);
 	},
 
@@ -2080,15 +2154,6 @@ return [
 			$services->getUserFactory(),
 			$services->getHookContainer(),
 			$services->getRevertedTagUpdateManager()
-		);
-	},
-
-	'PerDbNameStatsdDataFactory' => static function ( MediaWikiServices $services ): StatsdDataFactoryInterface {
-		$config = $services->getMainConfig();
-		$wiki = $config->get( MainConfigNames::DBname );
-		return new PrefixingStatsdDataFactoryProxy(
-			$services->getStatsdDataFactory(),
-			$wiki
 		);
 	},
 
@@ -2122,7 +2187,8 @@ return [
 			$services->getConnectionProvider(),
 			$services->getObjectCacheFactory()->getLocalClusterInstance(),
 			$services->getHttpRequestFactory(),
-			LoggerFactory::getInstance( 'Pingback' )
+			LoggerFactory::getInstance( 'Pingback' ),
+			$services->getLockManager()
 		);
 	},
 
@@ -2260,7 +2326,6 @@ return [
 		return new RenameUserFactory(
 			new ServiceOptions( RenameUserFactory::CONSTRUCTOR_OPTIONS, $services->getMainConfig() ),
 			$services->getCentralIdLookupFactory(),
-			$services->getConnectionProvider(),
 			$services->getJobQueueGroupFactory(),
 			$services->getMovePageFactory(),
 			$services->getUserFactory(),
@@ -2275,7 +2340,7 @@ return [
 		return new RepoGroup(
 			$config->get( MainConfigNames::LocalFileRepo ),
 			$config->get( MainConfigNames::ForeignFileRepos ),
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			$services->getMimeAnalyzer()
 		);
 	},
@@ -2284,6 +2349,14 @@ return [
 		$config = $services->getMainConfig();
 
 		$maxage = $config->get( MainConfigNames::ResourceLoaderMaxage );
+
+		// Apply realpath to support ".." e.g. `$wgExtensionDirectory = __DIR__ . '/../extensions'`
+		// in LocalSettings. For performance reasons, remoteBasePaths must be pre-resolved.
+		$extDir = realpath( $config->get( MainConfigNames::ExtensionDirectory ) )
+			?: $config->get( MainConfigNames::ExtensionDirectory );
+		$styleDir = realpath( $config->get( MainConfigNames::StyleDirectory ) )
+			?: $config->get( MainConfigNames::StyleDirectory );
+
 		$rl = new ResourceLoader(
 			$config,
 			LoggerFactory::getInstance( 'resourceloader' ),
@@ -2292,6 +2365,11 @@ return [
 				'loadScript' => $config->get( MainConfigNames::LoadScript ),
 				'maxageVersioned' => $maxage['versioned'] ?? null,
 				'maxageUnversioned' => $maxage['unversioned'] ?? null,
+				'remoteBasePaths' => [
+					$extDir => $config->get( MainConfigNames::ExtensionAssetsPath ),
+					$styleDir => $config->get( MainConfigNames::StylePath ),
+					MW_INSTALL_PATH => $config->get( MainConfigNames::ResourceBasePath ),
+				],
 			]
 		);
 
@@ -2359,7 +2437,7 @@ return [
 			new ServiceOptions(
 				RestrictionStore::CONSTRUCTOR_OPTIONS, $services->getMainConfig()
 			),
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			$services->getDBLoadBalancerFactory(),
 			$services->getLinkCache(),
 			$services->getLinksMigration(),
@@ -2397,7 +2475,8 @@ return [
 		$renderer = new RevisionRenderer(
 			$services->getDBLoadBalancer(),
 			$services->getSlotRoleRegistry(),
-			$services->getContentRenderer()
+			$services->getContentRenderer(),
+			$services->getPageBundleParserOutputConverter()
 		);
 
 		$renderer->setLogger( LoggerFactory::getInstance( 'SaveParse' ) );
@@ -2414,7 +2493,7 @@ return [
 			$services->getBlobStoreFactory(),
 			$services->getNameTableStoreFactory(),
 			$services->getSlotRoleRegistry(),
-			$services->getMainWANObjectCache(),
+			$services->getWANObjectCache(),
 			$services->getLocalServerObjectCache(),
 			$services->getCommentStore(),
 			$services->getActorStoreFactory(),
@@ -2423,7 +2502,6 @@ return [
 			$services->getPageStoreFactory(),
 			$services->getTitleFactory(),
 			$services->getHookContainer(),
-			$services->getRecentChangeLookup()
 		);
 	},
 
@@ -2479,6 +2557,7 @@ return [
 			$services->getMainConfig(),
 			LoggerFactory::getInstance( 'session' ),
 			$services->getCentralIdLookup(),
+			$services->getCentralIdLookupFactory()->getLocalLookup(),
 			$services->getHookContainer(),
 			$services->getObjectFactory(),
 			$services->getProxyLookup(),
@@ -2569,14 +2648,29 @@ return [
 	},
 
 	'SiteLookup' => static function ( MediaWikiServices $services ): SiteLookup {
-		// Use SiteStore as the SiteLookup as well. This was originally separated
-		// to allow for a cacheable read-only interface, but this was never used.
-		// SiteStore has caching (see below).
-		return $services->getSiteStore();
+		$siteLookupConfig = $services->getMainConfig()->get( MainConfigNames::SiteLookup );
+
+		if ( $siteLookupConfig === [] ) {
+			return $services->getSiteStore();
+		} elseif ( $siteLookupConfig instanceof SiteLookup ) {
+			return $siteLookupConfig;
+		} else {
+			return $services->getObjectFactory()->createObject( $siteLookupConfig );
+		}
+	},
+
+	'SiteSanitizer' => static function ( MediaWikiServices $services ): SiteSanitizer {
+		return new SiteSanitizer(
+			$services->getLanguageNameUtils(),
+			$services->getMainConfig()->get( MainConfigNames::SiteTypes )
+		);
 	},
 
 	'SiteStore' => static function ( MediaWikiServices $services ): SiteStore {
-		$rawSiteStore = new DBSiteStore( $services->getConnectionProvider() );
+		$rawSiteStore = new DBSiteStore(
+			$services->getConnectionProvider(),
+			$services->getSiteSanitizer()
+		);
 
 		// If php-apcu is not installed, then CachingSiteStore still avoids
 		// repeat DB queries in the same request through an in-process cache.
@@ -2660,7 +2754,11 @@ return [
 			'args' => [
 				[
 					'name' => 'json',
-					'menus' => [],
+					'menus' => [
+						'footer-info',
+						'footer-icons',
+						'footer-places'
+					],
 					'styles' => [],
 					'format' => 'json',
 					'templateDirectory' => dirname( __DIR__ ) . '/resources/templates/skins/apioutput',
@@ -2716,10 +2814,6 @@ return [
 			$services->getHookContainer(),
 			$services->getStatsFactory(),
 		);
-	},
-
-	'StatsdDataFactory' => static function ( MediaWikiServices $services ): IBufferingStatsdDataFactory {
-		return new NullStatsdDataFactory();
 	},
 
 	'StatsFactory' => static function ( MediaWikiServices $services ): StatsFactory {
@@ -2907,7 +3001,7 @@ return [
 				$services->getMainConfig()
 			),
 			$services->getMimeAnalyzer(),
-			new SVGCSSChecker
+			LoggerFactory::getInstance( 'UploadVerification' )
 		);
 	},
 
@@ -2921,14 +3015,6 @@ return [
 			UrlUtils::HTTPS_PORT => $config->get( MainConfigNames::HttpsPort ),
 			UrlUtils::VALID_PROTOCOLS => $config->get( MainConfigNames::UrlProtocols ),
 		] );
-	},
-
-	'UserCache' => static function ( MediaWikiServices $services ): UserCache {
-		return new UserCache(
-			LoggerFactory::getInstance( 'UserCache' ),
-			$services->getConnectionProvider(),
-			$services->getLinkBatchFactory()
-		);
 	},
 
 	'UserEditTracker' => static function ( MediaWikiServices $services ): UserEditTracker {
@@ -2984,6 +3070,7 @@ return [
 			$services->getUserFactory(),
 			$services->getUserRequirementsConditionCheckerFactory(),
 			$services->getRestrictedUserGroupConfigReader(),
+			$services->getLockManager(),
 			[ static function ( UserIdentity $user ) use ( $services ) {
 				if ( $user->getWikiId() === UserIdentity::LOCAL ) {
 					$services->getPermissionManager()->invalidateUsersRightsCache( $user );
@@ -3101,6 +3188,37 @@ return [
 		return new UserRequirementsConditionValidator(
 			LoggerFactory::getInstance( 'UserGroupManager' ),
 		);
+	},
+
+	'VocabRendererFactory' => static function ( MediaWikiServices $services ): VocabRendererFactory {
+		return new VocabRendererFactory(
+			$services->getTitleFormatter(),
+			$services->getUserNameUtils()
+		);
+	},
+
+	'WANObjectCache' => static function ( MediaWikiServices $services ): WANObjectCache {
+		$mainConfig = $services->getMainConfig();
+
+		$store = $services->getObjectCacheFactory()->getLocalClusterInstance();
+		$logger = $store->getLogger();
+		$logger->debug( 'WANObjectCache using store {class}', [
+			'class' => get_class( $store )
+		] );
+
+		$wanParams = $mainConfig->get( MainConfigNames::WANObjectCache ) + [
+			'cache' => $store,
+			'logger' => $logger,
+			'tracer' => $services->getTracer(),
+		];
+		if ( MW_ENTRY_POINT !== 'cli' ) {
+			// Send the statsd data post-send on HTTP requests; avoid in CLI mode (T181385)
+			$wanParams['stats'] = $services->getStatsFactory();
+			// Let pre-emptive refreshes happen post-send on HTTP requests
+			$wanParams['asyncHandler'] = DeferredUpdates::addCallableUpdate( ... );
+		}
+
+		return new WANObjectCache( $wanParams );
 	},
 
 	'WatchedItemQueryService' => static function ( MediaWikiServices $services ): WatchedItemQueryService {
@@ -3282,7 +3400,7 @@ return [
 			// The wpAntispam check in EditPage::internalAttemptSave uses the 'SimpleAntiSpam' channel, but
 			// SpamRegexConstraint uses 'SpamRegex'.
 			// TODO can they be combined into the same channel?
-			LoggerFactory::getProvider()->getLogger( 'SpamRegex' ),
+			LoggerFactory::getInstance( 'SpamRegex' ),
 
 			// LinkPurgeRateLimitConstraint
 			$services->getRateLimiter(),
@@ -3372,6 +3490,9 @@ return [
 		return new PageEditingHelper(
 			new ServiceOptions( PageEditingHelper::CONSTRUCTOR_OPTIONS, $services->getMainConfig() ),
 			$services->getContentHandlerFactory(),
+			$services->getMessageFormatterFactory()->getTextFormatter(
+				$services->getContentLanguageCode()->toString()
+			),
 			$services->getParserFactory(),
 			$services->getRevisionStore(),
 		);
@@ -3415,7 +3536,6 @@ return [
 			$services->getBlockActionInfo()
 		);
 	}
-
 ];
 
 // @codeCoverageIgnoreEnd

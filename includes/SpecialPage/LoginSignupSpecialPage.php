@@ -146,9 +146,7 @@ abstract class LoginSignupSpecialPage extends AuthManagerSpecialPage {
 	 * @return LoginHelper
 	 */
 	private function getLoginHelper(): LoginHelper {
-		if ( $this->loginHelper === null ) {
-			$this->loginHelper = new LoginHelper( $this->getContext() );
-		}
+		$this->loginHelper ??= new LoginHelper( $this->getContext() );
 		return $this->loginHelper;
 	}
 
@@ -288,6 +286,19 @@ abstract class LoginSignupSpecialPage extends AuthManagerSpecialPage {
 	}
 
 	/**
+	 * Make sure that the user can use this page. Subclasses can override this method
+	 * to show a custom error page instead of an exception.
+	 *
+	 * @stable to override
+	 * @since 1.48 (also backported to 1.47.1)
+	 * @return bool False if the method shows an error page and the page must stop
+	 */
+	protected function checkPermissionsOrShowError(): bool {
+		$this->checkPermissions();
+		return true;
+	}
+
+	/**
 	 * @param string|null $subPage
 	 */
 	public function execute( $subPage ) {
@@ -327,7 +338,9 @@ abstract class LoginSignupSpecialPage extends AuthManagerSpecialPage {
 		}
 
 		$this->setHeaders();
-		$this->checkPermissions();
+		if ( !$this->checkPermissionsOrShowError() ) {
+			return;
+		}
 
 		// Make sure the system configuration allows log in / sign up
 		if ( !$this->isSignup() && !$authManager->canAuthenticateNow() ) {
@@ -624,6 +637,7 @@ abstract class LoginSignupSpecialPage extends AuthManagerSpecialPage {
 			}
 			$out->addJsConfigVars( [
 				'wgCreateAccountUsernamePolicyUrl' => $userPolicyTitleUrl,
+				'wgCreateAccountUsernamePolicyBulletsHtml' => $this->getCreateAccountUsernamePolicyBulletsHtml()
 			] );
 		} else {
 			// Additional styles for login form
@@ -654,31 +668,44 @@ abstract class LoginSignupSpecialPage extends AuthManagerSpecialPage {
 		if ( $this->getUser()->isNamed() && !$this->isContinued() ) {
 			if ( !$this->isSignup() && $this->securityLevel ) {
 				$securityLevelLower = strtolower( $this->securityLevel );
-				if ( $this->msg( "userlogin-reauth-banner-$securityLevelLower" )->exists() ) {
+				$reauthSubaction = $this->getRequest()->getRawVal( 'reauthSubaction' );
+				if (
+					$reauthSubaction !== null &&
+					$this->msg( "userlogin-reauth-banner-$securityLevelLower-$reauthSubaction" )->exists()
+				) {
+					$submitStatus->warning( "userlogin-reauth-banner-$securityLevelLower-$reauthSubaction" );
+				} elseif ( $this->msg( "userlogin-reauth-banner-$securityLevelLower" )->exists() ) {
 					$submitStatus->warning( "userlogin-reauth-banner-$securityLevelLower" );
 				} else {
 					$submitStatus->warning( 'userlogin-reauth-banner-generic', $this->securityLevel );
 				}
-				$returnTitle = Title::newFromText( $this->mReturnTo );
-				if ( $returnTitle && !$returnTitle->isSpecialPage() ) {
-					$cancelTitle = $returnTitle;
-				} else {
-					$cancelTitle = Title::newMainPage();
-				}
+
+				// Build cancel link
 				$cancelLinkAttribs = [ 'class' => 'mw-authentication-popup-cancel' ];
 				if ( $this->getLoginHelper()->isDisplayModePopup() ) {
 					$cancelLinkAttribs['class'] .= ' mw-authentication-popup-link';
 					$this->getOutput()->addModules( 'mediawiki.authenticationPopup.cancel' );
 				}
+				$returnTitle = Title::newFromText( $this->mReturnTo );
+				if ( $returnTitle && !$returnTitle->isSpecialPage() ) {
+					$cancelLink = $this->getLinkRenderer()->makeLink(
+						$returnTitle->createFragmentTarget( $this->mReturnToAnchor ),
+						$this->msg( 'userlogin-reauth-description-link' )->text(),
+						$cancelLinkAttribs,
+						wfCgiToArray( $this->mReturnToQuery )
+					);
+				} else {
+					$cancelLink = $this->getLinkRenderer()->makeLink(
+						Title::newMainPage(),
+						$this->msg( 'userlogin-reauth-description-link' )->text(),
+						$cancelLinkAttribs
+					);
+				}
+
 				$form->addHeaderHtml(
-					$this->msg( 'userlogin-reauth-description' )->rawParams(
-						$this->getLinkRenderer()->makeLink(
-							$cancelTitle->createFragmentTarget( $this->mReturnToAnchor ),
-							$this->msg( 'userlogin-reauth-description-link' )->text(),
-							$cancelLinkAttribs,
-							wfCgiToArray( $this->mReturnToQuery )
-						)
-					)->parseAsBlock()
+					$this->msg( 'userlogin-reauth-description' )
+						->rawParams( $cancelLink )
+						->parseAsBlock()
 				);
 			} else {
 				// User is accessing the login or signup page while already logged in.
@@ -758,7 +785,7 @@ abstract class LoginSignupSpecialPage extends AuthManagerSpecialPage {
 			$this->getHookRunner()->onSpecialCreateAccountBenefits(
 				$benefitsContainerHtml, $info, $options
 			);
-			$benefitsContainerHtml ??= $this->getBenefitsContainerHtml();
+			$benefitsContainerHtml ??= '';
 			$formAndBenefits = $options['beforeForm']
 				? ( $benefitsContainerHtml . $formBlock )
 				: ( $formBlock . $benefitsContainerHtml );
@@ -771,97 +798,6 @@ abstract class LoginSignupSpecialPage extends AuthManagerSpecialPage {
 			. Html::rawElement( 'div', [ 'class' => 'mw-ui-container' ],
 				$formAndBenefits
 			);
-	}
-
-	/**
-	 * The HTML to be shown in the "benefits to signing in / creating an account" section of the signup/login page.
-	 *
-	 * @unstable Experimental method added in 1.38. As noted in the comment from 2015 for getPageHtml,
-	 *   this should use a template.
-	 * @return string
-	 */
-	protected function getBenefitsContainerHtml(): string {
-		$benefitsContainer = '';
-		$this->getOutput()->addModuleStyles( [ 'oojs-ui.styles.icons-user' ] );
-		if ( $this->isSignup() && $this->showExtraInformation() ) {
-			if ( !$this->getUser()->isTemp() ) {
-				// The following messages are used here:
-				// * createacct-benefit-icon1 createacct-benefit-head1 createacct-benefit-text1
-				// * createacct-benefit-icon2 createacct-benefit-head2 createacct-benefit-text2
-				// * createacct-benefit-icon3 createacct-benefit-head3 createacct-benefit-text3
-				$benefitCount = 3;
-				$benefitList = '';
-				for ( $benefitIdx = 1; $benefitIdx <= $benefitCount; $benefitIdx++ ) {
-					$numberUnescaped = $this->msg( "createacct-benefit-head$benefitIdx" )->text();
-					$numberHtml = Html::rawElement( 'strong', [], $numberUnescaped );
-					$iconClass = $this->msg( "createacct-benefit-icon$benefitIdx" )->text();
-					$benefitList .= Html::rawElement( 'div', [ 'class' => "mw-number-text $iconClass" ],
-						Html::rawElement( 'p', [],
-							$this->msg( "createacct-benefit-text$benefitIdx" )->params(
-								$numberUnescaped,
-								$numberHtml
-							)->parse()
-						)
-					);
-				}
-				$benefitsContainer = Html::rawElement( 'div', [ 'class' => 'mw-createacct-benefits-container' ],
-					Html::element( 'div', [ 'class' => 'mw-createacct-benefits-heading' ],
-						$this->msg( 'createacct-benefit-heading' )->text()
-					)
-					. Html::rawElement( 'div', [ 'class' => 'mw-createacct-benefits-list' ], $benefitList )
-				);
-			} else {
-				$benefitList = '';
-				$this->getOutput()->addModuleStyles(
-					[
-						'oojs-ui.styles.icons-moderation',
-						'oojs-ui.styles.icons-interactions',
-					]
-				);
-				$benefits = [
-					[
-						'icon' => 'oo-ui-icon-unStar',
-						'description' => $this->msg( "benefit-1-description" )->escaped()
-					],
-					[
-						'icon' => 'oo-ui-icon-userContributions',
-						'description' => $this->msg( "benefit-2-description" )->escaped()
-					],
-					[
-						'icon' => 'oo-ui-icon-settings',
-						'description' => $this->msg( "benefit-3-description" )->escaped()
-					]
-				];
-				foreach ( $benefits as $benefit ) {
-					$benefitContent = Html::rawElement( 'div', [ 'class' => 'mw-benefit-item' ],
-						Html::rawElement( 'span', [ 'class' => $benefit[ 'icon' ] ] )
-						. Html::rawElement( 'p', [], $benefit['description'] )
-					);
-
-					$benefitList .= Html::rawElement(
-						'div', [ 'class' => 'mw-benefit-item-wrapper' ], $benefitContent );
-				}
-
-				$benefitsListWrapper = Html::rawElement(
-					'div', [ 'class' => 'mw-benefit-list-wrapper' ], $benefitList );
-
-				$headingSubheadingWrapper = Html::rawElement( 'div', [ 'class' => 'mw-heading-subheading-wrapper' ],
-					Html::element( 'h2', [],
-						$this->msg( 'createacct-benefit-heading-temp-user' )->text()
-					)
-					. Html::element( 'p', [ 'class' => 'mw-benefit-subheading' ],
-						$this->msg( 'createacct-benefit-subheading-temp-user' )->text()
-					)
-				);
-
-				$benefitsContainer = Html::rawElement(
-					'div', [ 'class' => 'mw-createacct-benefits-container' ],
-					$headingSubheadingWrapper
-					. $benefitsListWrapper
-				);
-			}
-		}
-		return $benefitsContainer;
 	}
 
 	/**
@@ -939,6 +875,23 @@ abstract class LoginSignupSpecialPage extends AuthManagerSpecialPage {
 	protected function showExtraInformation() {
 		return $this->authAction !== $this->getContinueAction( $this->authAction )
 			&& ( !$this->securityLevel || !$this->getUser()->isNamed() );
+	}
+
+	/**
+	 * Parsed HTML for the username policy popover bullet list items.
+	 *
+	 * This is needed, because the community might override these messages with ones that inlcude local links.
+	 * But if those links are rendered in javascript, then they would point to pages on the auth-domain,
+	 * and that doesn't work.
+	 *
+	 * @return string[]
+	 */
+	private function getCreateAccountUsernamePolicyBulletsHtml(): array {
+		return [
+			$this->msg( 'createacct-username-policy-popover-bullet1' )->parse(),
+			$this->msg( 'createacct-username-policy-popover-bullet2' )->parse(),
+			$this->msg( 'createacct-username-policy-popover-bullet3' )->parse(),
+		];
 	}
 
 	/**
@@ -1032,6 +985,7 @@ abstract class LoginSignupSpecialPage extends AuthManagerSpecialPage {
 					'autocomplete' => 'email',
 					// FIXME will break non-standard providers
 					'required' => $config->get( MainConfigNames::EmailConfirmToEdit ),
+					'show-optional-flag' => !$config->get( MainConfigNames::EmailConfirmToEdit ),
 					'validation-callback' => function ( $value, $alldata ) {
 						// AuthManager will check most of these, but that will make the auth
 						// session fail and this won't, so nicer to do it this way
@@ -1105,7 +1059,6 @@ abstract class LoginSignupSpecialPage extends AuthManagerSpecialPage {
 						'submit' )->text(),
 					'name' => 'wpCreateaccount',
 					'id' => 'wpCreateaccount',
-					'size' => 'large',
 					'weight' => 100,
 				],
 			];
@@ -1177,7 +1130,6 @@ abstract class LoginSignupSpecialPage extends AuthManagerSpecialPage {
 							'pt-login-' . $continuePart . 'button'
 						)->text(),
 					'id' => 'wpLoginAttempt',
-					'size' => 'large',
 					'weight' => 100,
 				],
 				'linkcontainer' => [

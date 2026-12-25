@@ -1361,17 +1361,11 @@ abstract class Installer {
 		// The order of credits will be the order of $load,
 		// so the first extension is the one we want to load,
 		// everything else is a dependency
-		$i = 0;
+		$credits = array_shift( $info['credits'] ) ?? [];
 		foreach ( $info['credits'] as $credit ) {
-			$i++;
-			if ( $i == 1 ) {
-				// Extension we want to load
-				continue;
-			}
 			$type = basename( $credit['path'] ) === 'skin.json' ? 'skins' : 'extensions';
 			$ret['requires'][$type][] = $credit['name'];
 		}
-		$credits = array_values( $info['credits'] )[0];
 		if ( isset( $credits['url'] ) ) {
 			$ret['url'] = $credits['url'];
 		}
@@ -1475,12 +1469,6 @@ abstract class Installer {
 	 * Override the necessary bits of the config to run an installation.
 	 */
 	public static function overrideConfig( SettingsBuilder $settings ) {
-		// Use PHP's built-in session handling, since MediaWiki's
-		// SessionHandler can't work before we have an object cache set up.
-		if ( !defined( 'MW_NO_SESSION_HANDLER' ) ) {
-			define( 'MW_NO_SESSION_HANDLER', 1 );
-		}
-
 		$settings->overrideConfigValues( [
 
 			// Don't access the database

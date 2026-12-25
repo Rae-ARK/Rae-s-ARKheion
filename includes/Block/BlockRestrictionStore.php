@@ -9,6 +9,7 @@
 namespace MediaWiki\Block;
 
 use MediaWiki\Block\Restriction\ActionRestriction;
+use MediaWiki\Block\Restriction\CreatePageNamespaceRestriction;
 use MediaWiki\Block\Restriction\NamespaceRestriction;
 use MediaWiki\Block\Restriction\PageRestriction;
 use MediaWiki\Block\Restriction\Restriction;
@@ -169,7 +170,7 @@ class BlockRestrictionStore {
 
 		// If removing all of the restrictions, then just delete them all.
 		if ( !$restrictions ) {
-			$blockIds = array_map( 'intval', $blockIds );
+			$blockIds = array_map( intval( ... ), $blockIds );
 			return $this->deleteByBlockId( $blockIds );
 		}
 
@@ -352,6 +353,8 @@ class BlockRestrictionStore {
 				return NamespaceRestriction::newFromRow( $row );
 			case ActionRestriction::TYPE_ID:
 				return ActionRestriction::newFromRow( $row );
+			case CreatePageNamespaceRestriction::TYPE_ID:
+				return CreatePageNamespaceRestriction::newFromRow( $row );
 			default:
 				return null;
 		}

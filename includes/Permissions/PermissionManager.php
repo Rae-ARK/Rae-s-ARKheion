@@ -9,6 +9,7 @@ namespace MediaWiki\Permissions;
 use InvalidArgumentException;
 use LogicException;
 use MediaWiki\Actions\ActionFactory;
+use MediaWiki\Api\ApiMessage;
 use MediaWiki\Auth\AuthManager;
 use MediaWiki\Block\AbstractBlock;
 use MediaWiki\Block\Block;
@@ -20,7 +21,6 @@ use MediaWiki\Context\RequestContext;
 use MediaWiki\Exception\PermissionsError;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\HookContainer\HookRunner;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Message\Message;
@@ -28,8 +28,10 @@ use MediaWiki\Page\PageIdentity;
 use MediaWiki\Page\PageReference;
 use MediaWiki\Page\RedirectLookup;
 use MediaWiki\Request\WebRequest;
+use MediaWiki\Skin\Components\SkinComponentUtils;
 use MediaWiki\SpecialPage\SpecialPage;
 use MediaWiki\SpecialPage\SpecialPageFactory;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\NamespaceInfo;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleFormatter;
@@ -127,6 +129,7 @@ class PermissionManager {
 		'createwithcontentmodel',
 		'createpage',
 		'createtalk',
+		'deferredblock',
 		'delete',
 		'delete-redirect',
 		'deletechangetags',
@@ -196,6 +199,7 @@ class PermissionManager {
 		'upload_by_url',
 		'userrights',
 		'userrights-interwiki',
+		'userrights-limited',
 		'viewmyprivateinfo',
 		'viewmywatchlist',
 		'viewsuppressed',
@@ -500,6 +504,18 @@ class PermissionManager {
 
 			if ( $short && !$status->isGood() ) {
 				break;
+			}
+		}
+
+		// If RIGOR_SECURE was used and the permission check was successful, assume that the user
+		// is about to take the action, and extend their reauthentication window for any
+		// reauth operations that were checked
+		if ( $status->isGood() && $rigor === self::RIGOR_SECURE ) {
+			// FIXME move securitySensitiveOperationStatus to Session or SessionBackend, so that we
+			// can use it here. We can't dependency-inject AuthManager because of a circular dependency.
+			$authManager = MediaWikiServices::getInstance()->getAuthManager();
+			foreach ( $status->getCheckedReauthOperations() as $operation ) {
+				$authManager->securitySensitiveOperationDone( $operation );
 			}
 		}
 
@@ -831,7 +847,7 @@ class PermissionManager {
 	/**
 	 * Return the Block object applicable for the given permission check, if any.
 	 *
-	 * @internal for use by UserAuthority only
+	 * @internal For use by UserAuthority and DeferredBlockMaterializer
 	 *
 	 * @param string $action The action to check
 	 * @param User $user User to check
@@ -851,18 +867,7 @@ class PermissionManager {
 		$page,
 		?WebRequest $request
 	): ?Block {
-		// Unblocking handled in SpecialUnblock
-		if ( $rigor === self::RIGOR_QUICK || in_array( $action, [ 'unblock' ] ) ) {
-			return null;
-		}
-
-		// Optimize for a very common case
-		if ( $action === 'read' && !$this->options->get( MainConfigNames::BlockDisablesLogin ) ) {
-			return null;
-		}
-
-		// Implicit rights aren't blockable (T350117, T350202).
-		if ( in_array( $action, $this->getImplicitRights(), true ) ) {
+		if ( $rigor === self::RIGOR_QUICK || !$this->isBlockableAction( $action ) ) {
 			return null;
 		}
 
@@ -871,7 +876,7 @@ class PermissionManager {
 		$requestIfNotExempt = $isExempt ? null : $request;
 
 		// Create account blocks are implemented separately due to weird IP exemption rules
-		if ( in_array( $action, [ 'createaccount', 'autocreateaccount' ], true ) ) {
+		if ( $this->isCreateAccountAction( $action ) ) {
 			return $this->blockManager->getCreateAccountBlock(
 				$user,
 				$requestIfNotExempt,
@@ -883,6 +888,67 @@ class PermissionManager {
 		if ( !$block ) {
 			return null;
 		}
+		return $this->filterBlockForAction( $block, $action, $user, $page );
+	}
+
+	private function isBlockableAction( string $action ): bool {
+		// Unblocking handled in SpecialUnblock
+		if ( $action === 'unblock' ) {
+			return false;
+		}
+
+		// Optimize for a very common case
+		if ( $action === 'read' && !$this->options->get( MainConfigNames::BlockDisablesLogin ) ) {
+			return false;
+		}
+
+		// Implicit rights aren't blockable (T350117, T350202).
+		return !in_array( $action, $this->getImplicitRights(), true );
+	}
+
+	private function isCreateAccountAction( string $action ): bool {
+		return in_array( $action, [ 'createaccount', 'autocreateaccount' ], true );
+	}
+
+	/**
+	 * Check if the block prevents the user from performing the action.
+	 *
+	 * Unlike getApplicableBlock(), this does not load the blocks of the user. It checks
+	 * only the given block, for example a deferred block that is not enforced yet.
+	 *
+	 * @internal For use by DeferredBlockMaterializer
+	 * @since 1.48
+	 * @param AbstractBlock $block
+	 * @param string $action The action to check
+	 * @param User $user The user that attempts the action
+	 * @param LinkTarget|PageReference|null $page
+	 * @return bool
+	 */
+	public function blockPreventsAction( AbstractBlock $block, string $action, User $user, $page ): bool {
+		if ( !$this->isBlockableAction( $action ) ) {
+			return false;
+		}
+		if ( $this->isCreateAccountAction( $action ) ) {
+			return (bool)$block->appliesToRight( $action );
+		}
+		return $this->filterBlockForAction( $block, $action, $user, $page ) !== null;
+	}
+
+	/**
+	 * Remove the parts of a block that don't apply to the given action and page.
+	 *
+	 * @param AbstractBlock $block
+	 * @param string $action The action to check
+	 * @param User $user User to check
+	 * @param LinkTarget|PageReference|null $page
+	 * @return ?AbstractBlock The applicable parts of the block, or null if none apply
+	 */
+	private function filterBlockForAction(
+		AbstractBlock $block,
+		string $action,
+		User $user,
+		$page
+	): ?AbstractBlock {
 		$userIsHidden = $block->getHideName();
 
 		// Remove elements from the block that explicitly allow the action
@@ -946,6 +1012,11 @@ class PermissionManager {
 						// Special handling for a user's own talk page. The block is not aware
 						// of the user, so this must be done here.
 						return $originalBlock->appliesToUsertalk( $targetTitle );
+					} elseif (
+						$action === 'create' &&
+						$originalBlock->appliesToCreatePageInNamespace( $targetTitle->getNamespace() )
+					) {
+						return true;
 					} else {
 						return $originalBlock->appliesToTitle( $targetTitle );
 					}
@@ -1352,16 +1423,30 @@ class PermissionManager {
 		}
 
 		// Check $wgNamespaceProtection for restricted namespaces
-		if ( $this->isNamespaceProtected( $title->getNamespace(), $user )
+		$nsRights = $this->options->get( MainConfigNames::NamespaceProtection )[$title->getNamespace()] ?? [];
+		if ( $nsRights
 			// Allow admins and oversighters to view deleted content, even if they
 			// cannot restore it. See T362536. Allow (un)watch too (T373758)
 			&& !in_array( $action, [ 'deletedhistory', 'deletedtext', 'viewsuppressed', 'editmywatchlist' ], true )
 		) {
-			$ns = $title->getNamespace() === NS_MAIN ?
-				wfMessage( 'nstab-main' )->text() : $title->getNsText();
-			if ( $title->getNamespace() === NS_MEDIAWIKI ) {
+			$nsStatus = PermissionStatus::newEmpty();
+			$protected = false;
+			foreach ( (array)$nsRights as $right ) {
+				$rightStatus = $this->getUserRightStatus( $user, $right, $rigor, false );
+				// Keep reauthentication results so the user is prompted to reauthenticate (T444228)
+				if ( !$rightStatus->isOK() && $rightStatus->getReauthOperation() === null ) {
+					$protected = true;
+					break;
+				}
+				$nsStatus->merge( $rightStatus );
+			}
+			if ( !$protected ) {
+				$status->merge( $nsStatus );
+			} elseif ( $title->getNamespace() === NS_MEDIAWIKI ) {
 				$status->fatal( 'protectedinterface', $action );
 			} else {
+				$ns = $title->getNamespace() === NS_MAIN ?
+					wfMessage( 'nstab-main' )->text() : $title->getNsText();
 				$status->fatal( 'namespaceprotected', $ns, $action );
 			}
 		}
@@ -1558,6 +1643,10 @@ class PermissionManager {
 	 * @param bool $detailedPermissionErrors If true, use a detailed error message that explains
 	 *   which groups the user needs to be in to be allowed to take the action. If false, use a
 	 *   generic "not allowed" error message ('badaccess-group0')
+	 * @param bool $recordSecuritySensitiveOperation If this is true, and $rigor is RIGOR_SECURE,
+	 *   and the permission check was successful, call AuthManager::securitySensitiveOperationDone()
+	 *   for any reauthentication operations that were checked. This should be set to true if the
+	 *   caller is going to perform the action if the check is successful.
 	 * @return PermissionStatus
 	 * @since 1.47
 	 */
@@ -1566,6 +1655,7 @@ class PermissionManager {
 		string $right,
 		string $rigor = self::RIGOR_SECURE,
 		bool $detailedPermissionErrors = true,
+		bool $recordSecuritySensitiveOperation = false
 	): PermissionStatus {
 		$status = PermissionStatus::newEmpty();
 
@@ -1587,6 +1677,11 @@ class PermissionManager {
 		// Deny actions that require reauthentication if the user hasn't recently reauthenticated
 		$operation = $this->options->get( MainConfigNames::ReauthenticateForActions )[ $right ] ?? false;
 		if ( $operation !== false ) {
+			// Record the operation regardless of whether the reauth requirement
+			// is currently satisfied, so callers can arm client-side reauth UX
+			// for the case where it expires mid-action (T430197).
+			$status->addCheckedReauthOperation( $operation );
+
 			// securitySensitiveOperationStatus() can only check for the currently logged-in user
 			// If $user is not that user, we can't check whether they've reauthenticated, so behave
 			// as if they haven't.
@@ -1600,12 +1695,32 @@ class PermissionManager {
 			if ( $reauth === AuthManager::SEC_REAUTH ) {
 				$status->setReauthOperation( $operation );
 				if ( $rigor === self::RIGOR_SECURE ) {
-					$status->fatal( 'badaccess-reauthenticate', $operation );
+					$context = RequestContext::getMain();
+					$title = $context->getTitle();
+					$returnToParams = $title !== null
+						? SkinComponentUtils::getReturnToParam(
+							$title,
+							$context->getRequest(),
+							$context->getAuthority()
+						)
+						: [];
+					$loginUrl = SpecialPage::getSafeTitleFor( 'Userlogin' )
+						?->getFullURL( [ 'force' => $operation ] + $returnToParams );
+					// The operation is passed as $1 for compatibility with older translations
+					// that still use it inside a {{fullurl:...}} to build the login link. New
+					// translations should use $2 (the full URL) directly.
+					$status->fatal( ApiMessage::create(
+						[ 'badaccess-reauthenticate', $operation, $loginUrl ],
+						'reauthenticate',
+						[ 'operation' => $operation ]
+					) );
 				}
 			} elseif ( $reauth === AuthManager::SEC_FAIL ) {
 				$status->setReauthOperation( $operation );
 				// If the user cannot reauthenticate, that is fatal regardless of $rigor
 				$status->fatal( 'badaccess-cannotreauthenticate', $operation );
+			} elseif ( $recordSecuritySensitiveOperation && $rigor === self::RIGOR_SECURE ) {
+				$authManager->securitySensitiveOperationDone( $operation );
 			}
 		}
 
@@ -1671,15 +1786,22 @@ class PermissionManager {
 	 * @since 1.34
 	 * @param UserIdentity $user
 	 * @param string $action
+	 * @param bool $recordSecuritySensitiveOperation See getUserRightStatus()
 	 * @return bool True if allowed
 	 */
-	public function userHasRight( UserIdentity $user, $action = '' ): bool {
+	public function userHasRight(
+		UserIdentity $user,
+		$action = '',
+		bool $recordSecuritySensitiveOperation = false
+	): bool {
 		if ( $action === '' ) {
 			// In the spirit of DWIM
 			return true;
 		}
 
-		return $this->getUserRightStatus( $user, $action, self::RIGOR_SECURE, false )->isOK();
+		return $this->getUserRightStatus(
+			$user, $action, self::RIGOR_SECURE, false, $recordSecuritySensitiveOperation
+		)->isOK();
 	}
 
 	/**
@@ -1913,21 +2035,6 @@ class PermissionManager {
 			$this->implicitRights = array_diff( $rights, $this->getAllPermissions() );
 		}
 		return $this->implicitRights;
-	}
-
-	/**
-	 * Determine if $user is unable to edit pages in namespace because it has been protected.
-	 *
-	 * @param int $index
-	 * @param UserIdentity $user
-	 * @return bool
-	 */
-	private function isNamespaceProtected( $index, UserIdentity $user ): bool {
-		$namespaceProtection = $this->options->get( MainConfigNames::NamespaceProtection );
-		if ( isset( $namespaceProtection[$index] ) ) {
-			return !$this->userHasAllRights( $user, ...(array)$namespaceProtection[$index] );
-		}
-		return false;
 	}
 
 	/**

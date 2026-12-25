@@ -96,7 +96,7 @@ class RevDelRevisionList extends RevDelList {
 	 * @return IResultWrapper
 	 */
 	public function doQuery( $db ) {
-		$ids = array_map( 'intval', $this->ids );
+		$ids = array_map( intval( ... ), $this->ids );
 		$queryBuilder = $this->revisionStore->newSelectQueryBuilder( $db )
 			->joinComment()
 			->joinUser()
@@ -171,7 +171,7 @@ class RevDelRevisionList extends RevDelList {
 
 	/**
 	 * @param array $bitPars See RevisionDeleter::extractBitfield
-	 * @param array $visibilityChangeMap [id => ['oldBits' => $oldBits, 'newBits' => $newBits], ... ]
+	 * @param array<int,array{oldBits: int, newBits: int}> $visibilityChangeMap
 	 * @param array $tags
 	 * @param LogEntry $logEntry
 	 * @param bool $suppressed

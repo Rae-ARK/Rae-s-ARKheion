@@ -8,10 +8,9 @@ use MediaWiki\MainConfigNames;
 use MediaWiki\Rest\Handler;
 use MediaWiki\Rest\LocalizedHttpException;
 use MediaWiki\Rest\Module\Module;
-use MediaWiki\Rest\Module\ModuleMode;
+use MediaWiki\Rest\Module\ModuleAvailability;
 use MediaWiki\Rest\RequestData;
 use MediaWiki\Rest\Response;
-use MediaWiki\Rest\ResponseFactory;
 use MediaWiki\Rest\SimpleHandler;
 use MediaWiki\Rest\Validator\Validator;
 use MediaWiki\Session\SessionManagerInterface;
@@ -33,17 +32,20 @@ class ModuleSpecHandler extends SimpleHandler {
 		MainConfigNames::RightsText,
 		MainConfigNames::EmergencyContact,
 		MainConfigNames::Sitename,
-		MainConfigNames::RestExternalModules,
+		MainConfigNames::CanonicalServer,
+		MainConfigNames::RestLocalModuleTestBaseUrl,
+		MainConfigNames::RestTermsOfServiceUrl,
 	];
 
-	private ServiceOptions $options;
-	private SessionManagerInterface $sessionManager;
+	private readonly ServiceOptions $options;
 
-	public function __construct( Config $config, SessionManagerInterface $sessionManager ) {
+	public function __construct(
+		Config $config,
+		private readonly SessionManagerInterface $sessionManager,
+	) {
 		$options = new ServiceOptions( self::CONSTRUCTOR_OPTIONS, $config );
 		$options->assertRequiredOptions( self::CONSTRUCTOR_OPTIONS );
 		$this->options = $options;
-		$this->sessionManager = $sessionManager;
 	}
 
 	/**
@@ -59,31 +61,43 @@ class ModuleSpecHandler extends SimpleHandler {
 			$moduleName .= '/' . $version;
 		}
 
-		$mode = null;
 		if ( $moduleName === '-' ) {
-			// Hack that allows us to fetch a spec for the empty module prefix
+			// Spec for the prefix-less module.
 			$moduleName = '';
-			$mode = ModuleMode::PUBLISHED;
+		}
+
+		$moduleInfo = $this->getRouter()->getModuleManager()->getModuleInfo( $moduleName );
+		if ( !$moduleInfo ) {
+			throw new LocalizedHttpException(
+				MessageValue::new( 'rest-unknown-module' )->params( $moduleName ),
+				404
+			);
 		}
 
 		// Suppress OpenAPI spec for HIDDEN or DISABLED modules. This is not a security or
 		// protection mechanism. MediaWiki is open source, so callers can learn the details of
 		// its endpoints.  This is just a way to hide the spec in cases where it should not be
 		// available.
-		$mode ??= $this->getRouter()->getModuleManager()->getModuleMode( $moduleName );
-		if ( $mode === ModuleMode::HIDDEN || $mode === ModuleMode::DISABLED ) {
+		if (
+			$moduleInfo->getAvailability() === ModuleAvailability::HIDDEN ||
+			$moduleInfo->getAvailability() === ModuleAvailability::DISABLED
+		) {
 			throw new LocalizedHttpException(
 				MessageValue::new( 'rest-unavailable-spec' )->params( $moduleName ),
 				403
 			);
 		}
 
-		// If this is an external module, redirect to its spec
-		$restExternalModules = $this->options->get( MainConfigNames::RestExternalModules );
-		$em = $restExternalModules[$moduleName] ?? null;
-		if ( $em ) {
-			$response = $this->getResponseFactory()->createPermanentRedirect( $em['spec'] );
-			return $response;
+		// If this module is external, redirect to its spec.
+		if ( $moduleInfo->isExternal() ) {
+			$specUrl = $this->getRouter()->getModuleSpecUrl( $moduleName );
+			if ( $specUrl === null ) {
+				throw new LocalizedHttpException(
+					MessageValue::new( 'rest-unavailable-spec' )->params( $moduleName ),
+					500
+				);
+			}
+			return $this->getResponseFactory()->createPermanentRedirect( $specUrl );
 		}
 
 		$module = $this->getRouter()->getModule( $moduleName );
@@ -94,27 +108,30 @@ class ModuleSpecHandler extends SimpleHandler {
 			);
 		}
 
-		$spec = [
+		$oad = [
 			'openapi' => '3.0.0',
 			'info' => $this->getInfoSpec( $module ),
 			'servers' => $this->getServerSpec( $module ),
 			'externalDocs' => $module->getOpenApiExternalDocs(),
 			'tags' => $module->getOpenApiTags(),
 			'paths' => $this->getPathsSpec( $module ),
-			'components' => $this->getComponentsSpec(),
+			'components' => $this->getComponentsSpec( $moduleName ),
 		];
 
-		unset( $spec['info']['deprecationSettings'] );
+		// Remove some extra info outside the standard OAD schema
+		unset( $oad['info']['deprecationSettings'] );
+		unset( $oad['info']['oadSpecPath'] );
 
-		if ( !$spec['externalDocs'] ) {
-			unset( $spec['externalDocs'] );
+		if ( !$oad['externalDocs'] ) {
+			unset( $oad['externalDocs'] );
 		}
 
-		if ( empty( $spec['tags'] ) ) {
-			unset( $spec['tags'] );
+		if ( empty( $oad['tags'] ) ) {
+			unset( $oad['tags'] );
 		}
 
-		return $spec;
+		$oad = $this->getJsonLocalizer()->localizeJson( $oad );
+		return $oad;
 	}
 
 	/**
@@ -136,17 +153,44 @@ class ModuleSpecHandler extends SimpleHandler {
 			$title = "$prefix " . $moduleStr;
 		}
 
-		return $module->getOpenApiInfo() + [
+		$info = $module->getOpenApiInfo() + [
 			'title' => $title,
 			'version' => '',
 			'license' => $this->getLicenseSpec(),
 			'contact' => $this->getContactSpec(),
 		];
+
+		$sandboxUrl = $this->getLocalModuleSandboxUrl( $module );
+		if ( $sandboxUrl !== null ) {
+			if ( isset( $info['x-i18n-description'] ) && $info['x-i18n-description'] !== '' ) {
+				$info['description'] = $this->getJsonLocalizer()->getFormattedMessage( $info['x-i18n-description'] );
+				unset( $info['x-i18n-description'] );
+			}
+
+			$host = parse_url( $sandboxUrl, PHP_URL_HOST );
+			if ( isset( $info['description'] ) && $info['description'] !== '' ) {
+				$info['description'] = $this->getJsonLocalizer()->getFormattedMessage(
+					new MessageValue(
+						'rest-sandbox-recommend-test-server-with-description',
+						[ $info['description'], $host ]
+					)
+				);
+			} else {
+				$info['description'] = $this->getJsonLocalizer()->getFormattedMessage(
+					new MessageValue( 'rest-sandbox-recommend-test-server', [ $host ] )
+				);
+			}
+		}
+
+		$termsOfService = $this->options->get( MainConfigNames::RestTermsOfServiceUrl );
+		if ( is_string( $termsOfService ) && $termsOfService !== '' ) {
+			$info['termsOfService'] = $termsOfService;
+		}
+
+		return $info;
 	}
 
 	private function getLicenseSpec(): array {
-		// TODO: get terms-of-use URL, not content license.
-
 		return [
 			'name' => $this->options->get( MainConfigNames::RightsText ),
 			'url' => $this->options->get( MainConfigNames::RightsUrl ),
@@ -154,28 +198,81 @@ class ModuleSpecHandler extends SimpleHandler {
 	}
 
 	private function getContactSpec(): array {
-		return [
-			'email' => $this->options->get( MainConfigNames::EmergencyContact ),
+		$contact = [
+			'name' => $this->options->get( MainConfigNames::Sitename ),
+			'url' => $this->options->get( MainConfigNames::CanonicalServer ),
 		];
+
+		$email = $this->options->get( MainConfigNames::EmergencyContact );
+		// OpenAPI requires contact.email to be a valid email address. Keep the rest
+		// of the contact object intact and omit the field when the configured value
+		// does not satisfy that format.
+		if ( is_string( $email ) && filter_var( $email, FILTER_VALIDATE_EMAIL ) !== false ) {
+			$contact['email'] = $email;
+		}
+
+		return $contact;
 	}
 
 	private function getServerSpec( Module $module ): array {
-		$prefix = $module->getPathPrefix();
+		$prodUrl = $this->getModuleRouteUrl( $module );
+		$sandboxUrl = $this->getLocalModuleSandboxUrl( $module );
 
-		if ( $prefix !== '' ) {
-			$prefix = "/$prefix";
+		if ( $sandboxUrl !== null ) {
+			$localizer = $this->getJsonLocalizer();
+			return [
+				[
+					'url' => $prodUrl,
+					'description' => $localizer->getFormattedMessage( 'rest-sandbox-server-production' ),
+				],
+				[
+					'url' => $sandboxUrl,
+					'description' => $localizer->getFormattedMessage( 'rest-sandbox-server-sandbox' ),
+				]
+			];
 		}
 
 		return [
 			[
-				'url' => $this->getRouter()->getRouteUrl( $prefix ),
+				'url' => $prodUrl,
 			]
 		];
 	}
 
+	/**
+	 * Get the absolute entry point route URL for the given module's path prefix.
+	 *
+	 * @param Module $module The REST module to resolve the prefix for
+	 * @return string The absolute route URL (e.g., https://en.wikipedia.org/w/rest.php/specs/v0)
+	 */
+	private function getModuleRouteUrl( Module $module ): string {
+		$prefix = $module->getPathPrefix();
+		if ( $prefix !== '' ) {
+			$prefix = "/$prefix";
+		}
+		return $this->getRouter()->getRouteUrl( $prefix );
+	}
+
+	/**
+	 * Get the absolute sandbox route URL for the given module, if configured via $wgRestLocalModuleTestBaseUrl.
+	 *
+	 * @param Module $module The REST module to resolve the sandbox URL for
+	 * @return string|null The absolute sandbox route URL, or null if not configured
+	 */
+	private function getLocalModuleSandboxUrl( Module $module ): ?string {
+		$sandboxBaseUrl = $this->options->get( MainConfigNames::RestLocalModuleTestBaseUrl );
+		if ( $sandboxBaseUrl === null || $sandboxBaseUrl === '' ) {
+			return null;
+		}
+		$prefix = $module->getPathPrefix();
+		if ( $prefix !== '' ) {
+			return rtrim( $sandboxBaseUrl, '/' ) . '/' . $prefix;
+		}
+		return $sandboxBaseUrl;
+	}
+
 	private function getPathsSpec( Module $module ): array {
 		$specs = [];
-		$usedOpIds = [];
 
 		// XXX: We currently don't support meta-data on OpenAPI path objects
 		//      (summary, description).
@@ -184,7 +281,7 @@ class ModuleSpecHandler extends SimpleHandler {
 			foreach ( $methods as $mth ) {
 				$key = strtolower( $mth );
 				$mth = strtoupper( $mth );
-				$specs[ $path ][ $key ] = $this->getRouteSpec( $module, $path, $mth, $usedOpIds );
+				$specs[ $path ][ $key ] = $this->getRouteSpec( $module, $path, $mth );
 			}
 		}
 
@@ -201,11 +298,9 @@ class ModuleSpecHandler extends SimpleHandler {
 	 * @param Module $module
 	 * @param string $path Route path, e.g. "/v1/page/{title}"
 	 * @param string $method HTTP method (case-insensitive)
-	 * @param array &$usedOpIds Operation IDs already assigned in this spec,
-	 *   updated in-place to include the ID assigned here
 	 * @return array OpenAPI operation object
 	 */
-	private function getRouteSpec( Module $module, string $path, string $method, array &$usedOpIds ): array {
+	private function getRouteSpec( Module $module, string $path, string $method ): array {
 		$request = new RequestData( [ 'method' => $method ] );
 		$handler = $module->getHandlerForPath( $path, $request, false );
 
@@ -214,23 +309,11 @@ class ModuleSpecHandler extends SimpleHandler {
 		$operationSpec['security'] = $this->getOpenApiSecurityRequirements( $handler );
 
 		// If the spec already contains an explicit operationId (e.g. set in the JSON
-		// definition file via $oasKeys), respect it. Otherwise auto-generate one.
+		// definition file via $oasKeys), respect it. Otherwise auto-generate one
+		// from the method and path, see pathToOperationId().
 		if ( !isset( $operationSpec['operationId'] ) ) {
-			$baseId = self::generateOperationId(
-				$method,
-				$operationSpec['summary'] ?? null,
-				$path
-			);
-			$operationId = $baseId;
-			$counter = 2;
-			while ( in_array( $operationId, $usedOpIds, true ) ) {
-				$operationId = $baseId . $counter;
-				$counter++;
-			}
-			$operationSpec['operationId'] = $operationId;
+			$operationSpec['operationId'] = self::pathToOperationId( $method, $path );
 		}
-
-		$usedOpIds[] = $operationSpec['operationId'];
 
 		return $operationSpec;
 	}
@@ -284,54 +367,19 @@ class ModuleSpecHandler extends SimpleHandler {
 	}
 
 	/**
-	 * Generate an operationId for an operation.
-	 *
-	 * Uses the summary when available (more readable), falls back to the path.
-	 *
-	 * @param string $method HTTP method (case-insensitive; will be normalized to lowercase)
-	 * @param string|null $summary Localized summary, or null/empty if absent
-	 * @param string $path Route path, e.g. "/v1/page/{title}"
-	 * @return string camelCase operationId
-	 */
-	private static function generateOperationId(
-		string $method,
-		?string $summary,
-		string $path
-	): string {
-		if ( $summary !== null && trim( $summary ) !== '' ) {
-			return self::summaryToOperationId( $method, $summary );
-		}
-		return self::pathToOperationId( $method, $path );
-	}
-
-	/**
-	 * Derive an operationId from the HTTP method and operation summary.
-	 *
-	 * Converts the summary to camelCase and prepends the HTTP method in lowercase.
-	 * Example: method=GET, summary="Search pages" → "getSearchPages"
-	 *
-	 * @param string $method HTTP method (case-insensitive)
-	 * @param string $summary The operation summary string
-	 * @return string camelCase operationId
-	 */
-	private static function summaryToOperationId( string $method, string $summary ): string {
-		// Replace any non-alphanumeric character with a space, then split into words.
-		$clean = preg_replace( '/[^a-zA-Z0-9]/', ' ', $summary );
-		$words = preg_split( '/\s+/', trim( $clean ), -1, PREG_SPLIT_NO_EMPTY );
-		$id = strtolower( $method );
-		foreach ( $words as $word ) {
-			$id .= ucfirst( strtolower( $word ) );
-		}
-		return $id;
-	}
-
-	/**
 	 * Derive an operationId from the HTTP method and route path.
-	 * Used as a fallback when no summary is available.
 	 *
 	 * Path parameters ({name}) become "ByName". Hyphens, underscores and other
 	 * non-alphanumeric characters act as word separators.
 	 * Example: method=GET, path="/v1/page/{title}/links" → "getV1PageByTitleLinks"
+	 *
+	 * @note The ID is unique only if the paths of a module differ in more than case,
+	 * separators, non-ASCII characters or the name of a path parameter. For
+	 * example, "/foo-bar" and "/foo/bar" both yield "getFooBar". By convention,
+	 * such combinations of paths should not exist, but we do not protect against
+	 * them here. When the logic for generating the operationId moves somewhere
+	 * reusable, like ModuleManager, we can write a structure test that ensures
+	 * that operationIds are unique per module.
 	 *
 	 * @param string $method HTTP method (case-insensitive)
 	 * @param string $path Route path, e.g. "/v1/page/{title}/links"
@@ -359,18 +407,23 @@ class ModuleSpecHandler extends SimpleHandler {
 		return $id;
 	}
 
-	private function getComponentsSpec(): array {
+	private function getComponentsSpec( string $moduleName ): array {
 		$components = [];
 
-		// Resolve x-i18n-message references
-		$resolvedComponents = $this->getJsonLocalizer()->localizeJson(
-			ResponseFactory::getResponseComponents()
-		);
+		// Use the documented module's response factory rather
+		// than $this->getResponseFactory(), so that the error schema is the one that
+		// module actually uses. Pass a blank request, not $this->getRequest(): the spec must
+		// not depend on request headers, so error formats selected per request (such as
+		// RESTBase compat via x-restbase-compat) are intentionally not documented.
+		$responseComponents = $this->getRouter()->getModuleResponseFactoryByName(
+			$moduleName,
+			new RequestData()
+		)->getResponseComponents();
 
 		// XXX: also collect reusable components from handler specs (but how to avoid name collisions?).
 		$componentsSources = [
 			[ 'schemas' => Validator::getParameterTypeSchemas() ],
-			$resolvedComponents
+			$responseComponents
 		];
 
 		// 2D merge
@@ -385,12 +438,6 @@ class ModuleSpecHandler extends SimpleHandler {
 		// third-party providers, are emitted as-is. The key is omitted when no provider
 		// declares schemes, to avoid an empty securitySchemes object.
 		$securitySchemes = $this->sessionManager->getAllOpenApiSecuritySchemes();
-		foreach ( $securitySchemes as &$scheme ) {
-			if ( isset( $scheme['description'] ) && $scheme['description'] instanceof MessageValue ) {
-				$scheme['description'] = $this->getJsonLocalizer()->getFormattedMessage( $scheme['description'] );
-			}
-		}
-		unset( $scheme );
 		if ( $securitySchemes ) {
 			$components['securitySchemes'] = $securitySchemes;
 		}
@@ -421,6 +468,13 @@ class ModuleSpecHandler extends SimpleHandler {
 				ParamValidator::PARAM_TYPE => 'string',
 				ParamValidator::PARAM_DEFAULT => '',
 				Handler::PARAM_DESCRIPTION => new MessageValue( 'rest-param-desc-module-spec-version' ),
+			],
+			'lang' => [
+				self::PARAM_SOURCE => 'query',
+				ParamValidator::PARAM_TYPE => 'string',
+				ParamValidator::PARAM_REQUIRED => false,
+				Handler::PARAM_DESCRIPTION => new MessageValue( 'rest-param-desc-module-spec-lang' ),
+				Handler::PARAM_EXAMPLE => 'fr',
 			],
 		];
 	}

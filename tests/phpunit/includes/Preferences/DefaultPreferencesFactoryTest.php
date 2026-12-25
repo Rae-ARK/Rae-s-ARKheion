@@ -24,7 +24,6 @@ use MediaWiki\Skin\Skin;
 use MediaWiki\Skin\SkinFactory;
 use MediaWiki\Specials\Forms\PreferencesFormOOUI;
 use MediaWiki\Tests\Session\TestUtils;
-use MediaWiki\Tests\Unit\DummyServicesTrait;
 use MediaWiki\Title\NamespaceInfo;
 use MediaWiki\Title\Title;
 use MediaWiki\User\Options\UserOptionsLookup;
@@ -47,7 +46,6 @@ use Wikimedia\TestingAccessWrapper;
  * @covers \MediaWiki\Preferences\DefaultPreferencesFactory
  */
 class DefaultPreferencesFactoryTest extends \MediaWikiIntegrationTestCase {
-	use DummyServicesTrait;
 	use TestAllServiceOptionsUsed;
 
 	/** @var IContextSource */
@@ -451,11 +449,11 @@ class DefaultPreferencesFactoryTest extends \MediaWikiIntegrationTestCase {
 	public function testAllServiceOptionsUsed() {
 		$this->assertAllServiceOptionsUsed( [
 			// Only used when $wgEnotifWatchlist or $wgEnotifUserTalk is true
-			'EnotifMinorEdits',
+			MainConfigNames::EnotifMinorEdits,
 			// Only used when $wgEnotifWatchlist or $wgEnotifUserTalk is true
-			'EnotifRevealEditorAddress',
+			MainConfigNames::EnotifRevealEditorAddress,
 			// Only used when 'fancysig' preference is enabled
-			'SignatureValidation',
+			MainConfigNames::SignatureValidation,
 		] );
 	}
 

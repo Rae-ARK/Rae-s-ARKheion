@@ -13,11 +13,11 @@ use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\HookContainer\HookRunner;
 use MediaWiki\Json\JsonCodec;
 use MediaWiki\Page\PageIdentity;
-use MediaWiki\Page\WikiPage;
 use MediaWiki\Page\WikiPageFactory;
 use MediaWiki\Parser\ParserOutputFlags;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Storage\Hook\ParserOutputStashForEditHook;
+use MediaWiki\Title\Title;
 use MediaWiki\User\UserEditTracker;
 use MediaWiki\User\UserFactory;
 use MediaWiki\User\UserIdentity;
@@ -60,12 +60,13 @@ class PageEditStash {
 	// Format version 2 was added in MW 1.40 but relies on PHP serialization
 	//   of ParserOutput which was last supported in MW 1.44.
 	// Format version 3 became the default in MW 1.45
-	public const CURRENT_FORMAT_VERSION = 3;
+	// Format version 4 added the ParserOptions hash (T439926), in MW 1.47
+	public const CURRENT_FORMAT_VERSION = 4;
 	// Used for forward/backward compatibility; set to empty array to disable.
 	// As this is a short term stash (5 minutes) preservation
 	// across upgrades is not expected/guaranteed so long as
 	// CURRENT_FORMAT_VERSION is bumped.
-	public const OTHER_FORMAT_VERSIONS = [];
+	public const OTHER_FORMAT_VERSIONS = [ 3 ];
 
 	/**
 	 * @param BagOStuff $cache
@@ -97,19 +98,14 @@ class PageEditStash {
 	}
 
 	/**
-	 * @param PageUpdater $pageUpdater (a WikiPage instance is also supported but deprecated)
+	 * @param PageUpdater $pageUpdater
 	 * @param Content $content Edit content
 	 * @param UserIdentity $user
 	 * @param string $summary Edit summary
 	 * @return string Class ERROR_* constant
 	 */
-	public function parseAndCache( $pageUpdater, Content $content, UserIdentity $user, string $summary ) {
+	public function parseAndCache( PageUpdater $pageUpdater, Content $content, UserIdentity $user, string $summary ) {
 		$logger = $this->logger;
-
-		if ( $pageUpdater instanceof WikiPage ) {
-			wfDeprecated( __METHOD__ . ' with WikiPage instance', '1.42' );
-			$pageUpdater = $pageUpdater->newPageUpdater( $user );
-		}
 
 		$page = $pageUpdater->getPage();
 		$contentHash = $this->getContentHash( $content );
@@ -126,7 +122,6 @@ class PageEditStash {
 		// Reuse any freshly built matching edit stash cache
 		$editInfo = $this->getStashValue( $key );
 		// Forward and backward compatibility
-		// @phan-suppress-next-line PhanEmptyForeach
 		foreach ( self::OTHER_FORMAT_VERSIONS as $other_version ) {
 			if ( $editInfo !== false ) {
 				break;
@@ -143,12 +138,22 @@ class PageEditStash {
 			$output = $update->getCanonicalParserOutput(); // causes content to be parsed
 			$output->setCacheTime( $update->getRevision()->getTimestamp() );
 
+			// Record a hash of the options that were actually used
+			// for this parse, so a later consumer of this stashed
+			// output can confirm that its own ParserOptions are
+			// equivalent before reusing $output (T439926).
+			$optionsHash = $update->getCanonicalParserOptions()->optionsHash(
+				$output->getUsedOptions(),
+				Title::castFromPageIdentity( $page )
+			);
+
 			// emulate a cache value that kind of looks like a PreparedEdit, for use below
 			$editInfo = new PageEditStashContents(
-				pstContent: $update->getRawContent( SlotRecord::MAIN ),
-				output:     $output,
-				timestamp:  $output->getCacheTime(),
-				edits:      $this->userEditTracker->getUserEditCount( $user ),
+				pstContent:  $update->getRawContent( SlotRecord::MAIN ),
+				output:      $output,
+				optionsHash: $optionsHash,
+				timestamp:   $output->getCacheTime(),
+				edits:       $this->userEditTracker->getUserEditCount( $user ),
 			);
 
 			$alreadyCached = false;
@@ -211,6 +216,7 @@ class PageEditStash {
 	 * This returns a PageEditStashContents object with the following fields:
 	 *   - pstContent: the Content after pre-save-transform
 	 *   - output: the ParserOutput instance
+	 *   - optionsHash: hash of the ParserOptions used to produce output (T439926)
 	 *   - timestamp: the timestamp of the parse
 	 *   - edits: author edit count if they are logged in or NULL otherwise
 	 *
@@ -249,7 +255,6 @@ class PageEditStash {
 
 		$editInfo = $this->getAndWaitForStashValue( $key );
 		// Forward and backward compatibility
-		// @phan-suppress-next-line PhanEmptyForeach
 		foreach ( self::OTHER_FORMAT_VERSIONS as $other_version ) {
 			if ( $editInfo !== false ) {
 				break;
@@ -309,7 +314,7 @@ class PageEditStash {
 
 		if ( $editInfo->output->getOutputFlag( ParserOutputFlags::VARY_REVISION ) ) {
 			// This can be used for the initial parse, e.g. for filters or doUserEditContent(),
-			// but a second parse will be triggered in doEditUpdates() no matter what
+			// but a second parse will be triggered in DerivedPageDataUpdater no matter what
 			$logger->info(
 				"Cache for key '{key}' has vary-revision; post-insertion parse inevitable.",
 				$logContext

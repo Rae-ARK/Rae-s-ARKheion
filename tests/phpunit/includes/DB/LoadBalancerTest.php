@@ -9,6 +9,7 @@ use Wikimedia\Rdbms\Database;
 use Wikimedia\Rdbms\DatabaseDomain;
 use Wikimedia\Rdbms\DBConnRef;
 use Wikimedia\Rdbms\DBReadOnlyRoleError;
+use Wikimedia\Rdbms\IDatabase;
 use Wikimedia\Rdbms\IMaintainableDatabase;
 use Wikimedia\Rdbms\LoadBalancer;
 use Wikimedia\Rdbms\LoadMonitorNull;
@@ -26,6 +27,22 @@ class LoadBalancerTest extends MediaWikiIntegrationTestCase {
 	private function makeServerConfig( $flags = DBO_DEFAULT ) {
 		global $wgDBserver, $wgDBport, $wgDBname, $wgDBuser, $wgDBpassword, $wgDBtype;
 		global $wgSQLiteDataDir;
+
+		switch ( $wgDBtype ) {
+			case 'mysql':
+				$extension = 'mysqli';
+				break;
+			case 'sqlite':
+				$extension = 'pdo_sqlite';
+				break;
+			case 'postgres':
+				$extension = 'pgsql';
+				break;
+		}
+
+		if ( !extension_loaded( $extension ) ) {
+			$this->markTestSkipped( "The ext-$extension PHP extension is not loaded, so unable to run tests with $wgDBtype" );
+		}
 
 		return [
 			'host' => $wgDBserver,
@@ -622,9 +639,6 @@ class LoadBalancerTest extends MediaWikiIntegrationTestCase {
 			$res = $conn->query( $sql, __METHOD__, $conn::QUERY_REPLICA_ROLE );
 			$this->assertEquals( $v, $res->fetchRow() );
 		}
-
-		$unused = $wConn->getScopedLockAndFlush( 'key', __METHOD__, 1 );
-		$unused = $wConn2->getScopedLockAndFlush( 'key2', __METHOD__, 1 );
 	}
 
 	public function testDBConnRefWritesReplicaRole() {
@@ -728,6 +742,12 @@ class LoadBalancerTest extends MediaWikiIntegrationTestCase {
 			'clusterName' => 'xx'
 		] );
 		$this->assertSame( 'xx', $lb1->getClusterName() );
+		$this->assertSame(
+			'xx',
+			$lb1->getConnection( DB_PRIMARY )->getLBInfo( IDatabase::LB_CLUSTER_NAME ),
+			'Connections know the cluster name of their load balancer'
+		);
+		$lb1->closeAll( __METHOD__ );
 
 		$lb2 = new LoadBalancer( [
 			'servers' => [ $this->makeServerConfig() ],
@@ -737,6 +757,12 @@ class LoadBalancerTest extends MediaWikiIntegrationTestCase {
 			'clusterName' => null
 		] );
 		$this->assertSame( 'testhost', $lb2->getClusterName() );
+		$this->assertSame(
+			'testhost',
+			$lb2->getConnection( DB_PRIMARY )->getLBInfo( IDatabase::LB_CLUSTER_NAME ),
+			'Connections know the fallback cluster name of their load balancer'
+		);
+		$lb2->closeAll( __METHOD__ );
 	}
 
 	public function testShuffleSharding() {

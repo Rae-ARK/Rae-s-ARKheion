@@ -7,7 +7,6 @@ use MediaWiki\JobQueue\Job;
 use MediaWiki\JobQueue\JobQueueGroup;
 use MediaWiki\Language\Language;
 use MediaWiki\Linker\LinksMigration;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Logger\LoggerFactory;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Page\LinkAlwaysKnownLookup;
@@ -20,6 +19,7 @@ use MediaWiki\Revision\RevisionLookup;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Tests\Unit\DummyServicesTrait;
 use MediaWiki\Tests\Unit\Libs\Rdbms\AddQuoterMock;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\TitleFormatter;
 use MediaWiki\User\TempUser\TempUserDetailsLookup;
 use MediaWiki\User\UserIdentityValue;
@@ -793,7 +793,7 @@ class WatchedItemStoreUnitTest extends MediaWikiUnitTestCase {
 			->method( 'selectRowCount' )
 			->with(
 				[ 'watchlist' ],
-				'1',
+				'*',
 				[
 					"wl_notificationtimestamp IS NOT NULL",
 					'wl_user' => 1,
@@ -820,7 +820,7 @@ class WatchedItemStoreUnitTest extends MediaWikiUnitTestCase {
 			->method( 'selectRowCount' )
 			->with(
 				[ 'watchlist' ],
-				'1',
+				'*',
 				[
 					"wl_notificationtimestamp IS NOT NULL",
 					'wl_user' => 1,
@@ -851,7 +851,7 @@ class WatchedItemStoreUnitTest extends MediaWikiUnitTestCase {
 			->method( 'selectRowCount' )
 			->with(
 				[ 'watchlist' ],
-				'1',
+				'*',
 				[
 					"wl_notificationtimestamp IS NOT NULL",
 					'wl_user' => 1,

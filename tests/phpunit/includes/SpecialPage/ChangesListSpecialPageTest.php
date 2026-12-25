@@ -49,15 +49,19 @@ class ChangesListSpecialPageTest extends AbstractChangesListSpecialPageTestCase 
 	private ?ScopedCallback $teardownScope = null;
 
 	protected function setUp(): void {
+		parent::setUp();
 		$this->teardownScope = ExtensionRegistry::getInstance()->setAttributeForTest(
 			'RecentChangeSources', [] );
 		$this->overrideConfigValue(
 			MainConfigNames::GroupPermissions,
 			[ '*' => [ 'edit' => true ] ]
 		);
-		$this->setFakeTime( '20201231000000' );
-		parent::setUp();
 		$this->clearHooks();
+
+		ConvertibleTimestamp::setFakeTime( '20201231000000' );
+		$db = $this->getDb();
+		$expectedCutoff = $db->timestamp( ConvertibleTimestamp::time() - 86_400 );
+		$this->cutoffCond = "rc_timestamp >= '$expectedCutoff'";
 	}
 
 	protected function tearDown(): void {
@@ -65,15 +69,8 @@ class ChangesListSpecialPageTest extends AbstractChangesListSpecialPageTestCase 
 		parent::tearDown();
 	}
 
-	private function setFakeTime( $fakeTime ) {
-		ConvertibleTimestamp::setFakeTime( $fakeTime );
-		$db = $this->getDb();
-		$expectedCutoff = $db->timestamp( ConvertibleTimestamp::time() - 86_400 );
-		$this->cutoffCond = "rc_timestamp >= '$expectedCutoff'";
-	}
-
 	/**
-	 * @return ChangesListSpecialPage
+	 * @return TestingAccessWrapper
 	 */
 	protected function getPageAccessWrapper() {
 		$mock = $this->getMockBuilder( ChangesListSpecialPage::class )

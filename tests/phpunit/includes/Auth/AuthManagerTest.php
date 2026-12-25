@@ -39,10 +39,12 @@ use MediaWiki\Config\Config;
 use MediaWiki\Config\HashConfig;
 use MediaWiki\Config\ServiceOptions;
 use MediaWiki\Context\RequestContext;
+use MediaWiki\Deferred\DeferredUpdates;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\HookContainer\StaticHookRegistry;
 use MediaWiki\Language\Language;
 use MediaWiki\Language\LanguageConverterFactory;
+use MediaWiki\Language\RawMessage;
 use MediaWiki\Logger\LoggerFactory;
 use MediaWiki\Logging\DatabaseLogEntry;
 use MediaWiki\MainConfigNames;
@@ -52,6 +54,7 @@ use MediaWiki\Notification\NotificationService;
 use MediaWiki\ObjectCache\ObjectCacheFactory;
 use MediaWiki\Request\FauxRequest;
 use MediaWiki\Request\WebRequest;
+use MediaWiki\Session\SessionBackend;
 use MediaWiki\Session\SessionInfo;
 use MediaWiki\Session\SessionManager;
 use MediaWiki\Session\SessionProvider;
@@ -218,6 +221,7 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 			'POST' => [],
 			'PostSend-POST' => [],
 		] );
+		$this->config->set( MainConfigNames::WatchUserPageOnAccountCreation, true );
 	}
 
 	/**
@@ -341,6 +345,7 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 			$this->config,
 			new NullLogger(),
 			$this->getServiceContainer()->getCentralIdLookup(),
+			$this->getServiceContainer()->getCentralIdLookupFactory()->getLocalLookup(),
 			$this->getServiceContainer()->getHookContainer(),
 			$this->getServiceContainer()->getObjectFactory(),
 			$this->getServiceContainer()->getProxyLookup(),
@@ -411,7 +416,7 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 		$reauth = $mutableSession ? AuthManager::SEC_REAUTH : AuthManager::SEC_FAIL;
 
 		$provider = $this->getMockSessionProvider(
-			$mutableSession, [ 'provideSessionInfo' ]
+			$mutableSession, [ 'provideSessionInfo', 'allowSecuritySensitiveOperationIfCannotReauthenticate' ]
 		);
 		$provider->method( 'provideSessionInfo' )
 			->willReturnCallback( static function () use ( $provider, &$provideUser ) {
@@ -422,10 +427,14 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 					'userInfo' => UserInfo::newFromUser( $provideUser, true )
 				] );
 			} );
+		$allowIfCannotReauth = true;
+		$provider->method( 'allowSecuritySensitiveOperationIfCannotReauthenticate' )
+			->willReturnCallback( static function ( SessionBackend $session, WebRequest $request ) use ( &$allowIfCannotReauth ) {
+				return $allowIfCannotReauth;
+			} );
 		$this->initializeManager();
 
 		$this->config->set( MainConfigNames::ReauthenticateTime, [] );
-		$this->config->set( MainConfigNames::AllowSecuritySensitiveOperationIfCannotReauthenticate, [] );
 		$provideUser = new User;
 		$session = $provider->getManager()->getSessionForRequest( $this->request );
 		$this->assertSame( 0, $session->getUser()->getId() );
@@ -439,22 +448,17 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 		$session = $provider->getManager()->getSessionForRequest( $this->request );
 		$this->assertSame( $user->getId(), $session->getUser()->getId() );
 
-		// Error for no default (only gets thrown for non-anonymous user)
-		$session->set( 'AuthManager:lastAuthId', $user->getId() + 1 );
-		$session->set( 'AuthManager:lastAuthTimestamps', [ 'foo' => time() - 5 ] );
-		try {
-			$this->manager->securitySensitiveOperationStatus( 'foo' );
-			$this->fail( 'Expected exception not thrown' );
-		} catch ( UnexpectedValueException $ex ) {
-			$this->assertSame(
-				$mutableSession
-					? '$wgReauthenticateTime lacks a default'
-					: '$wgAllowSecuritySensitiveOperationIfCannotReauthenticate lacks a default',
-				$ex->getMessage()
-			);
-		}
-
 		if ( $mutableSession ) {
+			// Error for no default (only gets thrown for non-anonymous user with a mutable session)
+			$session->set( 'AuthManager:lastAuthId', $user->getId() + 1 );
+			$session->set( 'AuthManager:lastAuthTimestamps', [ 'foo' => time() - 5 ] );
+			try {
+				$this->manager->securitySensitiveOperationStatus( 'foo' );
+				$this->fail( 'Expected exception not thrown' );
+			} catch ( UnexpectedValueException $ex ) {
+				$this->assertSame( '$wgReauthenticateTime lacks a default', $ex->getMessage() );
+			}
+
 			$this->config->set( MainConfigNames::ReauthenticateTime, [
 				'test' => 100,
 				'test2' => -1,
@@ -549,20 +553,62 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 				AuthManager::SEC_REAUTH,
 				$this->manager->securitySensitiveOperationStatus( 'test' )
 			);
-		} else {
-			$this->config->set( MainConfigNames::AllowSecuritySensitiveOperationIfCannotReauthenticate, [
-				'test' => false,
-				'default' => true,
-			] );
 
+			// Rolling window
+			$this->config->set( MainConfigNames::ReauthenticateTime, [
+				'default' => 10,
+				'rolling' => [ 5, 60 ]
+			] );
+			// Recent enough to pass
+			$session->set( 'AuthManager:lastAuthTimestamps', [ 'rolling' => time() - 3 ] );
+			$this->assertSame(
+				AuthManager::SEC_OK,
+				$this->manager->securitySensitiveOperationStatus( 'rolling' )
+			);
+			// Not recent enough to pass
+			$session->set( 'AuthManager:lastAuthTimestamps', [ 'rolling' => time() - 10 ] );
+			$this->assertSame(
+				AuthManager::SEC_REAUTH,
+				$this->manager->securitySensitiveOperationStatus( 'rolling' )
+			);
+			// Reauth not recent enough, but action recent enough
+			$session->set( 'AuthManager:lastActionTimestamps', [ 'rolling' => time() - 3 ] );
+			$this->assertSame(
+				AuthManager::SEC_OK,
+				$this->manager->securitySensitiveOperationStatus( 'rolling' )
+			);
+			// Reauth not recent enough and action not recent enough
+			$session->set( 'AuthManager:lastActionTimestamps', [ 'rolling' => time() - 7 ] );
+			$this->assertSame(
+				AuthManager::SEC_REAUTH,
+				$this->manager->securitySensitiveOperationStatus( 'rolling' )
+			);
+			// Action recent enough, but reauth not recent enough
+			$session->set( 'AuthManager:lastActionTimestamps', [ 'rolling' => time() - 3 ] );
+			$session->set( 'AuthManager:lastAuthTimestamps', [ 'rolling' => time() - 65 ] );
+			$this->assertSame(
+				AuthManager::SEC_REAUTH,
+				$this->manager->securitySensitiveOperationStatus( 'rolling' )
+			);
+			// Action not recent enough, but reauth recent enough
+			$session->set( 'AuthManager:lastActionTimestamps', [ 'rolling' => time() - 65 ] );
+			$session->set( 'AuthManager:lastAuthTimestamps', [ 'rolling' => time() - 3 ] );
+			$this->assertSame(
+				AuthManager::SEC_OK,
+				$this->manager->securitySensitiveOperationStatus( 'rolling' )
+			);
+
+		} else {
+			$allowIfCannotReauth = true;
 			$this->assertEquals(
 				AuthManager::SEC_OK,
 				$this->manager->securitySensitiveOperationStatus( 'foo' )
 			);
 
+			$allowIfCannotReauth = false;
 			$this->assertEquals(
 				AuthManager::SEC_FAIL,
-				$this->manager->securitySensitiveOperationStatus( 'test' )
+				$this->manager->securitySensitiveOperationStatus( 'foo' )
 			);
 		}
 
@@ -1635,7 +1681,7 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 			in_array( $level, [ LogLevel::DEBUG, LogLevel::INFO ], true ) ? null : $message
 		);
 		$this->initializeManager();
-		$this->config->set( 'ReauthenticateTime', [ 'default' => 100 ] );
+		$this->config->set( MainConfigNames::ReauthenticateTime, [ 'default' => 100 ] );
 
 		// normal authentication
 		$session->setUser( new User() );
@@ -1990,7 +2036,7 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 				$invalidReq,
 				StatusValue::newGood(),
 				StatusValue::newGood(),
-				\Status::newFatal( 'invalid' ),
+				Status::newFatal( 'invalid' ),
 				[ [ LogLevel::DEBUG, 'Auth data change failed at AuthRequest validation' ] ],
 			],
 			[
@@ -2057,7 +2103,7 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 			->getMockForAbstractClass();
 		$invalidReq->expects( $this->any() )
 			->method( 'validate' )
-			->willReturn( StatusValue::newFatal( new \RawMessage( 'invalid' ) ) );
+			->willReturn( StatusValue::newFatal( new RawMessage( 'invalid' ) ) );
 		$invalidReq->username = 'Foo';
 		$mock1 = $this->getMockForAbstractClass( PrimaryAuthenticationProvider::class );
 		$mock1->expects( $this->any() )->method( 'getUniqueId' )->willReturn( '1' );
@@ -2125,6 +2171,40 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 	}
 
 	/**
+	 * @covers \MediaWiki\Auth\AuthManager::definitelyCanCreateAccount()
+	 */
+	public function testDefinitelyCanCreateAccount() {
+		$this->setGroupPermissions( '*', 'createaccount', true );
+		$this->initializeManager( true );
+		$this->assertEquals(
+			StatusValue::newGood(),
+			$this->manager->definitelyCanCreateAccount( new User )
+		);
+	}
+
+	/**
+	 * @covers \MediaWiki\Auth\AuthManager::definitelyCanCreateAccount()
+	 */
+	public function testDefinitelyCanCreateAccount_ipBlocked() {
+		$this->getServiceContainer()->getDatabaseBlockStore()
+			->insertBlockWithParams( [
+				'address' => RequestContext::getMain()->getRequest()->getIP(),
+				'by' => $this->getTestSysop()->getUser(),
+				'reason' => __METHOD__,
+				'expiry' => 'infinity',
+				'createAccount' => true,
+			] );
+		$this->setGroupPermissions( '*', 'createaccount', true );
+		$this->initializeManager( true );
+
+		$this->assertStatusGood( $this->manager->probablyCanCreateAccount( new User ) );
+		$this->assertStatusError(
+			'blockedtext',
+			$this->manager->definitelyCanCreateAccount( new User )
+		);
+	}
+
+	/**
 	 * @covers \MediaWiki\Auth\AuthManager::authorizeCreateAccount()
 	 */
 	public function testAuthorizeCreateAccount_anon() {
@@ -2168,7 +2248,7 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 		$this->initializeManager( true );
 
 		$user = User::newFromName( 'UTBlockee' );
-		if ( $user->getId() == 0 ) {
+		if ( !$user->isRegistered() ) {
 			$user->addToDatabase();
 			TestUser::setPasswordForUser( $user, 'UTBlockeePassword' );
 			$user->saveSettings();
@@ -2278,7 +2358,7 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 		$this->initializeManager( true );
 
 		$user = User::newFromName( 'UTBlockee' );
-		if ( $user->getId() == 0 ) {
+		if ( !$user->isRegistered() ) {
 			$user->addToDatabase();
 			TestUser::setPasswordForUser( $user, 'UTBlockeePassword' );
 			$user->saveSettings();
@@ -2311,7 +2391,7 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 		$i = 0;
 		do {
 			$username = "UTAuthManagerTestAccountCreation" . $uniq . ++$i;
-		} while ( User::newFromName( $username )->getId() !== 0 );
+		} while ( User::newFromName( $username )->isRegistered() );
 		return $username;
 	}
 
@@ -3235,6 +3315,65 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 		];
 	}
 
+	/**
+	 * @dataProvider provideWatchUserPageOnAccountCreation
+	 */
+	public function testAccountCreation_watchUserPageOnAccountCreation( bool $watch ) {
+		$username = self::usernameForCreation();
+
+		$mock = $this->createMock( AbstractPrimaryAuthenticationProvider::class );
+		$mock->method( 'getUniqueId' )
+			->willReturn( 'primary' );
+		$mock->method( 'testUserForCreation' )
+			->willReturn( StatusValue::newGood() );
+		$mock->method( 'testForAccountCreation' )
+			->willReturn( StatusValue::newGood() );
+		$mock->method( 'accountCreationType' )
+			->willReturn( PrimaryAuthenticationProvider::TYPE_CREATE );
+		$mock->method( 'testUserExists' )
+			->willReturn( false );
+		$mock->method( 'beginPrimaryAccountCreation' )
+			->willReturn( AuthenticationResponse::newPass( $username ) );
+
+		$this->primaryauthMocks = [ $mock ];
+		$this->logger = new NullLogger();
+		$this->initializeManager( true );
+		$this->config->set( MainConfigNames::WatchUserPageOnAccountCreation, $watch );
+
+		$userReq = new UsernameAuthenticationRequest;
+		$userReq->username = $username;
+		$ret = $this->manager->beginAccountCreation( new User, [ $userReq ], 'http://localhost/' );
+		$this->assertSame( AuthenticationResponse::PASS, $ret->status );
+
+		$user = User::newFromName( $username );
+		$this->assertSame( $watch, $this->watchlistManager->isWatched( $user, $user->getUserPage() ) );
+		$this->assertSame( $watch, $this->watchlistManager->isWatched( $user, $user->getTalkPage() ) );
+	}
+
+	/**
+	 * @dataProvider provideWatchUserPageOnAccountCreation
+	 */
+	public function testAutoAccountCreation_watchUserPageOnAccountCreation( bool $watch ) {
+		$this->logger = new NullLogger();
+		$this->initializeManager( true );
+		$this->config->set( MainConfigNames::WatchUserPageOnAccountCreation, $watch );
+
+		$user = User::newFromName( self::usernameForCreation() );
+		$ret = $this->manager->autoCreateUser( $user, AuthManager::AUTOCREATE_SOURCE_SESSION, false, true );
+		$this->assertStatusGood( $ret );
+		DeferredUpdates::doUpdates();
+
+		$this->assertSame( $watch, $this->watchlistManager->isWatched( $user, $user->getUserPage() ) );
+		$this->assertSame( $watch, $this->watchlistManager->isWatched( $user, $user->getTalkPage() ) );
+	}
+
+	public static function provideWatchUserPageOnAccountCreation() {
+		return [
+			'enabled' => [ true ],
+			'disabled' => [ false ],
+		];
+	}
+
 	public function testAccountCreation_AuthManagerVerifyAuthentication() {
 		$this->logger = new NullLogger();
 		$this->initializeManager();
@@ -3716,6 +3855,7 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 			[ LogLevel::INFO, 'creating new user ({username}) - from: {from}' ],
 			[ LogLevel::INFO, '{username} already exists locally (race)' ],
 		], $logger->getBuffer() );
+		$this->assertFalse( $this->watchlistManager->isWatched( $user, $user->getUserPage() ) );
 		$logger->clearBuffer();
 
 		// Success!
@@ -3735,6 +3875,7 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( [
 			[ LogLevel::INFO, 'creating new user ({username}) - from: {from}' ],
 		], $logger->getBuffer() );
+		$this->assertTrue( $this->watchlistManager->isWatched( $user, $user->getUserPage() ) );
 		$logger->clearBuffer();
 
 		$dbw = $this->getDb();
@@ -3941,6 +4082,40 @@ class AuthManagerTest extends MediaWikiIntegrationTestCase {
 				'anon',
 				false
 			],
+		];
+	}
+
+	/** @dataProvider provideAutoCreateUserSkipsWatchlistEntryForTempUser */
+	public function testAutoCreateUserSkipsWatchlistEntryForTempUser( string $source ): void {
+		$this->logger = new NullLogger();
+		$this->initializeManager( true );
+		$session = $this->request->getSession();
+
+		// Test addToDatabase fails because the user already exists.
+		$tempUsername = $this->getServiceContainer()->getTempUserCreator()->acquireAndStashName( $session );
+		$user = $this->getServiceContainer()->getUserFactory()->newFromName( $tempUsername );
+		$returnedStatus = $this->manager->autoCreateUser( $user, $source, true, true );
+
+		// Check the temp account was created successfully
+		$this->assertStatusGood( $returnedStatus );
+		$this->assertNotEquals( 0, $user->getId() );
+		$this->assertEquals( $tempUsername, $user->getName() );
+		$this->assertEquals( $user->getId(), $session->getUser()->getId() );
+		$this->assertTrue( $user->isTemp() );
+
+		// In no situation should the temporary account have watchlist entries after creation,
+		// including watching their own user page
+		$this->assertCount(
+			0,
+			$this->getServiceContainer()->getWatchedItemStore()->getWatchedItemsForUser( $user ),
+			'Temporary account should not have any watchlist entries after autocreation'
+		);
+	}
+
+	public static function provideAutoCreateUserSkipsWatchlistEntryForTempUser(): array {
+		return [
+			'Temporary account autocreation on edit' => [ 'source' => AuthManager::AUTOCREATE_SOURCE_TEMP ],
+			'Temporary account autocreation on view' => [ 'source' => AuthManager::AUTOCREATE_SOURCE_SESSION ],
 		];
 	}
 

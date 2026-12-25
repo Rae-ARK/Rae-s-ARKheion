@@ -10,7 +10,6 @@ use MediaWiki\Context\IContextSource;
 use MediaWiki\Diff\TextSlotDiffRenderer;
 use MediaWiki\FileRepo\File\File;
 use MediaWiki\Linker\LinkRenderer;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Logging\ManualLogEntry;
 use MediaWiki\Mail\MailAddress;
 use MediaWiki\Mail\UserEmailContact;
@@ -18,6 +17,7 @@ use MediaWiki\Message\Message;
 use MediaWiki\Output\OutputPage;
 use MediaWiki\Page\Article;
 use MediaWiki\Page\PageIdentity;
+use MediaWiki\Page\PageReference;
 use MediaWiki\Page\ProperPageIdentity;
 use MediaWiki\Page\WikiPage;
 use MediaWiki\Parser\Parser;
@@ -32,6 +32,8 @@ use MediaWiki\Search\SearchEngine;
 use MediaWiki\Session\Session;
 use MediaWiki\Skin\Skin;
 use MediaWiki\SpecialPage\SpecialPage;
+use MediaWiki\Specials\Hook\SpecialWhatLinksHereBacklinkQueryData;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\User\User;
 use MediaWiki\User\UserIdentity;
@@ -90,6 +92,7 @@ class HookRunner implements
 	\MediaWiki\Cache\Hook\HtmlCacheUpdaterAppendUrlsHook,
 	\MediaWiki\Cache\Hook\HtmlCacheUpdaterVaryUrlsHook,
 	\MediaWiki\Cache\Hook\HTMLFileCache__useFileCacheHook,
+	\MediaWiki\Category\Hook\CategoryViewerGenerateLinkHook,
 	\MediaWiki\ChangeTags\Hook\ChangeTagAfterDeleteHook,
 	\MediaWiki\ChangeTags\Hook\ChangeTagCanCreateHook,
 	\MediaWiki\ChangeTags\Hook\ChangeTagCanDeleteHook,
@@ -154,7 +157,6 @@ class HookRunner implements
 	\MediaWiki\Hook\BadImageHook,
 	\MediaWiki\Hook\BeforeInitializeHook,
 	\MediaWiki\Hook\CategoryViewer__doCategoryQueryHook,
-	\MediaWiki\Hook\CategoryViewer__generateLinkHook,
 	\MediaWiki\Hook\ContentSecurityPolicyDefaultSourceHook,
 	\MediaWiki\Hook\ContentSecurityPolicyDirectivesHook,
 	\MediaWiki\Hook\ContentSecurityPolicyScriptSourceHook,
@@ -169,9 +171,7 @@ class HookRunner implements
 	\MediaWiki\Hook\EditPage__showEditForm_initialHook,
 	\MediaWiki\Hook\EditPage__showReadOnlyForm_initialHook,
 	\MediaWiki\Hook\EditPage__showStandardInputs_optionsHook,
-	\MediaWiki\Hook\EditPageBeforeConflictDiffHook,
 	\MediaWiki\Hook\EditPageBeforeEditButtonsHook,
-	\MediaWiki\Hook\EditPageBeforeEditToolbarHook,
 	\MediaWiki\Hook\EditPageCopyrightWarningHook,
 	\MediaWiki\Hook\EditPageGetCheckboxesDefinitionHook,
 	\MediaWiki\Hook\EditPageGetDiffContentHook,
@@ -526,6 +526,7 @@ class HookRunner implements
 	\MediaWiki\Specials\Hook\SpecialTrackingCategories__preprocessHook,
 	\MediaWiki\Specials\Hook\SpecialUploadCompleteHook,
 	\MediaWiki\Specials\Hook\SpecialVersionVersionUrlHook,
+	\MediaWiki\Specials\Hook\SpecialWhatLinksHereBacklinkQueryHook,
 	\MediaWiki\Specials\Hook\SpecialWhatLinksHereQueryHook,
 	\MediaWiki\Specials\Hook\UnblockUserCompleteHook,
 	\MediaWiki\Specials\Hook\UnblockUserHook,
@@ -1163,18 +1164,24 @@ class HookRunner implements
 	}
 
 	/** @inheritDoc */
-	public function onCategoryViewer__doCategoryQuery( $type, $res ) {
-		return $this->container->run(
-			'CategoryViewer::doCategoryQuery',
-			[ $type, $res ]
+	public function onCategoryViewerGenerateLink(
+		IContextSource $context,
+		string $type,
+		PageReference $page,
+		?string $html,
+		?string &$link,
+	) {
+		$this->container->run(
+			'CategoryViewerGenerateLink',
+			[ $context, $type, $page, $html, &$link ]
 		);
 	}
 
 	/** @inheritDoc */
-	public function onCategoryViewer__generateLink( $type, $title, $html, &$link ) {
+	public function onCategoryViewer__doCategoryQuery( $type, $res ) {
 		return $this->container->run(
-			'CategoryViewer::generateLink',
-			[ $type, $title, $html, &$link ]
+			'CategoryViewer::doCategoryQuery',
+			[ $type, $res ]
 		);
 	}
 
@@ -1650,26 +1657,10 @@ class HookRunner implements
 	}
 
 	/** @inheritDoc */
-	public function onEditPageBeforeConflictDiff( $editor, $out ) {
-		return $this->container->run(
-			'EditPageBeforeConflictDiff',
-			[ $editor, $out ]
-		);
-	}
-
-	/** @inheritDoc */
 	public function onEditPageBeforeEditButtons( $editpage, &$buttons, &$tabindex ) {
 		return $this->container->run(
 			'EditPageBeforeEditButtons',
 			[ $editpage, &$buttons, &$tabindex ]
-		);
-	}
-
-	/** @inheritDoc */
-	public function onEditPageBeforeEditToolbar( &$toolbar ) {
-		return $this->container->run(
-			'EditPageBeforeEditToolbar',
-			[ &$toolbar ]
 		);
 	}
 
@@ -4487,6 +4478,18 @@ class HookRunner implements
 		return $this->container->run(
 			'SpreadAnyEditBlock',
 			[ $user, &$blockWasSpread ]
+		);
+	}
+
+	/** @inheritDoc */
+	public function onSpecialWhatLinksHereBacklinkQuery(
+		SpecialWhatLinksHereBacklinkQueryData $data,
+		SelectQueryBuilder $queryBuilder
+	): void {
+		$this->container->run(
+			'SpecialWhatLinksHereBacklinkQuery',
+			[ $data, $queryBuilder ],
+			[ 'abortable' => false ]
 		);
 	}
 

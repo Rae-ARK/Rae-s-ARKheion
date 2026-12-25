@@ -25,13 +25,12 @@ use Wikimedia\FileBackend\FileOps\MoveFileOp;
 use Wikimedia\FileBackend\FileOps\NullFileOp;
 use Wikimedia\FileBackend\FileOps\StoreFileOp;
 use Wikimedia\FileBackend\FSFile\FSFile;
+use Wikimedia\Http\HttpHeader;
 use Wikimedia\LockManager\LockManager;
 use Wikimedia\ObjectCache\BagOStuff;
 use Wikimedia\ObjectCache\EmptyBagOStuff;
 use Wikimedia\ObjectCache\MapCacheLRU;
 use Wikimedia\ObjectCache\WANObjectCache;
-use Wikimedia\Timestamp\ConvertibleTimestamp;
-use Wikimedia\Timestamp\TimestampFormat as TS;
 
 /**
  * @brief Base class for all backends using particular storage medium.
@@ -1027,7 +1026,7 @@ abstract class FileBackendStore extends FileBackend {
 		$params['headers'] ??= [];
 
 		// Don't stream it out as text/html if there was a PHP error
-		if ( ( empty( $params['headless'] ) || $params['headers'] ) && headers_sent() ) {
+		if ( ( empty( $params['headless'] ) || $params['headers'] ) && HttpHeader::headersSent() ) {
 			print "Headers already sent, terminating.\n";
 			$status->fatal( 'backend-fail-stream', $params['src'] );
 			return $status;
@@ -1457,7 +1456,7 @@ abstract class FileBackendStore extends FileBackend {
 	final public function clearCache( ?array $paths = null ) {
 		if ( is_array( $paths ) ) {
 			$paths = array_map( FileBackend::normalizeStoragePath( ... ), $paths );
-			$paths = array_filter( $paths, 'strlen' ); // remove nulls
+			$paths = array_filter( $paths ); // remove nulls
 		}
 		if ( $paths === null ) {
 			$this->procFileStatCache->clear();
@@ -1831,7 +1830,7 @@ abstract class FileBackendStore extends FileBackend {
 		}
 
 		// Populate the container process cache for the backend...
-		$this->doPrimeContainerCache( array_filter( $contInfo, 'is_array' ) );
+		$this->doPrimeContainerCache( array_filter( $contInfo, is_array( ... ) ) );
 	}
 
 	/**
@@ -1868,10 +1867,8 @@ abstract class FileBackendStore extends FileBackend {
 		if ( $path === null ) {
 			return; // invalid storage path
 		}
-		$mtime = (int)ConvertibleTimestamp::convert( TS::UNIX, $val['mtime'] );
-		$ttl = $this->wanStatCache->adaptiveTTL( $mtime, 7 * 86400, 300, 0.1 );
 		// Set the cache unless it is currently salted.
-		if ( !$this->wanStatCache->set( $this->fileCacheKey( $path ), $val, $ttl ) ) {
+		if ( !$this->wanStatCache->set( $this->fileCacheKey( $path ), $val, 7 * 86400 ) ) {
 			$this->logger->warning( "Unable to set stat cache for file {path}.",
 				[ 'filebackend' => $this->name, 'path' => $path ]
 			);
@@ -1928,7 +1925,10 @@ abstract class FileBackendStore extends FileBackend {
 		// Note that negatives are not cached by getFileStat()/preloadFileStat().
 		$values = $this->wanStatCache->getMulti( array_keys( $pathNames ) );
 		// Load all of the results into process cache...
-		foreach ( array_filter( $values, 'is_array' ) as $cacheKey => $stat ) {
+		foreach ( $values as $cacheKey => $stat ) {
+			if ( !is_array( $stat ) ) {
+				continue;
+			}
 			$path = $pathNames[$cacheKey];
 			// This flag only applies to stat info loaded directly
 			// from a high consistency backend query to the process cache

@@ -3,14 +3,18 @@ namespace MediaWiki\Tests\JobQueue\Jobs;
 
 use MediaWiki\CommentStore\CommentStoreComment;
 use MediaWiki\Content\Content;
+use MediaWiki\Content\JavaScriptContent;
 use MediaWiki\Content\WikitextContent;
 use MediaWiki\JobQueue\Jobs\RefreshLinksJob;
+use MediaWiki\MainConfigNames;
 use MediaWiki\Page\PageAssertionException;
 use MediaWiki\Page\WikiPage;
 use MediaWiki\Title\Title;
 use MediaWikiIntegrationTestCase;
+use ReflectionMethod;
 use Wikimedia\Rdbms\Platform\ISQLPlatform;
 use Wikimedia\Stats\StatsFactory;
+use Wikimedia\Stats\UnitTestingHelper;
 
 /**
  * @covers \MediaWiki\JobQueue\Jobs\RefreshLinksJob
@@ -22,13 +26,12 @@ use Wikimedia\Stats\StatsFactory;
  * @author Addshore
  */
 class RefreshLinksJobTest extends MediaWikiIntegrationTestCase {
-	/** @var StatsFactory */
-	private $statsFactory;
+	private UnitTestingHelper $stats;
 
 	protected function setUp(): void {
 		parent::setUp();
-		$this->statsFactory = StatsFactory::newNull();
-		$this->setService( 'StatsFactory', $this->statsFactory );
+		$this->stats = StatsFactory::newUnitTestingHelper();
+		$this->setService( 'StatsFactory', $this->stats->getStatsFactory() );
 	}
 
 	/**
@@ -66,23 +69,23 @@ class RefreshLinksJobTest extends MediaWikiIntegrationTestCase {
 	public function testRunForNonexistentPage() {
 		$nonexistentPage = $this->getNonexistingTestPage();
 		$job = new RefreshLinksJob( $nonexistentPage, [] );
-		$totalFailuresCounter = $this->statsFactory->getCounter( 'refreshlinks_failures_total' );
 
 		$result = $job->run();
-
 		$this->assertFalse( $result );
-		$this->assertSame( 1, $totalFailuresCounter->getSampleCount() );
+		$this->assertSame( [
+			'mediawiki.refreshlinks_failures_total:1|c|#reason:page_not_found'
+		], $this->stats->consumeAllFormatted() );
 	}
 
 	public function testUpdateSuperseded() {
 		$page = $this->getExistingTestPage();
 		$job = new RefreshLinksJob( $page->getTitle(), [ 'rootJobTimestamp' => '20240101000000' ] );
-		$supersededUpdatesCounter = $this->statsFactory->getCounter( 'refreshlinks_superseded_updates_total' );
 
 		$result = $job->run();
-
 		$this->assertTrue( $result );
-		$this->assertSame( 1, $supersededUpdatesCounter->getSampleCount() );
+		$this->assertArrayContains( [
+			'mediawiki.refreshlinks_superseded_updates_total:1|c'
+		], $this->stats->consumeAllFormatted() );
 	}
 
 	public function testStaleRevision() {
@@ -91,30 +94,31 @@ class RefreshLinksJobTest extends MediaWikiIntegrationTestCase {
 		$this->editPage( $page, 'New content' );
 
 		$job = new RefreshLinksJob( $page->getTitle(), [ 'triggeringRevisionId' => $prevRev->getId() ] );
-		$totalFailuresCounter = $this->statsFactory->getCounter( 'refreshlinks_failures_total' );
 
 		$result = $job->run();
 
 		// We don't want to retry the job so it is returned with true.
 		$this->assertTrue( $result );
-		$this->assertSame( 1, $totalFailuresCounter->getSampleCount() );
+		$this->assertArrayContains( [
+			'mediawiki.refreshlinks_failures_total:1|c|#reason:rev_not_current'
+		], $this->stats->consumeAllFormatted() );
 		$this->assertSame( "Revision {$prevRev->getId()} is not current", $job->getLastError() );
 	}
 
 	public function testRunForSinglePage() {
 		$this->getServiceContainer()->getSlotRoleRegistry()->defineRoleWithModel(
 			'aux',
-			CONTENT_MODEL_WIKITEXT
+			CONTENT_MODEL_JAVASCRIPT
 		);
-
-		$cacheOpsCounter = $this->statsFactory->getCounter( 'refreshlinks_parsercache_operations_total' );
-
 		$mainContent = new WikitextContent( 'MAIN [[Kittens]]' );
-		$auxContent = new WikitextContent( 'AUX [[Category:Goats]]' );
+		$auxContent = new JavaScriptContent( 'AUX [[Category:Goats]]' );
 		$page = $this->createPage( __METHOD__, [ 'main' => $mainContent, 'aux' => $auxContent ] );
 
 		// clear state
-		$parserCache = $this->getServiceContainer()->getParserCache();
+		$getParserOptions = new ReflectionMethod( 'RefreshLinksJob', 'getParserOptions' );
+		$parserOptions = $getParserOptions->invoke( null, $page );
+		$parserOutputAccess = $this->getServiceContainer()->getParserOutputAccess();
+		$parserCache = $parserOutputAccess->getPrimaryCache( $parserOptions );
 		$parserCache->deleteOptionsKey( $page );
 
 		$this->getDb()->newDeleteQueryBuilder()
@@ -146,27 +150,60 @@ class RefreshLinksJobTest extends MediaWikiIntegrationTestCase {
 			->assertFieldValue( 'Goats' );
 
 		$this->assertTrue( $result );
-		$this->assertSame( 1, $cacheOpsCounter->getSampleCount() );
+		$this->assertSame( 1, $this->stats->count( 'refreshlinks_parsercache_operations_total' ) );
+	}
+
+	/**
+	 * Mimics Wikibase's ChangeDispatchTest.js with DiscussionTools loaded (T439393).
+	 * @see swh:1:cnt:5deeb40d7d31816e400d108724bcab3eaab83561
+	 */
+	public function testCachedParsoidOutputIgnoredWithoutRootJobTimestamp() {
+		$this->overrideConfigValues( [
+			MainConfigNames::UseParsoidLinksUpdate => true,
+			MainConfigNames::ParserCacheType => CACHE_HASH,
+		] );
+		$page = $this->createPage( __METHOD__, [ 'main' => new WikitextContent( '[[Kittens]]' ) ] );
+
+		$getParserOptions = new ReflectionMethod( 'RefreshLinksJob', 'getParserOptions' );
+		$parserOptions = $getParserOptions->invoke( null, $page );
+		$parserOutputAccess = $this->getServiceContainer()->getParserOutputAccess();
+		$staleOutput = $parserOutputAccess->getParserOutput( $page, $parserOptions )->getValue();
+		$staleOutput->addLink( Title::makeTitle( NS_MAIN, 'Stale' ) );
+		$parserOutputAccess->getPrimaryCache( $parserOptions )
+			->save( $staleOutput, $page, $parserOptions );
+
+		$job = new RefreshLinksJob( $page->getTitle(), [] );
+		$this->assertTrue( $job->run() );
+
+		$this->newSelectQueryBuilder()
+			->select( 'lt_title' )
+			->from( 'pagelinks' )
+			->join( 'linktarget', null, 'pl_target_id=lt_id' )
+			->where( [ 'pl_from' => $page->getId() ] )
+			->assertFieldValue( 'Kittens' );
 	}
 
 	public function testRunForMultiPage() {
 		$this->getServiceContainer()->getSlotRoleRegistry()->defineRoleWithModel(
 			'aux',
-			CONTENT_MODEL_WIKITEXT
+			CONTENT_MODEL_JAVASCRIPT
 		);
 
 		$fname = __METHOD__;
 
 		$mainContent = new WikitextContent( 'MAIN [[Kittens]]' );
-		$auxContent = new WikitextContent( 'AUX [[Category:Goats]]' );
+		$auxContent = new JavaScriptContent( 'AUX [[Category:Goats]]' );
 		$page1 = $this->createPage( "$fname-1", [ 'main' => $mainContent, 'aux' => $auxContent ] );
 
 		$mainContent = new WikitextContent( 'MAIN [[Dogs]]' );
-		$auxContent = new WikitextContent( 'AUX [[Category:Hamsters]]' );
+		$auxContent = new JavascriptContent( 'AUX [[Category:Hamsters]]' );
 		$page2 = $this->createPage( "$fname-2", [ 'main' => $mainContent, 'aux' => $auxContent ] );
 
 		// clear state
-		$parserCache = $this->getServiceContainer()->getParserCache();
+		$getParserOptions = new ReflectionMethod( 'RefreshLinksJob', 'getParserOptions' );
+		$parserOptions = $getParserOptions->invoke( null, $page1 );
+		$parserOutputAccess = $this->getServiceContainer()->getParserOutputAccess();
+		$parserCache = $parserOutputAccess->getPrimaryCache( $parserOptions );
 		$parserCache->deleteOptionsKey( $page1 );
 		$parserCache->deleteOptionsKey( $page2 );
 

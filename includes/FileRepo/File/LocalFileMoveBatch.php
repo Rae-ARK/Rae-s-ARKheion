@@ -266,36 +266,34 @@ class LocalFileMoveBatch {
 			return $statusDb;
 		}
 
-		if ( !$repo->hasSha1Storage() ) {
-			// Copy the files into their new location.
-			// If a prior process fataled copying or cleaning up files we tolerate any
-			// of the existing files if they are identical to the ones being stored.
-			$statusMove = $repo->storeBatch( $triplets, FileRepo::OVERWRITE_SAME );
+		// Copy the files into their new location.
+		// If a prior process fataled copying or cleaning up files we tolerate any
+		// of the existing files if they are identical to the ones being stored.
+		$statusMove = $repo->storeBatch( $triplets, FileRepo::OVERWRITE_SAME );
+
+		$this->logger->debug(
+			'Moved files for {fileName}: {successCount} successes, {failCount} failures',
+			[
+				'fileName' => $this->file->getName(),
+				'successCount' => $statusMove->successCount,
+				'failCount' => $statusMove->failCount,
+			]
+		);
+
+		if ( !$statusMove->isGood() ) {
+			// Delete any files copied over (while the destination is still locked)
+			$this->cleanupTarget( $triplets );
 
 			$this->logger->debug(
-				'Moved files for {fileName}: {successCount} successes, {failCount} failures',
-				[
-					'fileName' => $this->file->getName(),
-					'successCount' => $statusMove->successCount,
-					'failCount' => $statusMove->failCount,
-				]
+				'Error in moving files: {error}',
+				[ 'error' => $statusMove->getWikiText( false, false, 'en' ) ]
 			);
 
-			if ( !$statusMove->isGood() ) {
-				// Delete any files copied over (while the destination is still locked)
-				$this->cleanupTarget( $triplets );
+			$statusMove->setOK( false );
 
-				$this->logger->debug(
-					'Error in moving files: {error}',
-					[ 'error' => $statusMove->getWikiText( false, false, 'en' ) ]
-				);
-
-				$statusMove->setOK( false );
-
-				return $statusMove;
-			}
-			$status->merge( $statusMove );
+			return $statusMove;
 		}
+		$status->merge( $statusMove );
 
 		// Rename the file versions metadata in the DB.
 		$this->doDBUpdates();
@@ -393,11 +391,12 @@ class LocalFileMoveBatch {
 			MainConfigNames::FileSchemaMigrationStage
 		);
 		if ( ( $migrationStage & SCHEMA_COMPAT_WRITE_NEW ) && $this->file->getFileIdFromName() ) {
+			// Any non-zero value means deleted, this includes suppressed files
 			$deleted = $dbw->newSelectQueryBuilder()
 				->select( 'file_id' )
 				->from( 'file' )
 				->where( [ 'file_name' => $this->newName ] )
-				->andWhere( [ 'file_deleted' => 1 ] )
+				->andWhere( $dbw->expr( 'file_deleted', '!=', 0 ) )
 				->caller( __METHOD__ )->fetchField();
 
 			if ( $deleted ) {
@@ -406,8 +405,7 @@ class LocalFileMoveBatch {
 				// this should change to update deleted revisions too.
 				$dbw->newDeleteQueryBuilder()
 					->deleteFrom( 'file' )
-					->where( [ 'file_name' => $this->newName ] )
-					->andWhere( [ 'file_deleted' => 1 ] )
+					->where( [ 'file_id' => $deleted ] )
 					->caller( __METHOD__ )->execute();
 
 				// Paranoia

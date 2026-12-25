@@ -144,7 +144,7 @@ class LocalFileDeleteBatch {
 					->select( [ 'oi_archive_name', 'oi_sha1' ] )
 					->from( 'oldimage' )
 					->where( [
-						'oi_archive_name' => array_map( 'strval', array_keys( $oldRels ) ),
+						'oi_archive_name' => array_map( strval( ... ), array_keys( $oldRels ) ),
 						'oi_name' => $this->file->getName() // performance
 					] )
 					->caller( __METHOD__ )->fetchResultSet();
@@ -157,7 +157,7 @@ class LocalFileDeleteBatch {
 					->from( 'filerevision' )
 					->join( 'file', null, 'fr_file = file_id' )
 					->where( [
-						'fr_archive_name' => array_map( 'strval', array_keys( $oldRels ) ),
+						'fr_archive_name' => array_map( strval( ... ), array_keys( $oldRels ) ),
 						'file_name' => $this->file->getName(), // performance
 						'file_deleted' => 0,
 						'file_latest != fr_id',
@@ -247,33 +247,67 @@ class LocalFileDeleteBatch {
 		}
 
 		if ( $deleteCurrent ) {
-			$tables = [ 'image' ];
+			$migrationStage = MediaWikiServices::getInstance()->getMainConfig()->get(
+				MainConfigNames::FileSchemaMigrationStage
+			);
+			if ( $migrationStage & SCHEMA_COMPAT_WRITE_OLD ) {
+				$tables = [ 'image' ];
+				$sourceFields = [
+					'name' => 'img_name',
+					'size' => 'img_size',
+					'width' => 'img_width',
+					'height' => 'img_height',
+					'metadata' => 'img_metadata',
+					'bits' => 'img_bits',
+					'media_type' => 'img_media_type',
+					'major_mime' => 'img_major_mime',
+					'minor_mime' => 'img_minor_mime',
+					'description_id' => 'img_description_id',
+					'timestamp' => 'img_timestamp',
+					'sha1' => 'img_sha1',
+					'actor' => 'img_actor',
+				];
+				$conds = [ 'img_name' => $this->file->getName() ];
+				$joins = [];
+			} else {
+				$tables = [ 'file', 'filerevision', 'filetypes' ];
+				$sourceFields = [
+					'name' => 'file_name',
+					'size' => 'fr_size',
+					'width' => 'fr_width',
+					'height' => 'fr_height',
+					'metadata' => 'fr_metadata',
+					'bits' => 'fr_bits',
+					'media_type' => 'ft_media_type',
+					'major_mime' => 'ft_major_mime',
+					'minor_mime' => 'ft_minor_mime',
+					'description_id' => 'fr_description_id',
+					'timestamp' => 'fr_timestamp',
+					'sha1' => 'fr_sha1',
+					'actor' => 'fr_actor',
+				];
+				$conds = [ 'file_name' => $this->file->getName(), 'file_deleted' => 0 ];
+				$joins = [
+					'filerevision' => [ 'JOIN', 'file_latest = fr_id' ],
+					'filetypes' => [ 'JOIN', 'file_type = ft_id' ],
+				];
+			}
+
 			$fields = [
 				'fa_storage_group' => $encGroup,
 				'fa_storage_key' => $dbw->conditional(
-					[ 'img_sha1' => '' ],
+					[ $sourceFields['sha1'] => '' ],
 					$dbw->addQuotes( '' ),
-					$dbw->buildConcat( [ "img_sha1", $encExt ] )
+					$dbw->buildConcat( [ $sourceFields['sha1'], $encExt ] )
 				),
 				'fa_deleted_user' => $encUserId,
 				'fa_deleted_timestamp' => $encTimestamp,
 				'fa_deleted' => $this->suppress ? $bitfield : 0,
-				'fa_name' => 'img_name',
 				'fa_archive_name' => 'NULL',
-				'fa_size' => 'img_size',
-				'fa_width' => 'img_width',
-				'fa_height' => 'img_height',
-				'fa_metadata' => 'img_metadata',
-				'fa_bits' => 'img_bits',
-				'fa_media_type' => 'img_media_type',
-				'fa_major_mime' => 'img_major_mime',
-				'fa_minor_mime' => 'img_minor_mime',
-				'fa_description_id' => 'img_description_id',
-				'fa_timestamp' => 'img_timestamp',
-				'fa_sha1' => 'img_sha1',
-				'fa_actor' => 'img_actor',
 			];
-			$joins = [];
+			foreach ( $sourceFields as $field => $sourceField ) {
+				$fields["fa_$field"] = $sourceField;
+			}
 
 			$fields += array_map(
 				$dbw->addQuotes( ... ),
@@ -281,7 +315,7 @@ class LocalFileDeleteBatch {
 			);
 
 			$dbw->insertSelect( 'filearchive', $tables, $fields,
-				[ 'img_name' => $this->file->getName() ], __METHOD__, [ 'IGNORE' ], [], $joins );
+				$conds, __METHOD__, [ 'IGNORE' ], [], $joins );
 		}
 
 		if ( count( $oldRels ) ) {
@@ -289,7 +323,7 @@ class LocalFileDeleteBatch {
 			$queryBuilder
 				->forUpdate()
 				->where( [ 'oi_name' => $this->file->getName() ] )
-				->andWhere( [ 'oi_archive_name' => array_map( 'strval', array_keys( $oldRels ) ) ] );
+				->andWhere( [ 'oi_archive_name' => array_map( strval( ... ), array_keys( $oldRels ) ) ] );
 			$res = $queryBuilder->caller( __METHOD__ )->fetchResultSet();
 			if ( $res->numRows() ) {
 				$reason = $commentStore->createComment( $dbw, $this->reason );
@@ -345,7 +379,7 @@ class LocalFileDeleteBatch {
 					->deleteFrom( 'oldimage' )
 					->where( [
 						'oi_name' => $this->file->getName(),
-						'oi_archive_name' => array_map( 'strval', array_keys( $oldRels ) )
+						'oi_archive_name' => array_map( strval( ... ), array_keys( $oldRels ) )
 					] )
 					->caller( __METHOD__ )->execute();
 			}
@@ -355,7 +389,7 @@ class LocalFileDeleteBatch {
 					->where( [ 'fr_file' => $this->file->getFileIdFromName() ] );
 				if ( !$deleteCurrent ) {
 					// It's not full page deletion.
-					$delete->andWhere( [ 'fr_archive_name' => array_map( 'strval', array_keys( $oldRels ) ) ] );
+					$delete->andWhere( [ 'fr_archive_name' => array_map( strval( ... ), array_keys( $oldRels ) ) ] );
 				}
 				$delete->caller( __METHOD__ )->execute();
 
@@ -422,21 +456,19 @@ class LocalFileDeleteBatch {
 			}
 		}
 
-		if ( !$repo->hasSha1Storage() ) {
-			// Removes non-existent file from the batch, so we don't get errors.
-			// This also handles files in the 'deleted' zone deleted via revision deletion.
-			$checkStatus = $this->removeNonexistentFiles( $this->deletionBatch );
-			if ( !$checkStatus->isGood() ) {
-				$status->merge( $checkStatus );
-				return $status;
-			}
-			$this->deletionBatch = $checkStatus->value;
+		// Removes non-existent file from the batch, so we don't get errors.
+		// This also handles files in the 'deleted' zone deleted via revision deletion.
+		$checkStatus = $this->removeNonexistentFiles( $this->deletionBatch );
+		if ( !$checkStatus->isGood() ) {
+			$status->merge( $checkStatus );
+			return $status;
+		}
+		$this->deletionBatch = $checkStatus->value;
 
-			// Execute the file deletion batch
-			$status = $this->file->repo->deleteBatch( $this->deletionBatch );
-			if ( !$status->isGood() ) {
-				$status->merge( $status );
-			}
+		// Execute the file deletion batch
+		$status = $this->file->repo->deleteBatch( $this->deletionBatch );
+		if ( !$status->isGood() ) {
+			$status->merge( $status );
 		}
 
 		if ( !$status->isOK() ) {

@@ -4,15 +4,20 @@ namespace MediaWiki\Tests\Specials;
 use MediaWiki\Block\BlockUser;
 use MediaWiki\Block\DatabaseBlockStore;
 use MediaWiki\Block\Restriction\NamespaceRestriction;
+use MediaWiki\Block\SystemBlock;
+use MediaWiki\Content\TextContent;
+use MediaWiki\Import\WikiRevision;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Permissions\UltimateAuthority;
 use MediaWiki\Request\FauxRequest;
+use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Specials\SpecialContributions;
 use MediaWiki\Tests\User\TempUser\TempUserTestTrait;
+use MediaWiki\Title\Title;
 use MediaWiki\User\User;
-use MediaWiki\User\UserFactory;
 use TestUser;
+use Wikimedia\IPUtils;
 use Wikimedia\Parsoid\Utils\DOMCompat;
 use Wikimedia\Parsoid\Utils\DOMUtils;
 
@@ -86,12 +91,16 @@ class SpecialContributionsTest extends SpecialPageTestBase {
 			'Edit failed for user'
 		);
 
-		$this->disableAutoCreateTempUser();
-		$useModWikiIP = $this->getServiceContainer()->getUserFactory()
-			->newFromName( '1.2.3.xxx', UserFactory::RIGOR_NONE );
-		$useModWikiIPEditStatus = $this->editPage( 'Test1234', 'Test Content', 'test', NS_MAIN, $useModWikiIP );
-		$this->assertStatusGood( $useModWikiIPEditStatus, 'Edit failed for IP in usemod format' );
-		static::$useModWikiIPRevId = $useModWikiIPEditStatus->getNewRevision()->getId();
+		// Import a revision using a usemodwiki IP
+		$importRevision = new WikiRevision();
+		$importTitle = Title::makeTitle( NS_MAIN, 'Test1234' );
+		$importRevision->setTitle( $importTitle );
+		$importRevision->setContent( SlotRecord::MAIN, new TextContent( 'Test usemodwiki IP' ) );
+		$importRevision->setUsername( '1.2.3.xxx' );
+		$importRes = $this->getServiceContainer()->getWikiRevisionOldRevisionImporterNoUpdates()
+			->import( $importRevision );
+		$this->assertTrue( $importRes, 'Failed to import revision with usemodwiki IP' );
+		static::$useModWikiIPRevId = $importTitle->getLatestRevID();
 
 		$blockStatus = $this->getServiceContainer()->getBlockUserFactory()
 			->newBlockUser(
@@ -103,6 +112,11 @@ class SpecialContributionsTest extends SpecialPageTestBase {
 			)
 			->placeBlock();
 		$this->assertStatusGood( $blockStatus, 'Block was not placed' );
+
+		$status = $this->getServiceContainer()->getBlockUserFactory()
+			->newBlockUser( '10.0.0.0/24', self::$admin, 'infinity' )
+			->placeBlock();
+		$this->assertStatusGood( $status, 'Failed to place IP range block' );
 	}
 
 	public function testExecuteForZeroUser() {
@@ -385,6 +399,81 @@ class SpecialContributionsTest extends SpecialPageTestBase {
 		];
 	}
 
+	/**
+	 * A block from outside this wiki, such as a global block, can't be changed or
+	 * removed here, so the plain block link is shown (T373127).
+	 *
+	 * @dataProvider provideUseCodexSpecialBlock
+	 */
+	public function testBlockLinksIgnoreNonLocalBlock( bool $useCodex ) {
+		$this->overrideConfigValue( MainConfigNames::UseCodexSpecialBlock, $useCodex );
+		$targetName = self::$topUser->getName();
+		$blockTargetFactory = $this->getServiceContainer()->getBlockTargetFactory();
+		$this->setTemporaryHook(
+			'GetUserBlock',
+			static function ( $user, $ip, &$block ) use ( $targetName, $blockTargetFactory ) {
+				if ( $user->getName() === $targetName ) {
+					$block = new SystemBlock( [
+						'target' => $blockTargetFactory->newFromUser( $user ),
+						'systemBlock' => 'test-global-block',
+					] );
+				}
+			}
+		);
+
+		[ $html ] = $this->executeSpecialPage( $targetName, null, 'qqx', self::$admin, true );
+
+		$this->assertStringContainsString( 'class="mw-contributions-link-block"', $html );
+		$this->assertStringNotContainsString( 'mw-contributions-link-change-block', $html );
+		$this->assertStringNotContainsString( 'mw-contributions-link-unblock', $html );
+		$this->assertStringNotContainsString( 'mw-contributions-link-manage-block', $html );
+	}
+
+	/**
+	 * @dataProvider provideUseCodexSpecialBlock
+	 */
+	public function testBlockLinksForLocalBlock( bool $useCodex ) {
+		$this->overrideConfigValue( MainConfigNames::UseCodexSpecialBlock, $useCodex );
+		$blockedUser = $this->getTestUser( 'T373127' )->getUser();
+		$status = $this->getServiceContainer()->getBlockUserFactory()
+			->newBlockUser( $blockedUser, self::$admin, 'infinity' )
+			->placeBlock();
+		$this->assertStatusGood( $status, 'Failed to place block' );
+
+		[ $html ] = $this->executeSpecialPage( $blockedUser->getName(), null, 'qqx', self::$admin, true );
+
+		$this->assertStringNotContainsString( 'class="mw-contributions-link-block"', $html );
+		if ( $useCodex ) {
+			$this->assertStringContainsString( 'mw-contributions-link-manage-block', $html );
+		} else {
+			$this->assertStringContainsString( 'mw-contributions-link-change-block', $html );
+			$this->assertStringContainsString( 'mw-contributions-link-unblock', $html );
+		}
+	}
+
+	/**
+	 * A block on an IP range is not a block on an IP inside it, and Special:Block would
+	 * not load it for that IP, so the plain block link is shown. The range
+	 * 10.0.0.0/24 is blocked in addDBDataOnce().
+	 *
+	 * @dataProvider provideUseCodexSpecialBlock
+	 */
+	public function testBlockLinksIgnoreRangeBlockForIP( bool $useCodex ) {
+		$this->overrideConfigValue( MainConfigNames::UseCodexSpecialBlock, $useCodex );
+
+		[ $html ] = $this->executeSpecialPage( '10.0.0.1', null, 'qqx', self::$admin, true );
+
+		$this->assertStringContainsString( 'class="mw-contributions-link-block"', $html );
+		$this->assertStringNotContainsString( 'mw-contributions-link-change-block', $html );
+		$this->assertStringNotContainsString( 'mw-contributions-link-unblock', $html );
+		$this->assertStringNotContainsString( 'mw-contributions-link-manage-block', $html );
+	}
+
+	public static function provideUseCodexSpecialBlock() {
+		yield 'Codex Special:Block' => [ true ];
+		yield 'old Special:Block' => [ false ];
+	}
+
 	public function testIncludesSitewideBlockClass() {
 		$blockedUser = $this->getTestUser()->getUser();
 
@@ -527,6 +616,56 @@ class SpecialContributionsTest extends SpecialPageTestBase {
 			$html,
 			'Unblock log incorrectly shown'
 		);
+	}
+
+	/**
+	 * @dataProvider provideSoftBlockRangeNotice
+	 */
+	public function testSoftBlockRangeNotice( string $target, bool $expect ): void {
+		$this->overrideConfigValue(
+			MainConfigNames::SoftBlockRanges,
+			[ '192.0.2.0/25', '2001:db8:1::/64' ],
+		);
+
+		$expectedRange = IPUtils::isIPv4( $target ) ? '192.0.2.0/25' : '2001:db8:1::/64';
+		$needle = "sp-contributions-blocked-config: "
+			. $this->getServiceContainer()
+				->getLinkRendererFactory()
+				->create()
+				->makeKnownLink(
+					$this->newSpecialPage()->getPageTitle( $expectedRange ),
+					$expectedRange
+				);
+
+		[ $html ] = $this->executeSpecialPage( $target );
+		if ( $expect ) {
+			$this->assertStringContainsString(
+				$needle,
+				$html,
+				'System block notice expected to be shown',
+			);
+		} else {
+			$this->assertStringNotContainsString(
+				$needle,
+				$html,
+				'System block notice incorrectly not shown',
+			);
+		}
+	}
+
+	public static function provideSoftBlockRangeNotice() {
+		return [
+			'Blocked IPv4 address' => [ '192.0.2.10', true ],
+			'Blocked IPv4 range subset' => [ '192.0.2.32/27', true ],
+			'Blocked IPv4 range exact' => [ '192.0.2.0/25', true ],
+			'Blocked IPv4 range superset' => [ '192.0.2.0/24', false ],
+			'Unrelated IPv4 address' => [ '192.0.2.255', false ],
+			'Blocked IPv6 address' => [ '2001:db8:1::123', true ],
+			'Blocked IPv6 range subset' => [ '2001:db8:1:0:123::/96', true ],
+			'Blocked IPv6 range exact' => [ '2001:db8:1::/64', true ],
+			'Blocked IPv6 range superset' => [ '2001:db8::/48', false ],
+			'Unrelated IPv6 address' => [ '2001:db8:2::4', false ],
+		];
 	}
 
 	protected function newSpecialPage(): SpecialContributions {

@@ -7,12 +7,16 @@ use MediaWiki\Block\DatabaseBlock;
 use MediaWiki\Block\UserBlockTarget;
 use MediaWiki\User\UserIdentity;
 use MediaWiki\User\UserIdentityValue;
+use MediaWikiTestCaseTrait;
 
 /**
  * Creates and apply user blocks
  * @stable to use since 1.42
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait MockBlockTrait {
+
+	use MediaWikiTestCaseTrait;
 
 	/**
 	 * @param array $options Options as supported by AbstractBlock and
@@ -65,7 +69,7 @@ trait MockBlockTrait {
 		$blockManager = $this->getMockBuilder( BlockManager::class )
 			->disableOriginalConstructor()
 			->onlyMethods( [
-				'getUserBlock', 'getBlock', 'getCreateAccountBlock', 'getIpBlock', 'clearUserCache'
+				'getBlock', 'getCreateAccountBlock', 'getIpBlock', 'clearUserCache'
 			] )
 			->getMock();
 
@@ -80,9 +84,6 @@ trait MockBlockTrait {
 
 			return null;
 		};
-
-		$blockManager->method( 'getUserBlock' )
-			->willReturnCallback( $callback );
 
 		$blockManager->method( 'getBlock' )
 			->willReturnCallback( $callback );

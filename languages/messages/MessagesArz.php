@@ -56,7 +56,7 @@ $specialPageAliases = [
 	'ChangeContentModel'        => [ 'تغيير_موديل_المحتوى' ],
 	'ChangeCredentials'         => [ 'تغيير_الكريدينشيال' ],
 	'ChangeEmail'               => [ 'تغيير_الميل' ],
-	'ChangePassword'            => [ 'تغيير_الپاسوورد', 'ظبط_الپاسوورد' ],
+	'ChangePassword'            => [ 'تغيير_الپاسوورد' ],
 	'ComparePages'              => [ 'مقارنه_الصفحات' ],
 	'Confirmemail'              => [ 'تأكيد_الايميل' ],
 	'Contribute'                => [ 'ساهم' ],
@@ -124,7 +124,7 @@ $specialPageAliases = [
 	'PageLanguage'              => [ 'لغه_الصفحه' ],
 	'PagesWithProp'             => [ 'صفحات_بخاصيه' ],
 	'PasswordPolicies'          => [ 'السياسات_بتاعه_كلمه_السر' ],
-	'PasswordReset'             => [ 'ضبط_الباسوورد' ],
+	'PasswordReset'             => [ 'ضبط_الباسوورد', 'ظبط_الپاسوورد' ],
 	'PermanentLink'             => [ 'وصله_دايمه' ],
 	'Preferences'               => [ 'تفضيلات' ],
 	'Prefixindex'               => [ 'فهرس_بدايه' ],
@@ -190,6 +190,9 @@ $magicWords = [
 	'canonicalurl'              => [ '0', 'عنوان_قاعده:', 'عنوان_قاعدة:', 'CANONICALURL:' ],
 	'canonicalurle'             => [ '0', 'مسار_قاعده:', 'مسار_قاعدة:', 'CANONICALURLE:' ],
 	'cascadingsources'          => [ '1', 'مصادر_متضمنه', 'CASCADINGSOURCES' ],
+	'categorysort'              => [ '1', 'الترتيب_بتاع_التصنيف:', 'CATEGORYSORT:' ],
+	'categorysort_rtimestamp'   => [ '0', 'طابع_زمنى_عكسى', 'RTIMESTAMP' ],
+	'categorysort_timestamp'    => [ '0', 'طابع_زمنى', 'TIMESTAMP' ],
 	'contentlanguage'           => [ '1', 'لغة_المحتوى', 'لغة_محتوى', 'CONTENTLANGUAGE', 'CONTENTLANG' ],
 	'contentmodel'              => [ '1', '#النموذج_بتاع_المحتوى', '#contentmodel' ],
 	'contentmodel_canonical'    => [ '1', 'قانونى', 'canonical' ],
@@ -217,6 +220,7 @@ $magicWords = [
 	'displaytitle'              => [ '1', 'عرض_العنوان', 'DISPLAYTITLE' ],
 	'displaytitle_noerror'      => [ '0', 'لا_غلطه', 'noerror' ],
 	'displaytitle_noreplace'    => [ '0', 'لا_استبدال', 'noreplace' ],
+	'expectshortpage'           => [ '1', '__اتوقع_صفحه_قصيره__', '__EXPECTSHORTPAGE__', ],
 	'expectunusedcategory'      => [ '1', '__اتوقع_تصنيف_مش_مستخدم__', '__EXPECTUNUSEDCATEGORY__', ],
 	'expectunusedtemplate'      => [ '1', '__اتوقع_قالب_مش_مستخدم__', '__EXPECTUNUSEDTEMPLATE__', ],
 	'filepath'                  => [ '0', 'مسار_الملف:', 'FILEPATH:' ],
@@ -365,7 +369,7 @@ $magicWords = [
 	'userlanguage'              => [ '1', 'لغه_اليوزر', 'USERLANGUAGE' ],
 ];
 
-// (T18469) Override Eastern Arabic numberals, use Western
+// (T18469) Override Eastern Arabic numerals, use Western
 $digitTransformTable = [
 	'0' => '0',
 	'1' => '1',

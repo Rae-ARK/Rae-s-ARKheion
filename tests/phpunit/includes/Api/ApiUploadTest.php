@@ -2,15 +2,21 @@
 
 namespace MediaWiki\Tests\Api;
 
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\Psr7\Response;
+use MediaWiki\Api\ApiUsageException;
+use MediaWiki\Block\Restriction\PageRestriction;
 use MediaWiki\FileRepo\LocalRepo;
 use MediaWiki\FileRepo\RepoGroup;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Permissions\Authority;
+use MediaWiki\Tests\Integration\Block\DeferredBlockTestTrait;
 use MediaWiki\Title\Title;
 use MediaWiki\WikiMap\WikiMap;
 use MockHttpTrait;
 use Wikimedia\FileBackend\FSFileBackend;
 use Wikimedia\Mime\MimeAnalyzer;
+use Wikimedia\Timestamp\ConvertibleTimestamp;
 
 /**
  * @group API
@@ -20,6 +26,7 @@ use Wikimedia\Mime\MimeAnalyzer;
  * @covers \MediaWiki\Api\ApiUpload
  */
 class ApiUploadTest extends ApiUploadTestCase {
+	use DeferredBlockTestTrait;
 	use MockHttpTrait;
 
 	private ?Authority $uploader = null;
@@ -86,6 +93,36 @@ class ApiUploadTest extends ApiUploadTestCase {
 		$this->assertSame( filesize( $filePath ), (int)$result['upload']['imageinfo']['size'] );
 		$this->assertEquals( $mimeType, $result['upload']['imageinfo']['mime'] );
 		$this->assertTrue( $this->getServiceContainer()->getWatchlistManager()->isTempWatched( $user, $title ) );
+	}
+
+	public function testUploadNewFileUsesWatchcreationsExpiryPreference() {
+		// Fake current time to be 2019-06-05T19:50:42Z
+		ConvertibleTimestamp::setFakeTime( 1559764242 );
+
+		$title = Title::makeTitle( NS_FILE, 'TestUploadExpiryPref.jpg' );
+		$user = $this->getTestUser()->getUser();
+
+		$optionsManager = $this->getServiceContainer()->getUserOptionsManager();
+		$optionsManager->setOption( $user, 'watchcreations', 1 );
+		$optionsManager->setOption( $user, 'watchcreations-expiry', '1 week' );
+		// Must not be used for a file that doesn't exist yet (T432106).
+		$optionsManager->setOption( $user, 'watchdefault-expiry', '1 year' );
+		$optionsManager->saveOptions( $user );
+
+		$this->fakeUploadFile( 'file', $title->getText(), 'image/jpeg', $this->filePath( 'yuv420.jpg' ) );
+		[ $result ] = $this->doApiRequestWithToken( [
+			'action' => 'upload',
+			'filename' => $title->getText(),
+			'file' => 'dummy content',
+			'comment' => 'dummy comment',
+			'text' => "This is the page text for {$title->getText()}",
+			'watchlist' => 'preferences',
+		], null, $user );
+
+		$this->assertSame( 'Success', $result['upload']['result'] );
+		$item = $this->getServiceContainer()->getWatchedItemStore()->getWatchedItem( $user, $title );
+		$this->assertNotNull( $item );
+		$this->assertSame( '20190612195042', $item->getExpiry() );
 	}
 
 	public function testUploadErrorZeroLength() {
@@ -807,7 +844,9 @@ class ApiUploadTest extends ApiUploadTestCase {
 		$mimeType = 'image/jpeg';
 		$filePath = $this->filePath( 'yuv420.jpg' );
 
-		$this->installMockHttp( file_get_contents( $filePath ) );
+		$this->installMockHttp( new MockHandler( [
+			new Response( 200, [], file_get_contents( $filePath ) )
+		] ) );
 		[ $result ] = $this->doApiRequestWithToken( [
 			'action' => 'upload',
 			'url' => 'https://example.com/' . $fileName,
@@ -837,7 +876,9 @@ class ApiUploadTest extends ApiUploadTestCase {
 		$mimeType = 'image/jpeg';
 		$filePath = $this->filePath( 'yuv420.jpg' );
 
-		$this->installMockHttp( file_get_contents( $filePath ) );
+		$this->installMockHttp( new MockHandler( [
+			new Response( 200, [], file_get_contents( $filePath ) )
+		] ) );
 		[ $result ] = $this->doApiRequestWithToken( [
 			'action' => 'upload',
 			'async' => 1,
@@ -913,5 +954,48 @@ class ApiUploadTest extends ApiUploadTestCase {
 		$this->assertArrayHasKey( 'warnings', $result );
 		$warnings = array_column( $result['warnings'], 'code' );
 		$this->assertContains( 'upload-autotextwithstash', $warnings );
+	}
+
+	private function doDeferredBlockUpload( string $fileName ): array {
+		$this->fakeUploadFile( 'file', $fileName, 'image/jpeg', $this->filePath( 'yuv420.jpg' ) );
+		[ $result ] = $this->doApiRequestWithToken( [
+			'action' => 'upload',
+			'filename' => $fileName,
+			'file' => 'dummy content',
+			'comment' => 'dummy comment',
+		], null, $this->uploader );
+		return $result;
+	}
+
+	public function testUploadMaterializesSitewideDeferredBlock() {
+		$this->enableDeferredBlocks();
+		$block = $this->placeTestDeferredBlock(
+			$this->getTestUser()->getUser(),
+			$this->getTestSysop()->getUser()
+		);
+
+		try {
+			$this->doDeferredBlockUpload( 'DeferredBlockSitewide.jpg' );
+			$this->fail( 'Expected ApiUsageException' );
+		} catch ( ApiUsageException $e ) {
+			$this->assertApiErrorCode( 'blocked', $e );
+		}
+		$this->assertFalse( $this->isDeferred( $block ) );
+	}
+
+	public function testUploadDoesNotMaterializePartialDeferredBlock() {
+		$this->enableDeferredBlocks();
+		$page = $this->getExistingTestPage( 'ApiUploadTest deferred block page' );
+		$block = $this->placeTestDeferredBlock(
+			$this->getTestUser()->getUser(),
+			$this->getTestSysop()->getUser(),
+			[ 'isPartial' => true ],
+			[ new PageRestriction( 0, $page->getId() ) ]
+		);
+
+		$result = $this->doDeferredBlockUpload( 'DeferredBlockPartial.jpg' );
+
+		$this->assertSame( 'Success', $result['upload']['result'] );
+		$this->assertTrue( $this->isDeferred( $block ) );
 	}
 }

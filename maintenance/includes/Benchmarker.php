@@ -15,6 +15,7 @@
 namespace MediaWiki\Maintenance;
 
 use Wikimedia\RunningStat;
+use Wikimedia\Timestamp\ConvertibleTimestamp;
 
 // @codeCoverageIgnoreStart
 require_once __DIR__ . '/../Maintenance.php';
@@ -101,9 +102,9 @@ abstract class Benchmarker extends Maintenance {
 				if ( isset( $bench['setupEach'] ) ) {
 					$bench['setupEach']();
 				}
-				$t = microtime( true );
+				$t = ConvertibleTimestamp::hrtime();
 				$bench['function']( ...$bench['args'] );
-				$t = ( microtime( true ) - $t ) * 1000;
+				$t = ( ConvertibleTimestamp::hrtime() - $t ) / 1e6;
 				if ( $verbose ) {
 					$this->verboseRun( $i );
 				}
@@ -187,7 +188,7 @@ abstract class Benchmarker extends Maintenance {
 	 * @param int|float $bytes
 	 * @return string Formatted in using IEC bytes (multiples of 1024)
 	 */
-	private function formatSize( $bytes ): string {
+	protected function formatSize( $bytes ): string {
 		if ( $bytes >= ( 1024 ** 3 ) ) {
 			return number_format( $bytes / ( 1024 ** 3 ), 2 ) . ' GiB';
 		}

@@ -52,7 +52,7 @@ class ApiQuerySiteinfoTest extends ApiTestCase {
 		$this->assertArrayNotHasKey( 'warnings', $res[0] );
 		$this->assertCount( 1, $res[0]['query'] );
 
-		return $res[0]['query'][$siprop === null ? 'general' : $siprop];
+		return $res[0]['query'][$siprop ?? 'general'];
 	}
 
 	public function testGeneral() {
@@ -476,7 +476,10 @@ class ApiQuerySiteinfoTest extends ApiTestCase {
 
 		// We don't care about the arrays being equal, just that actual contains
 		// expected values...
-		$this->assertArrayContains( $expected, $this->doQuery( 'libraries' ) );
+		$actual = $this->doQuery( 'libraries' );
+		foreach ( $expected as $item ) {
+			$this->assertContains( $item, $actual );
+		}
 	}
 
 	public function testExtensions() {

@@ -2,10 +2,12 @@
 	"@metadata": {
 		"authors": [
 			"Duongvu",
+			"HungKhanh0106",
 			"Minh Nguyen",
 			"Nvdtn19",
 			"Prenn",
 			"Quenhitran",
+			"SussyRed2000",
 			"Ttra2607",
 			"Vinhtantran"
 		]
@@ -177,7 +179,7 @@
 	"exif-attributionurl": "URL để đặt liên kết đến khi tái sử dụng",
 	"exif-preferredattributionname": "Tên để ghi công khi tái sử dụng",
 	"exif-pngfilecomment": "Chú giải tập tin PNG",
-	"exif-disclaimer": "Phủ nhận",
+	"exif-disclaimer": "Miễn trừ trách nhiệm",
 	"exif-contentwarning": "Cảnh báo về nội dung",
 	"exif-giffilecomment": "Chú giải tập tin GIF",
 	"exif-intellectualgenre": "Kiểu khoản",
@@ -411,5 +413,11 @@
 	"exif-digitalsourcetype-digitalart": "Được tạo ra bởi con người bằng các công cụ kỹ thuật số",
 	"exif-digitalsourcetype-digitalcreation": "Nội dung đa phương tiện được tạo ra bởi con người bằng các công cụ không phải trí tuệ nhân tạo.",
 	"exif-digitalsourcetype-datadrivenmedia": "Biểu diễn dữ liệu trên phương tiện kỹ thuật số thông qua lập trình hoặc sự sáng tạo của con người.",
-	"exif-digitalsourcetype-trainedalgorithmicmedia": "Được tạo bằng AI"
+	"exif-digitalsourcetype-trainedalgorithmicmedia": "Được tạo bằng AI",
+	"exif-digitalsourcetype-algorithmicmedia": "Phương tiện được tạo ra hoàn toàn bởi thuật toán phi trí tuệ nhân tạo",
+	"exif-digitalsourcetype-screencapture": "Ảnh chụp màn hình",
+	"exif-digitalsourcetype-virtualrecording": "Bản ghi hình trực tiếp sự kiện ảo dựa trên AI tạo sinh và/hoặc các yếu tố được ghi lại",
+	"exif-digitalsourcetype-composite": "Sự pha trộn hoặc kết hợp của nhiều yếu tố, bất kỳ yếu tố nào trong số đó đều có thể là hoặc không phải là AI tạo sinh",
+	"exif-digitalsourcetype-compositecapture": "Sự pha trộn hoặc kết hợp của nhiều yếu tố mà tất cả đều được ghi lại từ đời thực",
+	"exif-digitalsourcetype-compositesynthetic": "Sự kết hợp hoặc tổng hợp một số yếu tố mà một trong số đó là trí tuệ nhân tạo tạo sinh"
 }

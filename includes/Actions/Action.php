@@ -220,9 +220,7 @@ abstract class Action implements MessageLocalizer {
 	 * @internal since 1.37
 	 */
 	protected function getHookContainer(): HookContainer {
-		if ( !$this->hookContainer ) {
-			$this->hookContainer = MediaWikiServices::getInstance()->getHookContainer();
-		}
+		$this->hookContainer ??= MediaWikiServices::getInstance()->getHookContainer();
 		return $this->hookContainer;
 	}
 
@@ -232,9 +230,7 @@ abstract class Action implements MessageLocalizer {
 	 *   without notice.
 	 */
 	protected function getHookRunner(): HookRunner {
-		if ( !$this->hookRunner ) {
-			$this->hookRunner = new HookRunner( $this->getHookContainer() );
-		}
+		$this->hookRunner ??= new HookRunner( $this->getHookContainer() );
 		return $this->hookRunner;
 	}
 
@@ -299,29 +295,12 @@ abstract class Action implements MessageLocalizer {
 	 */
 	protected function checkCanExecute( User $user ) {
 		$right = $this->getRestriction();
-		$permissionManager = MediaWikiServices::getInstance()->getPermissionManager();
 		if ( $right !== null ) {
-			$permissionManager->throwPermissionErrors( $right, $user, $this->getTitle() );
+			MediaWikiServices::getInstance()->getPermissionManager()
+				->throwPermissionErrors( $right, $user, $this->getTitle() );
 		}
 
-		// If the action requires an unblock, explicitly check the user's block.
-		$checkReplica = !$this->getRequest()->wasPosted();
-		if (
-			$this->requiresUnblock() &&
-			$permissionManager->isBlockedFrom( $user, $this->getTitle(), $checkReplica )
-		) {
-			$block = $user->getBlock();
-			if ( $block ) {
-				throw new UserBlockedError(
-					$block,
-					$user,
-					$this->getLanguage(),
-					$this->getRequest()->getIP()
-				);
-			}
-
-			throw new PermissionsError( $this->getName(), [ 'badaccess-group0' ] );
-		}
+		$this->checkBlock( $user );
 
 		// This should be checked at the end so that the user won't think the
 		// error is only temporary when they also don't have the rights to execute
@@ -329,6 +308,37 @@ abstract class Action implements MessageLocalizer {
 		$readOnlyMode = MediaWikiServices::getInstance()->getReadOnlyMode();
 		if ( $this->requiresWrite() && $readOnlyMode->isReadOnly() ) {
 			throw new ReadOnlyError();
+		}
+	}
+
+	/**
+	 * If the action requires an unblock, check the block of the user.
+	 *
+	 * On a POST request, materialize the deferred blocks that prevent the user
+	 * from editing the page. A GET request does not materialize blocks.
+	 *
+	 * @since 1.48
+	 * @param User $user
+	 * @throws UserBlockedError
+	 */
+	protected function checkBlock( User $user ): void {
+		if ( !$this->requiresUnblock() ) {
+			return;
+		}
+
+		$block = MediaWikiServices::getInstance()->getDeferredBlockMaterializer()->getBlockForAction(
+			'edit',
+			$user,
+			$this->getTitle(),
+			$this->getRequest()->wasPosted()
+		);
+		if ( $block ) {
+			throw new UserBlockedError(
+				$block,
+				$user,
+				$this->getLanguage(),
+				$this->getRequest()->getIP()
+			);
 		}
 	}
 
@@ -400,12 +410,14 @@ abstract class Action implements MessageLocalizer {
 	/**
 	 * Returns the description that goes below the `<h1>` element.
 	 *
+	 * Empty by default.
+	 *
 	 * @since 1.17
 	 * @stable to override
 	 * @return string HTML
 	 */
 	protected function getDescription() {
-		return $this->msg( strtolower( $this->getName() ) )->escaped();
+		return '';
 	}
 
 	/**

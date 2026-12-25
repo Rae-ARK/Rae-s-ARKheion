@@ -3,14 +3,15 @@
 namespace MediaWiki\Rest\Handler\Helper;
 
 use MediaWiki\Language\LanguageConverterFactory;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Page\PageIdentity;
 use MediaWiki\Page\PageReference;
 use MediaWiki\Page\RedirectStore;
 use MediaWiki\Rest\RequestInterface;
 use MediaWiki\Rest\Response;
 use MediaWiki\Rest\ResponseFactory;
+use MediaWiki\Rest\ResponseHeaders;
 use MediaWiki\Rest\Router;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\TitleFormatter;
 use MediaWiki\Title\TitleValue;
 
@@ -29,8 +30,9 @@ class PageRedirectHelper {
 	private RequestInterface $request;
 	private LanguageConverterFactory $languageConverterFactory;
 	private bool $followWikiRedirects = false;
-	private string $titleParamName = 'title';
+	private const string TITLE_PARAM_NAME = 'title';
 	private bool $useRelativeRedirects = true;
+	private const int NORMALIZATION_REDIRECT_MAX_AGE = 60;
 
 	public function __construct(
 		RedirectStore $redirectStore,
@@ -77,7 +79,12 @@ class PageRedirectHelper {
 		// Check for normalization redirects
 		if ( $titleAsRequested !== $normalizedTitle ) {
 			$redirectTargetUrl = $this->getTargetUrl( $normalizedTitle, false );
-			return $this->responseFactory->createPermanentRedirect( $redirectTargetUrl );
+			$redirectResponse = $this->responseFactory->createPermanentRedirect( $redirectTargetUrl );
+			$redirectResponse->setHeader(
+				ResponseHeaders::CACHE_CONTROL,
+				'max-age=' . self::NORMALIZATION_REDIRECT_MAX_AGE
+			);
+			return $redirectResponse;
 		}
 
 		return null;
@@ -180,7 +187,7 @@ class PageRedirectHelper {
 			$title = $this->titleFormatter->getPrefixedDBkey( $title );
 		}
 
-		$pathParams = [ $this->titleParamName => $title ];
+		$pathParams = [ self::TITLE_PARAM_NAME => $title ] + $this->request->getPathParams();
 		$queryParams = $this->request->getQueryParams();
 
 		// Limit to one level of redirection, unless more are explicitly allowed. See T389588.

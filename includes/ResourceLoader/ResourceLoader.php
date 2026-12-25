@@ -14,7 +14,6 @@ use Less_Environment;
 use Less_Parser;
 use MediaWiki\CommentStore\CommentStore;
 use MediaWiki\Config\Config;
-use MediaWiki\Context\RequestContext;
 use MediaWiki\Exception\MWExceptionHandler;
 use MediaWiki\Exception\MWExceptionRenderer;
 use MediaWiki\HookContainer\HookContainer;
@@ -22,7 +21,6 @@ use MediaWiki\Html\Html;
 use MediaWiki\Html\HtmlJsCode;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
-use MediaWiki\Output\OutputPage;
 use MediaWiki\Profiler\ProfilingContext;
 use MediaWiki\Registration\ExtensionRegistry;
 use MediaWiki\Request\HeaderCallback;
@@ -37,6 +35,7 @@ use RuntimeException;
 use stdClass;
 use Throwable;
 use UnexpectedValueException;
+use Wikimedia\Http\HttpHeader;
 use Wikimedia\Http\HttpStatus;
 use Wikimedia\Minify\CSSMin;
 use Wikimedia\Minify\IdentityMinifierState;
@@ -48,6 +47,7 @@ use Wikimedia\Minify\JavaScriptMinifierState;
 use Wikimedia\Minify\MinifierState;
 use Wikimedia\ObjectCache\BagOStuff;
 use Wikimedia\ObjectCache\HashBagOStuff;
+use Wikimedia\RelPath;
 use Wikimedia\RequestTimeout\TimeoutException;
 use Wikimedia\ScopedCallback;
 use Wikimedia\Stats\StatsFactory;
@@ -85,6 +85,9 @@ class ResourceLoader implements LoggerAwareInterface {
 	/** @var int|null */
 	protected static $debugMode = null;
 
+	/** @var bool */
+	private static $isWindows = \DIRECTORY_SEPARATOR === '\\';
+
 	/** @var Config */
 	private $config;
 	/** @var MessageBlobStore */
@@ -103,6 +106,7 @@ class ResourceLoader implements LoggerAwareInterface {
 	private $maxageVersioned;
 	/** @var int */
 	private $maxageUnversioned;
+	private array $remoteBasePaths;
 
 	/** @var Module[] Map of (module name => Module) */
 	private $modules = [];
@@ -120,7 +124,7 @@ class ResourceLoader implements LoggerAwareInterface {
 	 */
 	protected $extraHeaders = [];
 	/**
-	 * @var array Styles that are skin-specific and supplement or replace the
+	 * @var array<string,array> Styles that are skin-specific and supplement or replace the
 	 * default skinStyles of a FileModule. See $wgResourceModuleSkinStyles.
 	 */
 	private $moduleSkinStyles = [];
@@ -144,6 +148,13 @@ class ResourceLoader implements LoggerAwareInterface {
 	 *    controls how quickly changes (in the module registry, dependency tree, or module content)
 	 *    will propagate to clients.
 	 *    Default: 5 minutes.
+	 *  - remoteBasePaths: Map from local base path (e.g. "/var/www/w" directory) to an absolute
+	 *    URL (e.g. "/w" or "https://example.org/w/"). Resources registered with ResourceLoader
+	 *    must be within these base paths to be served to the web. For example, an image
+	 *    referenced in a CSS file will be expanded and rewritten using this map, and in debug
+	 *    mode, CSS files may be served directly from their source. The local base paths must be
+	 *    absolute and must not include unresolved symlinks or relative ".." references.
+	 *    Default: From `$_SERVER['DOCUMENT_ROOT']` to `/`.
 	 */
 	public function __construct(
 		Config $config,
@@ -153,6 +164,18 @@ class ResourceLoader implements LoggerAwareInterface {
 	) {
 		$this->maxageVersioned = $params['maxageVersioned'] ?? 30 * 24 * 60 * 60;
 		$this->maxageUnversioned = $params['maxageUnversioned'] ?? 5 * 60;
+
+		$remoteBasePaths = $params['remoteBasePaths'] ?? [
+			realpath( $_SERVER['DOCUMENT_ROOT'] ) ?: __DIR__ => '/'
+		];
+		if ( self::$isWindows ) {
+			$tmp = [];
+			foreach ( $remoteBasePaths as $localDir => $remotePath ) {
+				$tmp[strtr( $localDir, '\\', '/' )] = $remotePath;
+			}
+			$remoteBasePaths = $tmp;
+		}
+		$this->remoteBasePaths = $remoteBasePaths;
 
 		$this->config = $config;
 		$this->logger = $logger ?? new NullLogger();
@@ -234,7 +257,7 @@ class ResourceLoader implements LoggerAwareInterface {
 
 	/**
 	 * @internal For use by ServiceWiring.php
-	 * @param array $moduleSkinStyles
+	 * @param array<string,array> $moduleSkinStyles
 	 */
 	public function setModuleSkinStyles( array $moduleSkinStyles ) {
 		$this->moduleSkinStyles = $moduleSkinStyles;
@@ -257,11 +280,8 @@ class ResourceLoader implements LoggerAwareInterface {
 		foreach ( $registrations as $name => $info ) {
 			// Warn on duplicate registrations
 			if ( isset( $this->moduleInfos[$name] ) ) {
-				// A module has already been registered by this name
-				$this->logger->warning(
-					'ResourceLoader duplicate registration warning. ' .
-					'Another module has already been registered as ' . $name
-				);
+				// (T438387) Add a PHP warning to make CI & production log this in channel:error
+				trigger_error( "ResourceLoader duplicate module registration: \"$name\"", E_USER_WARNING );
 			}
 
 			// Check validity
@@ -744,6 +764,18 @@ class ResourceLoader implements LoggerAwareInterface {
 			}
 		}
 
+		// Use an alternate E-Tag so that HTTP caches self-correct after an error (T431583).
+		//
+		// Usually when a module is broken, ResourceLoader sends a partial response with the rest
+		// of the batch. The mw.loader client isolates dependency trees such that errors often go unnoticed.
+		// The combined version hash skips broken modules and so the future response with the fixed
+		// module naturally has different E-Tag and the cache self-corrects. But, if
+		// Module::getVersionHash suceeeds and only Module::getVersionHash fails, then the error
+		// response could be renewed via HTTP 304 after the error is fixed. This prevents that.
+		if ( $this->errors ) {
+			$etag = 'W/"' . $versionHash . '_with_errors"';
+		}
+
 		$this->sendResponseHeaders( $context, $etag, (bool)$this->errors );
 
 		// Remove the output buffer and output the response
@@ -825,24 +857,24 @@ class ResourceLoader implements LoggerAwareInterface {
 		if ( $context->getImageObj() ) {
 			// Output different headers if we're outputting textual errors.
 			if ( $errors ) {
-				header( 'Content-Type: text/plain; charset=utf-8' );
+				HttpHeader::send( 'Content-Type: text/plain; charset=utf-8' );
 			} else {
 				$context->getImageObj()->sendResponseHeaders( $context );
 			}
 		} elseif ( $context->isSourceMap() ) {
-			header( 'Content-Type: application/json' );
+			HttpHeader::send( 'Content-Type: application/json' );
 		} elseif ( $context->getOnly() === 'styles' ) {
-			header( 'Content-Type: text/css; charset=utf-8' );
-			header( 'Access-Control-Allow-Origin: *' );
+			HttpHeader::send( 'Content-Type: text/css; charset=utf-8' );
+			HttpHeader::send( 'Access-Control-Allow-Origin: *' );
 		} else {
-			header( 'Content-Type: text/javascript; charset=utf-8' );
+			HttpHeader::send( 'Content-Type: text/javascript; charset=utf-8' );
 		}
 		// See RFC 2616 § 14.19 ETag
 		// https://www.w3.org/Protocols/rfc2616/rfc2616-sec14.html#sec14.19
-		header( 'ETag: ' . $etag );
+		HttpHeader::send( 'ETag: ' . $etag );
 		if ( $context->getDebug() ) {
 			// Do not cache debug responses
-			header( 'Cache-Control: private, no-cache, must-revalidate' );
+			HttpHeader::send( 'Cache-Control: private, no-cache, must-revalidate' );
 		} else {
 			// T132418: When a resource expires mid-way a browsing session, prefer to renew it in
 			// the background instead of blocking the next page load (eg. startup module, or CSS).
@@ -850,12 +882,12 @@ class ResourceLoader implements LoggerAwareInterface {
 				? ", stale-while-revalidate=" . min( 60, intval( $maxage / 2 ) )
 				: ''
 			);
-			header( "Cache-Control: public, max-age=$maxage, s-maxage=$maxage" . $staleDirective );
-			header( 'Expires: ' . ConvertibleTimestamp::convert( TS::RFC2822, time() + $maxage ) );
+			HttpHeader::send( "Cache-Control: public, max-age=$maxage, s-maxage=$maxage" . $staleDirective );
+			HttpHeader::send( 'Expires: ' . ConvertibleTimestamp::convert( TS::RFC2822, time() + $maxage ) );
 		}
 
 		foreach ( $this->extraHeaders as $header ) {
-			header( $header );
+			HttpHeader::send( $header );
 		}
 	}
 
@@ -914,8 +946,8 @@ class ResourceLoader implements LoggerAwareInterface {
 	 */
 	private function sendSourceMapVersionMismatch( $currentVersion ) {
 		HttpStatus::header( 404 );
-		header( 'Content-Type: text/plain; charset=utf-8' );
-		header( 'X-Content-Type-Options: nosniff' );
+		HttpHeader::send( 'Content-Type: text/plain; charset=utf-8' );
+		HttpHeader::send( 'X-Content-Type-Options: nosniff' );
 		echo "Can't deliver a source map for the requested version " .
 			"since the version is now '$currentVersion'\n";
 	}
@@ -926,8 +958,8 @@ class ResourceLoader implements LoggerAwareInterface {
 	 */
 	private function sendSourceMapTypeNotImplemented() {
 		HttpStatus::header( 404 );
-		header( 'Content-Type: text/plain; charset=utf-8' );
-		header( 'X-Content-Type-Options: nosniff' );
+		HttpHeader::send( 'Content-Type: text/plain; charset=utf-8' );
+		HttpHeader::send( 'X-Content-Type-Options: nosniff' );
 		echo "Can't make a source map for this content type\n";
 	}
 
@@ -1381,6 +1413,48 @@ MESSAGE;
 	}
 
 	/**
+	 * @since 1.48
+	 * @see OutputPage::transformResourcePath which does the inverse (remote path to local file)
+	 * @param string $localPath Local file path (must not contain symlinks)
+	 * @return string URL
+	 */
+	public function getRemotePath( string $localPath ): string {
+		if ( self::$isWindows ) {
+			$localPath = strtr( $localPath, '\\', '/' );
+		}
+		foreach ( $this->remoteBasePaths as $localDir => $remotePath ) {
+			// We don't need to resolve $localDir with realpath() because we require
+			// it to be absolute and resolved already.
+			// We must not try to resolve $localPath with realpath(), because we support translating
+			// virtual files that don't exist on disk.
+			if ( !str_starts_with( $localPath, $localDir ) ) {
+				continue;
+			}
+			$relativePath = RelPath::getRelativePath( $localPath, $localDir );
+			if ( $remotePath === '' || $remotePath === '/' ) {
+				// If MediaWiki is installed at the document root (not recommended),
+				// then wgScriptPath is set to the empty string by the installer to
+				// ensure safe concatenating of file paths (avoid "/" + "/foo" being "//foo").
+				// However, this also means the path itself can be an invalid URI path,
+				// as those must start with a slash. Within ResourceLoader, we will not
+				// do such primitive/unsafe slash concatenation and use URI resolution
+				// instead, so beyond this point, to avoid fatal errors in CSSMin::resolveUrl(),
+				// do a best-effort support for docroot installs by casting this to a slash.
+				//
+				// The configured base path is required to be empty string for
+				// wikis in the domain root
+				//
+				// Don't insert another slash (T284391).
+				return '/' . $relativePath;
+
+			}
+			return rtrim( $remotePath, '/' ) . '/' . $relativePath;
+		}
+		$localBasePaths = implode( ',', array_keys( $this->remoteBasePaths ) );
+		throw new InvalidArgumentException( "File $localPath is outside remoteBasePaths $localBasePaths" );
+	}
+
+	/**
 	 * Add a package file to a MinifierState
 	 *
 	 * @param MinifierState $minifier
@@ -1395,8 +1469,12 @@ MESSAGE;
 		$isScript = ( $file['type'] ?? 'script' ) === 'script';
 		/** @var FilePath|null $filePath */
 		$filePath = $file['filePath'] ?? $file['virtualFilePath'] ?? null;
-		if ( $filePath !== null && $filePath->getRemoteBasePath() !== null ) {
-			$url = $filePath->getRemotePath();
+		if ( $filePath !== null && $filePath->getLocalBasePath() !== null ) {
+			// We prefer FileModule::getLocalPath but have to use FilePath::getLocalPath here,
+			// which requires a non-null FilePath::localBasePath. This is not guaranteed for
+			// user-defined FilePath objects, but it is guaranteed here because
+			// FileModule::expandFileInfo injects it via FilePath::initBasePaths.
+			$url = $this->getRemotePath( $filePath->getLocalBasePath() . '/' . $filePath->getPath() );
 		} else {
 			$ext = $isScript ? 'js' : 'json';
 			$scriptPath = $this->config->has( MainConfigNames::ScriptPath )
@@ -1472,11 +1550,11 @@ MESSAGE;
 	 * Combines an associative array mapping media type to CSS into a
 	 * single stylesheet with "@media" blocks.
 	 *
+	 * @internal For use by ResourceLoader and Installer
 	 * @param array<string,string|string[]> $stylePairs Map from media type to CSS string(s)
-	 * @param WebRequest $request
 	 * @return string[] CSS strings
 	 */
-	public static function makeCombinedStyles( array $stylePairs, WebRequest $request ) {
+	public static function makeCombinedStyles( array $stylePairs ) {
 		$out = [];
 		foreach ( $stylePairs as $media => $styles ) {
 			// FileModule::getStyle can return the styles as a string or an
@@ -1488,9 +1566,6 @@ MESSAGE;
 				if ( $style === '' ) {
 					continue;
 				}
-				// Transform the media type based on request params and config
-				// The way that this relies on $wgRequest to propagate request params is slightly evil
-				$media = OutputPage::transformCssMedia( $media, $request );
 
 				if ( $media === '' || $media == 'all' ) {
 					$out[] = $style;
@@ -1745,30 +1820,6 @@ MESSAGE;
 	}
 
 	/**
-	 * Determine whether debug mode is on.
-	 *
-	 * Order of priority is:
-	 * - 1) Request parameter,
-	 * - 2) Cookie,
-	 * - 3) Site configuration.
-	 *
-	 * @deprecated since 1.47
-	 * @return int
-	 */
-	public static function inDebugMode() {
-		wfDeprecated( __METHOD__, '1.47' );
-		if ( self::$debugMode === null ) {
-			$resourceLoaderDebug = MediaWikiServices::getInstance()->getMainConfig()->get(
-				MainConfigNames::ResourceLoaderDebug );
-			$request = RequestContext::getMain()->getRequest();
-			$str = $request->getRawVal( 'debug' ) ??
-				$request->getCookie( 'resourceLoaderDebug', '', $resourceLoaderDebug ? 'true' : '' );
-			self::$debugMode = Context::debugFromString( $str );
-		}
-		return self::$debugMode;
-	}
-
-	/**
 	 * Reset static members used for caching.
 	 *
 	 * Global state and $wgRequest are evil, but we're using it right
@@ -1820,7 +1871,7 @@ MESSAGE;
 			$context->getVersion(),
 			$context->getDebug(),
 			$context->getOnly(),
-			$context->getRequest()->getBool( 'printable' ),
+			null,
 			null,
 			$extraQuery
 		);
@@ -1837,14 +1888,14 @@ MESSAGE;
 	 * @param string|null $version
 	 * @param int $debug
 	 * @param string|null $only
-	 * @param bool $printable
+	 * @param bool|null $printable Unused as of MW 1.47
 	 * @param bool|null $handheld Unused as of MW 1.38
 	 * @param array $extraQuery
 	 * @return array
 	 */
 	public static function makeLoaderQuery( array $modules, $lang, $skin, $user = null,
 		$version = null, $debug = Context::DEBUG_OFF, $only = null,
-		$printable = false, $handheld = null, array $extraQuery = []
+		$printable = null, $handheld = null, array $extraQuery = []
 	) {
 		$query = [
 			'modules' => self::makePackedModulesString( $modules ),
@@ -1870,9 +1921,6 @@ MESSAGE;
 		}
 		if ( $only !== null ) {
 			$query['only'] = $only;
-		}
-		if ( $printable ) {
-			$query['printable'] = 1;
 		}
 		foreach ( $extraQuery as $name => $value ) {
 			$query[$name] = $value;

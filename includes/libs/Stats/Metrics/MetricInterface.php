@@ -4,6 +4,8 @@
  * @file
  */
 
+declare( strict_types=1 );
+
 namespace Wikimedia\Stats\Metrics;
 
 use Psr\Log\LoggerInterface;
@@ -89,10 +91,6 @@ interface MetricInterface {
 	public function setLabels( array $labels );
 
 	/**
-	 * Copies metric operation to StatsD at provided namespace.
-	 *
-	 * Takes a namespace or multiple namespaces.
-	 *
 	 * This function existed to support the Graphite->Prometheus transition and is no longer needed.
 	 *
 	 * @deprecated since 1.45, see: https://www.mediawiki.org/wiki/Manual:Stats.

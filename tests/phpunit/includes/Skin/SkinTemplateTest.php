@@ -2,6 +2,7 @@
 
 use MediaWiki\Context\RequestContext;
 use MediaWiki\MainConfigNames;
+use MediaWiki\Request\FauxRequest;
 use MediaWiki\Skin\BaseTemplate;
 use MediaWiki\Skin\QuickTemplate;
 use MediaWiki\Skin\SkinFallback;
@@ -136,24 +137,6 @@ class SkinTemplateTest extends MediaWikiIntegrationTestCase {
 		$icons = $wrapper->getFooterIcons();
 
 		$this->assertEquals( $expected, $icons, $msg );
-	}
-
-	/**
-	 * @dataProvider provideContentNavigation
-	 * @param array $contentNavigation
-	 * @param array $expected
-	 */
-	public function testInjectLegacyMenusIntoPersonalTools(
-		array $contentNavigation,
-		array $expected
-	) {
-		$wrapper = TestingAccessWrapper::newFromObject( new SkinTemplate() );
-
-		$this->hideDeprecated( 'MediaWiki\Skin\SkinTemplate::injectLegacyMenusIntoPersonalTools' );
-		$this->assertEquals(
-			$expected,
-			$wrapper->injectLegacyMenusIntoPersonalTools( $contentNavigation )
-		);
 	}
 
 	public static function provideContentNavigation(): array {
@@ -508,5 +491,43 @@ class SkinTemplateTest extends MediaWikiIntegrationTestCase {
 			$redSkin->getCopyright(),
 			'Copyright stays suppressed for a genuine redlink even when it opts in'
 		);
+	}
+
+	// T430586
+	public function testMissingUserTalkPageUsesLinkClass() {
+		$wrapper = TestingAccessWrapper::newFromObject( new SkinTemplate() );
+		$wrapper->getContext()->setUser( $this->getTestUser()->getUser() );
+		$wrapper->getContext()->setTitle( Title::makeTitle( NS_MAIN, 'RedlinkTalkTest' ) );
+
+		$mytalk = $wrapper->buildContentNavigationUrlsInternal()['user-menu']['mytalk'];
+
+		$this->assertArrayNotHasKey( 'class', $mytalk );
+		$this->assertSame( [ 'new' ], $mytalk['link-class'] );
+	}
+
+	public static function providePageShare(): array {
+		return [
+			'enabled, content page' => [ [ 'test' ], NS_MAIN, 'view', true ],
+			'enabled for another skin' => [ [ 'other' ], NS_MAIN, 'view', false ],
+			'disabled' => [ [], NS_MAIN, 'view', false ],
+			'not a content page' => [ [ 'test' ], NS_TALK, 'view', false ],
+			'not the view action' => [ [ 'test' ], NS_MAIN, 'history', false ],
+		];
+	}
+
+	/**
+	 * @dataProvider providePageShare
+	 * @covers \MediaWiki\Skin\SkinTemplate::buildContentNavigationUrlsInternal
+	 */
+	public function testPageShare( array $skins, int $namespace, string $action, bool $expected ) {
+		$this->overrideConfigValue( MainConfigNames::PageShareSkinsEnabled, $skins );
+		$page = $this->getExistingTestPage( Title::makeTitle( $namespace, 'PageShareTest' ) );
+
+		$wrapper = TestingAccessWrapper::newFromObject( new SkinTemplate( [ 'name' => 'test' ] ) );
+		$wrapper->getContext()->setTitle( $page->getTitle() );
+		$wrapper->getContext()->setRequest( new FauxRequest( [ 'action' => $action ] ) );
+		$views = $wrapper->buildContentNavigationUrlsInternal()['views'];
+
+		$this->assertSame( $expected, isset( $views['share'] ) );
 	}
 }

@@ -2,12 +2,12 @@
 
 namespace MediaWiki\EditPage\Constraint;
 
+use MediaWiki\PageEdit\PageEditAttemptState;
 use MediaWiki\PageEdit\PageEditStatus;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Revision\RevisionStoreRecord;
 use MediaWiki\Title\Title;
-use Wikimedia\Message\MessageValue;
 
 /**
  * This constraint is used to display an error if the user loses access to the revision while
@@ -19,13 +19,12 @@ use Wikimedia\Message\MessageValue;
 class RevisionDeletedConstraint extends EditConstraint {
 
 	public function __construct(
-		private readonly bool $ignoreWarning,
+		private readonly PageEditAttemptState $editAttemptState,
 		private readonly int $oldId,
 		private readonly ?RevisionRecord $revisionRecord,
 		private readonly string $section,
 		private readonly Title $title,
 		private readonly Authority $authority,
-		private readonly ?MessageValue $warningMessageWrapper = null,
 	) {
 	}
 
@@ -43,16 +42,12 @@ class RevisionDeletedConstraint extends EditConstraint {
 					->setValue( self::AS_REVISION_WAS_DELETED );
 			} elseif ( $this->revisionRecord->isDeleted( RevisionRecord::DELETED_TEXT ) ) {
 				// Let sysop know that this will make private content public if saved
-				$status = PageEditStatus::newGood( self::AS_REVISION_WAS_DELETED );
-				$warningMessage = MessageValue::new(
-					'rev-deleted-text-view',
-					[ $this->title->getPrefixedURL() ]
-				);
-				// When saving the edit, explain the user how to proceed by wrapping the warning in another message
-				if ( $this->warningMessageWrapper !== null ) {
-					$warningMessage = $this->warningMessageWrapper->params( $warningMessage );
-				}
-				return $status->warning( $warningMessage )->setOK( $this->ignoreWarning );
+				$status = PageEditStatus::newGood( self::AS_REVISION_WAS_DELETED )
+					->setOK( $this->editAttemptState->shouldIgnoreRevisionDeletedWarning() );
+				$this->editAttemptState->setIgnoreRevisionDeletedWarning( true );
+				return $status
+					->warning( 'rev-deleted-text-view', $this->title->getPrefixedURL() )
+					->setCanResubmit( true );
 			}
 		} elseif ( $this->title->exists() ) {
 			// Something went wrong, and the revision is missing

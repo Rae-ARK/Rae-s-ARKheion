@@ -1,5 +1,7 @@
 <?php
 
+declare( strict_types=1 );
+
 namespace Wikimedia\Tests\Stats;
 
 use MediaWikiUnitTestCase;
@@ -29,11 +31,12 @@ class MetricTest extends MediaWikiUnitTestCase {
 					'name' => 'test.unit',
 					'labels' => [],
 					'value' => 2,
+					'timing' => 0.2,
 				],
 				'expected' => [
 					'counter' => 'mediawiki.testComponent.test_unit:2|c',
 					'gauge' => 'mediawiki.testComponent.test_unit:2|g',
-					'timing' => 'mediawiki.testComponent.test_unit:2|ms',
+					'timing' => 'mediawiki.testComponent.test_unit:200|ms',
 				],
 			],
 			'oneLabel' => [
@@ -42,6 +45,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 					'name' => 'test.unit',
 					'labels' => [ 'x' => 'labelOne' ],
 					'value' => 2,
+					'timing' => 0.2,
 				],
 				'expected' => [
 					'counter' => [
@@ -53,8 +57,8 @@ class MetricTest extends MediaWikiUnitTestCase {
 						'dogstatsd' => 'mediawiki.testComponent.test_unit:2|g|#x:labelOne',
 					],
 					'timing' => [
-						'statsd' => 'mediawiki.testComponent.test_unit.labelOne:2|ms',
-						'dogstatsd' => 'mediawiki.testComponent.test_unit:2|ms|#x:labelOne',
+						'statsd' => 'mediawiki.testComponent.test_unit.labelOne:200|ms',
+						'dogstatsd' => 'mediawiki.testComponent.test_unit:200|ms|#x:labelOne',
 					],
 				],
 			],
@@ -64,6 +68,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 					'name' => 'test.unit',
 					'labels' => [ 'x' => 'labelOne', 'y' => 'labelTwo' ],
 					'value' => 2,
+					'timing' => 0.2,
 				],
 				'expected' => [
 					'counter' => [
@@ -75,8 +80,8 @@ class MetricTest extends MediaWikiUnitTestCase {
 						'dogstatsd' => 'mediawiki.testComponent.test_unit:2|g|#x:labelOne,y:labelTwo',
 					],
 					'timing' => [
-						'statsd' => 'mediawiki.testComponent.test_unit.labelOne.labelTwo:2|ms',
-						'dogstatsd' => 'mediawiki.testComponent.test_unit:2|ms|#x:labelOne,y:labelTwo',
+						'statsd' => 'mediawiki.testComponent.test_unit.labelOne.labelTwo:200|ms',
+						'dogstatsd' => 'mediawiki.testComponent.test_unit:200|ms|#x:labelOne,y:labelTwo',
 					],
 				],
 			],
@@ -86,11 +91,12 @@ class MetricTest extends MediaWikiUnitTestCase {
 					'name' => 'test.unit',
 					'labels' => [],
 					'value' => 2,
+					'timing' => 0.2,
 				],
 				'expected' => [
 					'counter' => 'mediawiki.test_unit:2|c',
 					'gauge' => 'mediawiki.test_unit:2|g',
-					'timing' => 'mediawiki.test_unit:2|ms',
+					'timing' => 'mediawiki.test_unit:200|ms',
 				],
 			]
 		];
@@ -131,7 +137,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 			case 'timing':
 				$metric = $statsFactory->getTiming( $call['name'] );
 				$metric->setLabels( $call['labels'] );
-				$metric->observe( $call['value'] );
+				$metric->observeSeconds( $call['timing'] );
 				break;
 		}
 		$this->assertEquals( $expected, TestingAccessWrapper::newFromObject( $emitter )->render() );
@@ -139,11 +145,11 @@ class MetricTest extends MediaWikiUnitTestCase {
 
 	public function testSampledMetrics() {
 		$rounds = 10;
-		$m = StatsFactory::newNull();
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$ten_percent_metrics = $m->getCounter( 'test.sampled.ten' )->setSampleRate( 0.1 );
-		$m = StatsFactory::newNull();
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$all_metrics = $m->getCounter( 'test.sampled.hundred' )->setSampleRate( 1.0 );
-		$m = StatsFactory::newNull();
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$zero_metrics = $m->getCounter( 'test.sampled.zero' )->setSampleRate( 0.0 );
 		for ( $i = 0; $i < $rounds; $i++ ) {
 			$ten_percent_metrics->increment();
@@ -161,7 +167,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testTimerNotStarted() {
-		$m = StatsFactory::newNull();
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$this->expectPHPWarning(
 			'Stats: (metricName) stop() called before start()',
 			static function () use ( $m ) {
@@ -171,7 +177,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testChangingLabelsToUsedMetric() {
-		$m = StatsFactory::newNull();
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$counter = $m->getCounter( 'testMetricCounter' )->setLabel( 'labelOne', 'a' );
 		$counter->increment();
 		$callable = static function () use ( $counter ) {
@@ -197,7 +203,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 		$gauge = @$m->getGauge( 'testMetricGauge' )->setLabel( 'labelTwo', 'b' );
 		$this->assertInstanceOf( NullMetric::class, $gauge );
 		$timing = $m->getTiming( 'testMetricTiming' )->setLabel( 'labelOne', 'a' );
-		$timing->observe( 1 );
+		$timing->observeSeconds( 0.1 );
 		$callable = static function () use ( $timing ) {
 			$timing->setLabel( 'labelTwo', 'b' );
 		};
@@ -211,7 +217,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testCounterHandleNotAllLabelsHaveValues() {
-		$m = StatsFactory::newNull();
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$m->getCounter( 'testMetricCounter' )->setLabel( 'labelOne', 'a' )->increment();
 		$this->expectPHPWarning(
 			'Stats: (testMetricCounter) Cannot associate label keys with label values - Not all initialized labels have an assigned value.',
@@ -222,7 +228,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testGaugeHandleNotAllLabelsHaveValues() {
-		$m = StatsFactory::newNull();
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$m->getGauge( 'testMetricGauge' )->setLabel( 'labelOne', 'a' )->set( 1 );
 		$this->expectPHPWarning(
 			'Stats: (testMetricGauge) Cannot associate label keys with label values - Not all initialized labels have an assigned value.',
@@ -233,19 +239,19 @@ class MetricTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testTimingHandleNotAllLabelsHaveValues() {
-		$m = StatsFactory::newNull();
-		$m->getTiming( 'testMetricTiming' )->setLabel( 'labelOne', 'a' )->observe( 1 );
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
+		$m->getTiming( 'testMetricTiming' )->setLabel( 'labelOne', 'a' )->observeSeconds( 0.1 );
 		$this->expectPHPWarning(
 			'Stats: (testMetricTiming) Cannot associate label keys with label values - '
 			. 'Not all initialized labels have an assigned value.',
 			static function () use ( $m ) {
-				$m->getTiming( 'testMetricTiming' )->observe( 1 );
+				$m->getTiming( 'testMetricTiming' )->observeSeconds( 0.1 );
 			}
 		);
 	}
 
 	public function testSampleRateOOB() {
-		$m = StatsFactory::newNull();
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$counter = $m->getCounter( 'CounterMetricName' );
 		$gauge = $m->getCounter( 'GaugeMetricName' );
 		$timing = $m->getCounter( 'TimingMetricName' );
@@ -270,7 +276,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testSampleRateDisallowed() {
-		$m = StatsFactory::newNull();
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$m->getCounter( 'CounterMetricName' )->increment();
 		$callable = static function () use ( $m ) {
 			$m->getCounter( 'CounterMetricName' )->setSampleRate( 0.5 );
@@ -285,7 +291,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 		$m->getGauge( 'GaugeMetricName' )->set( 1 );
 		$metric = @$m->getGauge( 'GaugeMetricName' )->setSampleRate( 0.5 );
 		$this->assertInstanceOf( NullMetric::class, $metric );
-		$m->getTiming( 'TimingMetricName' )->observe( 1 );
+		$m->getTiming( 'TimingMetricName' )->observeSeconds( 0.1 );
 		$metric = @$m->getTiming( 'TimingMetricName' )->setSampleRate( 0.5 );
 		$this->assertInstanceOf( NullMetric::class, $metric );
 	}
@@ -295,10 +301,11 @@ class MetricTest extends MediaWikiUnitTestCase {
 		$statsHelper = StatsFactory::newUnitTestingHelper();
 		$statsFactory = $statsHelper->getStatsFactory();
 
-		$timer = $statsFactory->getTiming( 'test' )->setLabel( 'foo', 'bar' );
-		$timer->start();
-		$timer->setLabel( 'foo', 'baz' );
-		$timer->stop();
+		$timer = $statsFactory->getTiming( 'test' )->setLabel( 'foo', 'bar' )
+			->start();
+		$timer
+			->setLabel( 'foo', 'baz' )
+			->stop();
 
 		$this->assertSame(
 			[ 'mediawiki.test:1|ms|#foo:baz' ],
@@ -336,7 +343,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testMsConversion() {
-		$statsFactory = StatsFactory::newNull();
+		$statsFactory = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$statsFactory->getTiming( 'test_seconds' )->observeSeconds( 1 );
 		$statsFactory->getTiming( 'test_seconds' )->observeNanoseconds( 1000000 );
 		$samples = $statsFactory->getTiming( 'test_seconds' )->getSamples();
@@ -358,7 +365,8 @@ class MetricTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testSetLabelReserved() {
-		$metric = StatsFactory::newNull()->getCounter( 'metricName' );
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
+		$metric = $m->getCounter( 'metricName' );
 		$callable = static function () use ( $metric ) {
 			$metric->setLabel( 'Le', 'foo' );
 		};
@@ -367,15 +375,17 @@ class MetricTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testSetLabelsReserved() {
-		$metric = @StatsFactory::newNull()->getCounter( 'test' )
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
+		$metric = @$m->getCounter( 'test' )
 			->setLabels( [ 'foo' => 'a', 'lE' => '1', 'bar' => 'c' ] );
 		$this->assertInstanceOf( NullMetric::class, $metric );
 	}
 
 	public function testInvalidBucketValue() {
+		$m = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$this->expectException( 'InvalidArgumentException' );
 		$this->expectExceptionMessage( 'Stats: (metricName) Got illegal bucket value \'foo\' - must be float or \'+Inf\'' );
-		StatsFactory::newNull()->getCounter( 'metricName' )->setBucket( 'foo' );
+		$m->getCounter( 'metricName' )->setBucket( 'foo' );
 	}
 
 	public function testInvalidLabel() {
@@ -424,7 +434,7 @@ class MetricTest extends MediaWikiUnitTestCase {
 	}
 
 	public function testStopRunningTimerWarning() {
-		$statsFactory = StatsFactory::newNull();
+		$statsFactory = StatsFactory::newUnitTestingHelper()->getStatsFactory();
 		$timing = $statsFactory->getTiming( 'metricName' )->start();
 		$callable = static function () use ( $timing ) {
 			$timing->stop();

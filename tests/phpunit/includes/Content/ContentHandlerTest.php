@@ -396,6 +396,28 @@ class ContentHandlerTest extends MediaWikiIntegrationTestCase {
 		$this->assertStringContainsString( 'one who smiths', $out->getContentHolderText() );
 	}
 
+	public static function provideParserOutputForIndexingParser() {
+		yield 'links update forced to legacy' => [ true, false, false ];
+		yield 'links update forced to Parsoid' => [ false, true, true ];
+	}
+
+	/**
+	 * @dataProvider provideParserOutputForIndexingParser
+	 */
+	public function testParserOutputForIndexingUsesLinksUpdateParser(
+		bool $useParsoidParser, bool $useParsoidLinksUpdate, bool $expected
+	) {
+		$this->overrideConfigValues( [
+			MainConfigNames::UseParsoidParser => $useParsoidParser,
+			MainConfigNames::UseParsoidLinksUpdate => $useParsoidLinksUpdate,
+		] );
+		$title = Title::makeTitle( NS_MAIN, 'Smithee' );
+		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( $title );
+
+		$out = $page->getContentHandler()->getParserOutputForIndexing( $page );
+		$this->assertSame( $expected, $out->getContentHolder()->isParsoidContent() );
+	}
+
 	public function testGetContentModelsHook() {
 		$this->setTemporaryHook( 'GetContentModels', static function ( &$models ) {
 			$models[] = 'Ferrari';
@@ -512,34 +534,6 @@ class ContentHandlerTest extends MediaWikiIntegrationTestCase {
 		$this->hideDeprecated( 'ContentHandler::getSlotDiffRendererInternal' );
 		$slotDiffRenderer = $customContentHandler2->getSlotDiffRenderer( RequestContext::getMain() );
 		$this->assertSame( $customSlotDiffRenderer2, $slotDiffRenderer );
-	}
-
-	public static function providerGetPageViewLanguage() {
-		yield [ NS_FILE, 'sr', 'sr-ec', 'sr-ec' ];
-		yield [ NS_FILE, 'sr', 'sr', 'sr' ];
-		yield [ NS_MEDIAWIKI, 'sr-ec', 'sr', 'sr-ec' ];
-		yield [ NS_MEDIAWIKI, 'sr', 'sr-ec', 'sr' ];
-	}
-
-	/**
-	 * Superseded by OutputPageTest::testGetJsVarsAboutPageLang
-	 *
-	 * @dataProvider providerGetPageViewLanguage
-	 */
-	public function testGetPageViewLanguage( $namespace, $lang, $variant, $expected ) {
-		$contentHandler = $this->getMockBuilder( ContentHandler::class )
-			->disableOriginalConstructor()
-			->getMockForAbstractClass();
-
-		$title = Title::makeTitle( $namespace, 'SimpleTitle' );
-
-		$this->overrideConfigValue( MainConfigNames::DefaultLanguageVariant, $variant );
-
-		$this->setUserLang( $lang );
-		$this->setContentLang( $lang );
-
-		$pageViewLanguage = $contentHandler->getPageViewLanguage( $title );
-		$this->assertEquals( $expected, $pageViewLanguage->getCode() );
 	}
 
 	public static function provideValidateSave() {

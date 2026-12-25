@@ -3,6 +3,7 @@
 namespace MediaWiki\Tests\Parser;
 
 use LogicException;
+use MediaWiki\Json\JsonCodec;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Parser\ParserOptions;
@@ -15,6 +16,7 @@ use MediaWiki\Title\TitleValue;
 use MediaWiki\Utils\MWTimestamp;
 use MediaWikiLangTestCase;
 use Wikimedia\Bcp47Code\Bcp47CodeValue;
+use Wikimedia\HtmlArmor\HtmlArmor;
 use Wikimedia\Message\MessageValue;
 use Wikimedia\Parsoid\Core\MergeStrategy;
 use Wikimedia\Parsoid\Core\SectionMetadata;
@@ -259,6 +261,145 @@ class ParserOutputTest extends MediaWikiLangTestCase {
 		// Language with a variant
 		$po->setLanguage( $langCrhCyrl );
 		$this->assertSame( $langCrhCyrl->toBcp47Code(), $po->getLanguage()->toBcp47Code() );
+	}
+
+	/**
+	 * Unwrap the HtmlArmor pieces returned by ::getDisplayTitleParts() so
+	 * that they can be compared against plain strings.
+	 */
+	private static function unarmor( ?array $parts ): ?array {
+		return $parts === null ? null :
+			array_map( HtmlArmor::getHtml( ... ), $parts );
+	}
+
+	public static function provideDisplayTitleParts() {
+		return [
+			'Non-main namespace' => [
+				[ 'Talk', ':', 'Hello' ],
+				[ 'Talk', ':', 'Hello' ],
+				'Talk:Hello',
+			],
+			'Main namespace (separator is not joined in)' => [
+				[ '', ':', 'Hello' ],
+				[ '', ':', 'Hello' ],
+				'Hello',
+			],
+			'Localized separator' => [
+				[ 'Talk', ' : ', 'Hello' ],
+				[ 'Talk', ' : ', 'Hello' ],
+				'Talk : Hello',
+			],
+			'Pieces are HTML, not plain text' => [
+				[ 'Talk', ':', new HtmlArmor( '<i>Hello</i>' ) ],
+				[ 'Talk', ':', '<i>Hello</i>' ],
+				'Talk:<i>Hello</i>',
+			],
+			'Explicit combined text overrides the concatenation' => [
+				[ 'Talk', ':', 'Hello', 'Talk - Hello' ],
+				[ 'Talk', ':', 'Hello' ],
+				'Talk - Hello',
+			],
+			'Explicit combined text is escaped unless armored' => [
+				[ 'Talk', ':', 'Hello', '<b>Talk:Hello</b>' ],
+				[ 'Talk', ':', 'Hello' ],
+				'&lt;b&gt;Talk:Hello&lt;/b&gt;',
+			],
+			'Explicit combined text can carry its own markup when armored' => [
+				[ '', ':', 'Hello', new HtmlArmor( '<b>Hello</b>' ) ],
+				[ '', ':', 'Hello' ],
+				'<b>Hello</b>',
+			],
+		];
+	}
+
+	/**
+	 * @dataProvider provideDisplayTitleParts
+	 * @covers \MediaWiki\Parser\ParserOutput::setDisplayTitleParts
+	 * @covers \MediaWiki\Parser\ParserOutput::getDisplayTitleParts
+	 * @covers \MediaWiki\Parser\ParserOutput::getTitleText
+	 * @covers \MediaWiki\Parser\ParserOutput::getDisplayTitle
+	 */
+	public function testDisplayTitleParts( array $args, array $expectedParts, string $expectedCombined ) {
+		$po = new ParserOutput();
+
+		// Unset by default; the legacy accessors report "no display title".
+		$this->assertNull( $po->getDisplayTitleParts() );
+		$this->assertSame( '', $po->getTitleText() );
+		$this->assertFalse( $po->getDisplayTitle() );
+
+		$po->setDisplayTitleParts( ...$args );
+
+		$this->assertSame( $expectedParts, self::unarmor( $po->getDisplayTitleParts() ) );
+		// The legacy combined accessors stay in sync with the parts.
+		$this->assertSame( $expectedCombined, $po->getTitleText() );
+		$this->assertSame( $expectedCombined, $po->getDisplayTitle() );
+		// Unlike the deprecated ::setDisplayTitle(), the page property is
+		// left to the caller (T316424).
+		$this->assertNull( $po->getPageProperty( 'displaytitle' ) );
+
+		// The parts survive a trip through the ParserCache.
+		$codec = new JsonCodec();
+		$po = $codec->deserialize( $codec->serialize( $po ) );
+		$this->assertSame( $expectedParts, self::unarmor( $po->getDisplayTitleParts() ) );
+		$this->assertSame( $expectedCombined, $po->getTitleText() );
+	}
+
+	/**
+	 * The split display title shadows $mTitleText, so on merge it has to
+	 * follow the same first-write-wins policy rather than the generic
+	 * extension data policy (T314399).
+	 *
+	 * @covers \MediaWiki\Parser\ParserOutput::mergeHtmlMetaDataFrom
+	 * @covers \MediaWiki\Parser\ParserOutput::mergeTrackingMetaDataFrom
+	 * @covers \MediaWiki\Parser\ParserOutput::collectMetadata
+	 */
+	public function testDisplayTitlePartsMergePolicy() {
+		$makeA = static function () {
+			$po = new ParserOutput();
+			$po->setDisplayTitleParts( 'Talk', ':', 'A' );
+			return $po;
+		};
+		$makeB = static function () {
+			$po = new ParserOutput();
+			$po->setDisplayTitleParts( 'User', ':', 'B' );
+			return $po;
+		};
+
+		// First write wins, and the parts don't disagree with the combined text.
+		$a = $makeA();
+		$a->mergeHtmlMetaDataFrom( $makeB() );
+		$this->assertSame( 'Talk:A', $a->getTitleText() );
+		$this->assertSame( [ 'Talk', ':', 'A' ], self::unarmor( $a->getDisplayTitleParts() ) );
+
+		// ...including when the first output has no display title at all.
+		$a = new ParserOutput();
+		$a->mergeHtmlMetaDataFrom( $makeB() );
+		$this->assertSame( 'User:B', $a->getTitleText() );
+		$this->assertSame( [ 'User', ':', 'B' ], self::unarmor( $a->getDisplayTitleParts() ) );
+
+		// A source with no display title must not clear ours.
+		$a = $makeA();
+		$a->mergeHtmlMetaDataFrom( new ParserOutput() );
+		$this->assertSame( 'Talk:A', $a->getTitleText() );
+		$this->assertSame( [ 'Talk', ':', 'A' ], self::unarmor( $a->getDisplayTitleParts() ) );
+
+		// ::mergeTrackingMetaDataFrom() never merges $mTitleText, so it
+		// must not merge the parts either.
+		$a = new ParserOutput();
+		$a->mergeTrackingMetaDataFrom( $makeB() );
+		$this->assertSame( '', $a->getTitleText() );
+		$this->assertNull( $a->getDisplayTitleParts() );
+
+		// ::collectMetadata() is ::mergeHtmlMetaDataFrom() in reverse.
+		$metadata = new ParserOutput();
+		$makeA()->collectMetadata( $metadata );
+		$this->assertSame( 'Talk:A', $metadata->getTitleText() );
+		$this->assertSame( [ 'Talk', ':', 'A' ], self::unarmor( $metadata->getDisplayTitleParts() ) );
+
+		$metadata = $makeA();
+		$makeB()->collectMetadata( $metadata );
+		$this->assertSame( 'Talk:A', $metadata->getTitleText() );
+		$this->assertSame( [ 'Talk', ':', 'A' ], self::unarmor( $metadata->getDisplayTitleParts() ) );
 	}
 
 	/**
@@ -1026,6 +1167,38 @@ class ParserOutputTest extends MediaWikiLangTestCase {
 		];
 		yield 'same speculative rev id' => [ $a, $b, [ 'getSpeculativeRevIdUsed' => 9 ] ];
 
+		// revision used sha1 ------------
+		yield 'only right revision sha1' => [
+			[], [ 'revisionUsedSha1Base36' => 'abc' ], [ 'getRevisionUsedSha1Base36' => 'abc' ]
+		];
+		yield 'mismatched revision sha1' => [
+			[ 'revisionUsedSha1Base36' => 'abc' ],
+			[ 'revisionUsedSha1Base36' => 'def' ],
+			[ 'getRevisionUsedSha1Base36' => '' ]
+		];
+
+		// cache expiry and source ------------
+		yield 'only right cache expiry' => [
+			[],
+			[ 'cacheExpiry' => [ 20, 'slot-b' ] ],
+			[ 'getCacheExpiry' => 20, 'getCacheExpirySource' => 'slot-b' ],
+		];
+		yield 'left lower cache expiry wins' => [
+			[ 'cacheExpiry' => [ 10, 'slot-a' ] ],
+			[ 'cacheExpiry' => [ 20, 'slot-b' ] ],
+			[ 'getCacheExpiry' => 10, 'getCacheExpirySource' => 'slot-a' ],
+		];
+		yield 'right lower cache expiry wins' => [
+			[ 'cacheExpiry' => [ 20, 'slot-a' ] ],
+			[ 'cacheExpiry' => [ 10, 'slot-b' ] ],
+			[ 'getCacheExpiry' => 10, 'getCacheExpirySource' => 'slot-b' ],
+		];
+		yield 'equal cache expiry keeps left source' => [
+			[ 'cacheExpiry' => [ 20, 'slot-a' ] ],
+			[ 'cacheExpiry' => [ 20, 'slot-b' ] ],
+			[ 'getCacheExpiry' => 20, 'getCacheExpirySource' => 'slot-a' ],
+		];
+
 		// limit report (recursive max) ------------
 		$a = [
 			'limitReportData' => [
@@ -1128,13 +1301,64 @@ class ParserOutputTest extends MediaWikiLangTestCase {
 		if ( isset( $spec['cacheTime'] ) ) {
 			$po->setCacheTime( $spec['cacheTime'] );
 		}
+		if ( isset( $spec['cacheExpiry'] ) ) {
+			$po->updateCacheExpiry( ...$spec['cacheExpiry'] );
+		}
 		if ( isset( $spec['revisionTimestamp'] ) ) {
 			$po->setRevisionTimestamp( $spec['revisionTimestamp'] );
 		}
 		if ( isset( $spec['speculativeRevIdUsed'] ) ) {
 			$po->setSpeculativeRevIdUsed( $spec['speculativeRevIdUsed'] );
 		}
+		if ( isset( $spec['revisionUsedSha1Base36'] ) ) {
+			$po->setRevisionUsedSha1Base36( $spec['revisionUsedSha1Base36'] );
+		}
 		return $po;
+	}
+
+	/**
+	 * @covers \MediaWiki\Parser\ParserOutput::collectMetadata
+	 */
+	public function testCollectMetadataRevisionUsedSha1() {
+		$source = new ParserOutput();
+		$source->setOutputFlag( ParserOutputFlags::VARY_REVISION_SHA1 );
+		$source->setRevisionUsedSha1Base36( 'abc' );
+		$target = new ParserOutput();
+
+		$source->collectMetadata( $target );
+
+		$this->assertTrue( $target->getOutputFlag( ParserOutputFlags::VARY_REVISION_SHA1 ) );
+		$this->assertSame( 'abc', $target->getRevisionUsedSha1Base36() );
+	}
+
+	/**
+	 * @covers \MediaWiki\Parser\ParserOutput::collectMetadata
+	 * @covers \MediaWiki\Parser\ParserOutput::addImage
+	 */
+	public function testCollectMetadataSkipsInvalidImage() {
+		$source = new ParserOutput();
+		$source->addImage( '' );
+		$source->addImage( ' Invalid.jpg', false, false );
+		$source->addImage( "Invalid\nImage.jpg" );
+		$source->addImage( '0' );
+		$source->addImage( new TitleValue( NS_FILE, 'Valid.jpg' ), '20200101000000', 'ABCD' );
+		$target = new ParserOutput();
+
+		$source->collectMetadata( $target );
+
+		$this->assertEquals(
+			[
+				[
+					'link' => new TitleValue( NS_FILE, '0' ),
+				],
+				[
+					'time' => '20200101000000',
+					'sha1' => 'ABCD',
+					'link' => new TitleValue( NS_FILE, 'Valid.jpg' ),
+				],
+			],
+			$target->getLinkList( ParserOutputLinkTypes::MEDIA )
+		);
 	}
 
 	/**
@@ -1346,6 +1570,56 @@ class ParserOutputTest extends MediaWikiLangTestCase {
 	}
 
 	/**
+	 * @covers \MediaWiki\Parser\ParserOutput::getModules
+	 * @covers \MediaWiki\Parser\ParserOutput::getModuleStyles
+	 * @covers \MediaWiki\Parser\ParserOutput::getCategoryNames
+	 * @covers \MediaWiki\Parser\ParserOutput::addModules
+	 * @covers \MediaWiki\Parser\ParserOutput::addModuleStyles
+	 * @covers \MediaWiki\Parser\ParserOutput::toJsonArray
+	 */
+	public function testNumericNamesAreStrings() {
+		$po = new ParserOutput;
+		// PHP changes numeric strings to integers when they are array keys
+		$po->addModules( [ 'a', '123' ] );
+		$po->addModuleStyles( [ '456', 'b' ] );
+		$po->addCategory( '789' );
+		$po->addCategory( 'C' );
+
+		$this->assertSame( [ 'a', '123' ], $po->getModules() );
+		$this->assertSame( [ '456', 'b' ], $po->getModuleStyles() );
+		$this->assertSame( [ 'a', '123' ], $po->getOutputStrings( ParserOutputStringSets::MODULE ) );
+		$this->assertSame( [ '789', 'C' ], $po->getCategoryNames() );
+
+		// The serialized form also has strings
+		$json = $po->toJsonArray();
+		$this->assertSame( [ 'a', '123' ], $json['Modules'] );
+		$this->assertSame( [ '456', 'b' ], $json['ModuleStyles'] );
+	}
+
+	/**
+	 * @covers \MediaWiki\Parser\ParserOutput::jsonClassHintFor
+	 */
+	public function testNamespaceMapsSerializeAsObjects() {
+		$codec = new JsonCodec();
+		$po = new ParserOutput;
+		$po->addLink( Title::makeTitle( NS_MAIN, 'Link1' ), 42 );
+		$po->addTemplate( Title::makeTitle( NS_MAIN, 'Template1' ), 43, 4343 );
+
+		$json = json_decode( $codec->serialize( $po ) );
+		$this->assertEquals( (object)[ '0' => (object)[ 'Link1' => 42 ] ], $json->Links );
+		$this->assertEquals( (object)[ '0' => (object)[ 'Template1' => 43 ] ], $json->Templates );
+		$this->assertEquals( (object)[ '0' => (object)[ 'Template1' => 4343 ] ], $json->TemplateIds );
+		$this->assertEquals( (object)[], $json->ExistenceLinks );
+
+		// toJsonArray() returns these maps as stdClass, they must come back as arrays
+		$po2 = TestingAccessWrapper::newFromObject( $codec->newFromJsonArray( $codec->toJsonArray( $po ) ) );
+		$this->assertSame( [ 0 => [ 'Link1' => 42 ] ], $po2->mLinks );
+		$this->assertSame( [ 0 => [ 'Template1' => 43 ] ], $po2->mTemplates );
+		$this->assertSame( [ 0 => [ 'Template1' => 4343 ] ], $po2->mTemplateIds );
+		$this->assertSame( [], $po2->existenceLinks );
+	}
+
+	/**
 	 * @covers \MediaWiki\Parser\ParserOutput::getCacheTime()
 	 * @covers \MediaWiki\Parser\ParserOutput::setCacheTime()
 	 */
@@ -1432,19 +1706,15 @@ class ParserOutputTest extends MediaWikiLangTestCase {
 		$this->assertSame( 'mw-parser-output', $pOutput->getWrapperDivClass() );
 		$this->assertFalse( $pOutput->getOutputFlag( ParserOutputFlags::IS_PREVIEW ) );
 		$this->assertTrue( $pOutput->isCacheable() );
-		$this->assertFalse( $pOutput->getOutputFlag( ParserOutputFlags::COLLAPSIBLE_SECTIONS ) );
 
 		// set the various parser options and verify in parser output
 		$pOptions->setWrapOutputClass( 'test-wrapper' );
 		$pOptions->setIsPreview( true );
-		$pOptions->setSuppressSectionEditLinks();
-		$pOptions->setCollapsibleSections();
 		$pOutput = new ParserOutput;
 		$pOutput->setFromParserOptions( $pOptions );
 		$this->assertEquals( 'test-wrapper', $pOutput->getWrapperDivClass() );
 		$this->assertTrue( $pOutput->getOutputFlag( ParserOutputFlags::IS_PREVIEW ) );
 		$this->assertFalse( $pOutput->isCacheable() );
 		$this->assertSame( 'preview', $pOutput->getCacheExpirySource() );
-		$this->assertTrue( $pOutput->getOutputFlag( ParserOutputFlags::COLLAPSIBLE_SECTIONS ) );
 	}
 }

@@ -4,6 +4,7 @@ namespace MediaWiki\Rest\Handler\Helper;
 
 use MediaWiki\MainConfigNames;
 use MediaWiki\Page\ExistingPageRecord;
+use MediaWiki\Page\PageIdentity;
 use MediaWiki\Rest\Handler;
 use MediaWiki\Rest\LocalizedHttpException;
 use MediaWiki\Rest\ResponseInterface;
@@ -36,6 +37,12 @@ class RevisionContentHelper extends PageContentHelper {
 	public function getPage(): ?ExistingPageRecord {
 		$revision = $this->getTargetRevision();
 		return $revision ? $this->pageLookup->getPageByReference( $revision->getPage() ) : null;
+	}
+
+	/** @inheritDoc */
+	public function getPageIdentity(): ?PageIdentity {
+		// There is no title param, the page comes from the revision
+		return $this->getPage();
 	}
 
 	/**
@@ -73,6 +80,14 @@ class RevisionContentHelper extends PageContentHelper {
 
 	public function hasContent(): bool {
 		return (bool)$this->getTargetRevision();
+	}
+
+	/**
+	 * Always false: a page can be shadowed, a revision cannot. A shadow page has
+	 * no stored content, so there is no revision of it to address.
+	 */
+	public function useShadowContent(): bool {
+		return false;
 	}
 
 	public function setCacheControl( ResponseInterface $response, ?int $expiry = null ) {
@@ -150,9 +165,14 @@ class RevisionContentHelper extends PageContentHelper {
 	}
 
 	/**
+	 * Combined 404/403 check for a revision, reporting revision specific messages.
+	 * The page side has no equivalent: its handlers call checkHasContent() and
+	 * checkAccessPermission() separately, since a redirect may have to be
+	 * generated between the two.
+	 *
 	 * @throws LocalizedHttpException if the content is not accessible
 	 */
-	public function checkAccess() {
+	public function checkAccessible() {
 		$revId = $this->getRevisionId() ?? '';
 
 		if ( !$this->hasContent() ) {

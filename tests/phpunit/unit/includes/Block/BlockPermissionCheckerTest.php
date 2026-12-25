@@ -2,6 +2,7 @@
 
 use MediaWiki\Block\BlockPermissionChecker;
 use MediaWiki\Block\BlockTargetFactory;
+use MediaWiki\Block\CompositeBlock;
 use MediaWiki\Block\DatabaseBlock;
 use MediaWiki\Block\UserBlockTarget;
 use MediaWiki\Config\ServiceOptions;
@@ -59,10 +60,11 @@ class BlockPermissionCheckerTest extends MediaWikiUnitTestCase {
 		// Mock DatabaseBlock instead of AbstractBlock because its easier
 		$block = $this->createNoOpMock(
 			DatabaseBlock::class,
-			[ 'isSitewide', 'getBlocker' ]
+			[ 'isSitewide', 'getBlocker', 'toArray' ]
 		);
 		$block->method( 'isSitewide' )->willReturn( $isSitewide );
 		$block->method( 'getBlocker' )->willReturn( new UserIdentityValue( 7, $byName ) );
+		$block->method( 'toArray' )->willReturn( [ $block ] );
 		return $block;
 	}
 
@@ -167,6 +169,61 @@ class BlockPermissionCheckerTest extends MediaWikiUnitTestCase {
 			$expect,
 			$blockPermissionChecker->checkBlockPermissions( $target )
 		);
+	}
+
+	public static function provideMultipleSelfBlocks() {
+		// Blocker of the additional block, unblockself right, expected result.
+		yield 'All self-blocks' => [ 'blocker', false, true ];
+		yield 'Another admin also blocked the user' => [ 'another admin', false, 'ipbnounblockself' ];
+		yield 'Mixed blocks with unblockself' => [ 'another admin', true, true ];
+		yield 'Unknown blocker' => [ null, false, 'ipbnounblockself' ];
+	}
+
+	/**
+	 * @dataProvider provideMultipleSelfBlocks
+	 */
+	public function testMultipleSelfBlocks( ?string $additionalBlocker, bool $unblockSelf, $expect ) {
+		$additionalBlock = $additionalBlocker === null
+			? $this->createNoOpMock( DatabaseBlock::class, [ 'getBlocker' ] )
+			: $this->getBlock( false, $additionalBlocker );
+		if ( $additionalBlocker === null ) {
+			$additionalBlock->method( 'getBlocker' )->willReturn( null );
+		}
+		$block = new CompositeBlock( [ 'originalBlocks' => [
+			$this->getBlock( false, 'blocker' ),
+			$this->getBlock( true, 'blocker' ),
+			$additionalBlock,
+		] ] );
+		$user = new UserIdentityValue( 1, 'blocker', UserIdentity::LOCAL );
+		$performer = $this->mockUserAuthorityWithBlock(
+			$user, $block, $unblockSelf ? [ 'unblockself' ] : []
+		);
+		$checker = $this->getBlockPermissionChecker( true, $performer );
+		$this->assertSame( $expect, $checker->checkBlockPermissions( new UserBlockTarget( $user ) ) );
+	}
+
+	public static function provideCanSeeBlock() {
+		// $rights, $isDeferred, $isHidden, $expect
+		yield 'enforced block' => [ [], false, false, true ];
+		yield 'deferred block, no rights' => [ [ 'hideuser' ], true, false, false ];
+		yield 'deferred block' => [ [ 'deferredblock' ], true, false, true ];
+		yield 'hidden deferred block, no hideuser' => [ [ 'deferredblock' ], true, true, false ];
+		yield 'hidden deferred block' => [ [ 'deferredblock', 'hideuser' ], true, true, true ];
+	}
+
+	/**
+	 * @dataProvider provideCanSeeBlock
+	 */
+	public function testCanSeeBlock( array $rights, bool $isDeferred, bool $isHidden, bool $expect ) {
+		$block = $this->createNoOpMock( DatabaseBlock::class, [ 'isDeferred', 'getHideBlock' ] );
+		$block->method( 'isDeferred' )->willReturn( $isDeferred );
+		$block->method( 'getHideBlock' )->willReturn( $isHidden );
+
+		$checker = $this->getBlockPermissionChecker(
+			true,
+			$this->mockRegisteredAuthorityWithPermissions( $rights )
+		);
+		$this->assertSame( $expect, $checker->canSeeBlock( $block ) );
 	}
 
 	public static function provideCheckEmailPermissions() {

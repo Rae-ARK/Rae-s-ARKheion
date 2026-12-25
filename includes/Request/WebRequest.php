@@ -11,7 +11,6 @@
 
 namespace MediaWiki\Request;
 
-use MediaWiki\Context\RequestContext;
 use MediaWiki\Exception\FatalError;
 use MediaWiki\Exception\MWException;
 use MediaWiki\Hook\GetSecurityLogContextHook;
@@ -19,9 +18,9 @@ use MediaWiki\HookContainer\HookRunner;
 use MediaWiki\Http\Telemetry;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
-use MediaWiki\Session\PHPSessionHandler;
 use MediaWiki\Session\Session;
 use MediaWiki\Session\SessionId;
+use MediaWiki\User\User;
 use MediaWiki\User\UserIdentity;
 use Wikimedia\IPUtils;
 use Wikimedia\ObjectCache\HashBagOStuff;
@@ -107,9 +106,6 @@ class WebRequest {
 	 * @var Session|null Session to use for this request.
 	 */
 	protected ?Session $session = null;
-
-	/** @var bool Whether this HTTP request is "safe" (even if it is an HTTP post) */
-	protected $markedAsSafe = false;
 
 	/** Cache variable for getSecurityLogContext(). */
 	private ?HashBagOStuff $securityLogContext;
@@ -430,8 +426,8 @@ class WebRequest {
 	/**
 	 * Recursively normalizes UTF-8 strings in the given array.
 	 *
-	 * @param string|array $data
-	 * @return array|string Cleaned-up version of the given
+	 * @param scalar|array $data
+	 * @return array|scalar Cleaned-up version of the given
 	 * @internal
 	 */
 	public function normalizeUnicode( $data ) {
@@ -439,7 +435,7 @@ class WebRequest {
 			foreach ( $data as $key => $val ) {
 				$data[$key] = $this->normalizeUnicode( $val );
 			}
-		} else {
+		} elseif ( is_string( $data ) ) {
 			$contLang = MediaWikiServices::getInstance()->getContentLanguage();
 			$data = $contLang->normalize( $data );
 		}
@@ -855,14 +851,14 @@ class WebRequest {
 		$sessionId = $this->getSessionId();
 		$sessionManager = MediaWikiServices::getInstance()->getSessionManager();
 
-		// Destroy the old session if someone has set a new session ID
-		if ( $this->session && $sessionId && $this->session->getId() !== $sessionId->getId() ) {
-			$this->session = null;
-		}
+		if ( $sessionId ) {
+			// Destroy the old session if someone has set a new session ID
+			if ( $this->session && $this->session->getId() !== $sessionId->getId() ) {
+				$this->session = null;
+			}
 
-		// Look up session by ID if provided
-		if ( !$this->session && $sessionId ) {
-			$this->session = $sessionManager->getSessionById( $sessionId->getId(), true, $this );
+			// Look up session by ID if provided
+			$this->session ??= $sessionManager->getSessionById( $sessionId->getId(), true, $this );
 		}
 
 		// If it was not provided, or a session with that ID doesn't exist, create a new one
@@ -890,17 +886,6 @@ class WebRequest {
 	 * @return SessionId|null
 	 */
 	public function getSessionId() {
-		// If this is the main request, and we're using built-in PHP session handling,
-		// and the session ID wasn't overridden, return the PHP session's ID.
-		if ( PHPSessionHandler::isEnabled() && $this === RequestContext::getMain()->getRequest() ) {
-			$id = session_id();
-			if ( $id !== '' ) {
-				// Someone used session_id(), so we need to follow suit.
-				// We can't even cache this in $this->sessionId.
-				return new SessionId( $id );
-			}
-		}
-
 		return $this->sessionId;
 	}
 
@@ -933,21 +918,6 @@ class WebRequest {
 		} else {
 			return $default;
 		}
-	}
-
-	/**
-	 * Get a cookie set with SameSite=None.
-	 *
-	 * @deprecated since 1.42 use getCookie(), but note the different $prefix default
-	 *
-	 * @param string $key The name of the cookie
-	 * @param string $prefix A prefix to use, empty by default
-	 * @param mixed|null $default What to return if the value isn't found
-	 * @return mixed Cookie value or $default if the cookie is not set
-	 */
-	public function getCrossSiteCookie( $key, $prefix = '', $default = null ) {
-		wfDeprecated( __METHOD__, '1.42' );
-		return $this->getCookie( $key, $prefix, $default );
 	}
 
 	/**
@@ -1143,9 +1113,7 @@ class WebRequest {
 	 */
 	public function response(): WebResponse {
 		/* Lazy initialization of response object for this request */
-		if ( !$this->response ) {
-			$this->response = new WebResponse();
-		}
+		$this->response ??= new WebResponse();
 		return $this->response;
 	}
 
@@ -1176,9 +1144,8 @@ class WebRequest {
 	 *
 	 * @param string $name Case-insensitive header name
 	 * @param int $flags Bitwise combination of:
-	 *   WebRequest::GETHEADER_LIST  Treat the header as a comma-separated list
-	 *                               of values, as described in RFC 2616 § 4.2.
-	 *                               (since 1.26).
+	 *  - WebRequest::GETHEADER_LIST: Treat the header as a comma-separated list
+	 *    of values, as described in RFC 2616 § 4.2. (since 1.26).
 	 * @return string|string[]|false False if header is unset; otherwise the
 	 *  header value(s) as either a string (the default) or an array, if
 	 *  WebRequest::GETHEADER_LIST flag was set.
@@ -1192,7 +1159,7 @@ class WebRequest {
 		}
 		$value = $this->headers[$name];
 		if ( $flags & self::GETHEADER_LIST ) {
-			$value = array_map( 'trim', explode( ',', $value ) );
+			$value = array_map( trim( ... ), explode( ',', $value ) );
 		}
 		return $value;
 	}
@@ -1306,66 +1273,66 @@ class WebRequest {
 	public function getIP(): string {
 		global $wgUsePrivateIPs;
 
-		# Return cached result
+		// Cache hit
 		if ( $this->ip !== null ) {
 			return $this->ip;
 		}
 
-		# collect the originating IPs
 		$ip = $this->getRawIP();
 		if ( !$ip ) {
 			throw new MWException( 'Unable to determine IP.' );
 		}
 
 		$services = MediaWikiServices::getInstance();
-		# Append XFF
 		$forwardedFor = $this->getHeader( 'X-Forwarded-For' );
 		if ( $forwardedFor !== false ) {
 			$proxyLookup = $services->getProxyLookup();
 			$isConfigured = $proxyLookup->isConfiguredProxy( $ip );
-			$ipchain = array_map( 'trim', explode( ',', $forwardedFor ) );
+
+			// XFF is a chain from the alleged client to us, e.g. "X-Forwarded-For: client, proxy1, proxy2"
+			// Loop in reverse to verify the last entry, and then consider the IP before it.
+			$ipchain = array_map( trim( ... ), explode( ',', $forwardedFor ) );
 			$ipchain = array_reverse( $ipchain );
 			array_unshift( $ipchain, $ip );
-
-			# Step through XFF list and find the last address in the list which is a
-			# trusted server. Set $ip to the IP address given by that trusted server,
-			# unless the address is not sensible (e.g. private). However, prefer private
-			# IP addresses over proxy servers controlled by this site (more sensible).
-			# Note that some XFF values might be "unknown" with Squid/Varnish.
 			foreach ( $ipchain as $i => $curIP ) {
 				$curIP = IPUtils::sanitizeIP(
-					IPUtils::canonicalize(
-						self::canonicalizeIPv6LoopbackAddress( $curIP )
-					)
+					IPUtils::canonicalize( self::canonicalizeIPv6LoopbackAddress( $curIP ) )
 				);
-				if ( !$curIP || !isset( $ipchain[$i + 1] ) || $ipchain[$i + 1] === 'unknown'
+				$nextIP = $ipchain[$i + 1] ?? null;
+				if ( !$curIP
+					// Some XFF values are set to "unknown" by Squid/Varnish
+					|| $nextIP === null || $nextIP === 'unknown'
 					|| !$proxyLookup->isTrustedProxy( $curIP )
 				) {
-					break; // IP is not valid/trusted or does not point to anything
+					// Reject: Current IP is invalid, untrusted, or failed to point to a next IP
+					break;
 				}
+
 				if (
-					IPUtils::isPublic( $ipchain[$i + 1] ) ||
-					$wgUsePrivateIPs ||
-					// T50919; treat IP as valid
-					$proxyLookup->isConfiguredProxy( $curIP )
+					!IPUtils::isPublic( $nextIP ) &&
+					!$wgUsePrivateIPs &&
+					!$proxyLookup->isConfiguredProxy( $curIP )
 				) {
-					$nextIP = $ipchain[$i + 1];
-
-					// Follow the next IP according to the proxy
-					$nextIP = IPUtils::canonicalize(
-						self::canonicalizeIPv6LoopbackAddress( $nextIP )
-					);
-					if ( !$nextIP && $isConfigured ) {
-						// We have not yet made it past CDN/proxy servers of this site,
-						// so either they are misconfigured or there is some IP spoofing.
-						throw new MWException( "Invalid IP given in XFF '$forwardedFor'." );
-					}
-					$ip = $nextIP;
-
-					// keep traversing the chain
-					continue;
+					// Reject: Next IP is private
+					// unless $wgUsePrivateIPs is enabled (intranet users may have a private IP)
+					// or the current IP is our internal CDN proxy. We reject private IPs if
+					// referred from a trusted external proxy, but we prefer to keep resolving to
+					// a later private IP if pointed to by our own internal proxy (T50919).
+					break;
 				}
-				break;
+
+				// Either:
+				// * Current is a private IP from an internal CDN, and must have a next one
+				// * Current is a public IP from a trusted proxy, accept and optionally keep going
+				// * Current is a private IP from an intranet, accept and let !isTrustedProxy break above
+				$nextIP = IPUtils::canonicalize( self::canonicalizeIPv6LoopbackAddress( $nextIP ) );
+				if ( !$nextIP && $isConfigured ) {
+					// Misconfigured proxy or there is some IP spoofing
+					throw new MWException( "Invalid IP given in XFF '$forwardedFor'." );
+				}
+
+				// Accept and keep traversing the chain
+				$ip = $nextIP;
 			}
 		}
 
@@ -1431,52 +1398,6 @@ class WebRequest {
 	}
 
 	/**
-	 * Whether this request should be identified as being "safe"
-	 *
-	 * This means that the client is not requesting any state changes and that database writes
-	 * are not inherently required. Ideally, no visible updates would happen at all. If they
-	 * must, then they should not be publicly attributed to the end user.
-	 *
-	 * In more detail:
-	 *   - Cache populations and refreshes MAY occur.
-	 *   - Private user session updates and private server logging MAY occur.
-	 *   - Updates to private viewing activity data MAY occur via DeferredUpdates.
-	 *   - Other updates SHOULD NOT occur (e.g. modifying content assets).
-	 *
-	 * @deprecated since 1.41, use hasSafeMethod() instead.
-	 *
-	 * @return bool
-	 * @see https://tools.ietf.org/html/rfc7231#section-4.2.1
-	 * @see https://www.w3.org/Protocols/rfc2616/rfc2616-sec9.html
-	 * @since 1.28
-	 */
-	public function isSafeRequest() {
-		wfDeprecated( __METHOD__, '1.41' );
-		if ( $this->markedAsSafe && $this->wasPosted() ) {
-			return true; // marked as a "safe" POST
-		}
-
-		return $this->hasSafeMethod();
-	}
-
-	/**
-	 * Mark this request as identified as being nullipotent even if it is a POST request
-	 *
-	 * POST requests are often used due to the need for a client payload, even if the request
-	 * is otherwise equivalent to a "safe method" request.
-	 *
-	 * @deprecated since 1.41
-	 *
-	 * @see https://tools.ietf.org/html/rfc7231#section-4.2.1
-	 * @see https://www.w3.org/Protocols/rfc2616/rfc2616-sec9.html
-	 * @since 1.28
-	 */
-	public function markAsSafeRequest() {
-		wfDeprecated( __METHOD__, '1.41' );
-		$this->markedAsSafe = true;
-	}
-
-	/**
 	 * Determine if the request URL matches one of a given set of canonical CDN URLs.
 	 *
 	 * MediaWiki uses this to determine whether to set a long 'Cache-Control: s-maxage='
@@ -1529,15 +1450,16 @@ class WebRequest {
 	 * etc).
 	 *
 	 * @param ?UserIdentity $user The user whose action is being logged. Optional; passing it will
-	 *   result in more context information. The user is not required to exist locally. It must
-	 *   have a name though (ie. it should not have the IP address as its name; temp users are
-	 *   allowed).
+	 *   result in more context information. Should be a user that exists centrally (though
+	 *   not necessarily locally) and owns the local account. For convenience you can also pass
+	 *   an anonymous user object but it will be ignored. In practice usually you can pass the
+	 *   RequestContext user here.
 	 * @return array By default it will have the following keys:
 	 *   - clientIp: the IP address (as in WebRequest::getIP())
 	 *   - ua: the User-Agent header (or the Api-User-Agent header when using the action API)
 	 *   - originalUserAgent: the User-Agent header (only when Api-User-Agent is also present)
 	 *   Furthermore, when $user has been provided:
-	 *   - user: the username
+	 *   - user: the username (or '<not loaded yet>' if it's too early to try to load the user)
 	 *   - user_exists_locally: whether the user account exists on the current wiki
 	 *   More fields can be added via the GetSecurityLogContext hook.
 	 *
@@ -1545,15 +1467,30 @@ class WebRequest {
 	 * @see GetSecurityLogContextHook
 	 */
 	public function getSecurityLogContext( ?UserIdentity $user = null ): array {
+		$context = [];
+		$cacheKey = null;
 		$this->securityLogContext ??= new HashBagOStuff( [ 'maxKeys' => 5 ] );
-		$cacheKey = $user
-			? $this->securityLogContext->makeKey( 'user', $user->getName() )
-			: $this->securityLogContext->makeKey( 'anon', '-' );
+		$services = MediaWikiServices::getInstance();
+
+		if ( ( $user instanceof User ) && !$user->isSafeToLoad() ) {
+			$user = null;
+			$context['user'] = '<not loaded yet>';
+			$cacheKey = $this->securityLogContext->makeKey( 'unsafe', '-' );
+		} else {
+			if ( $user && $services->getUserNameUtils()->isIP( $user->getName() ) ) {
+				// make sure anon users share the same in-process cache
+				$user = null;
+			}
+			$cacheKey = $user
+				? $this->securityLogContext->makeKey( 'user', $user->getName() )
+				: $this->securityLogContext->makeKey( 'anon', '-' );
+		}
+
 		if ( $this->securityLogContext->hasKey( $cacheKey ) ) {
 			return $this->securityLogContext->get( $cacheKey );
 		}
 
-		$context = [
+		$context += [
 			'clientIp' => $this->getIP(),
 		];
 
@@ -1568,7 +1505,6 @@ class WebRequest {
 			$context['originalUserAgent'] = $userAgent;
 		}
 
-		$services = MediaWikiServices::getInstance();
 		if ( $user ) {
 			$context += [
 				'user' => $user->getName(),

@@ -3,16 +3,27 @@
 namespace MediaWiki\Tests\ChangeTags;
 
 use InvalidArgumentException;
+use LogicException;
+use MediaWiki\Block\Block;
 use MediaWiki\ChangeTags\ChangeTags;
 use MediaWiki\ChangeTags\ChangeTagsStore;
+use MediaWiki\ChangeTags\Event\EntityTagsUpdatedEvent;
+use MediaWiki\ChangeTags\Event\LogTagsUpdatedEvent;
+use MediaWiki\ChangeTags\Event\RevisionTagsUpdatedEvent;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\Deferred\DeferredUpdates;
+use MediaWiki\Logging\LogEntryBase;
+use MediaWiki\Logging\ManualLogEntry;
 use MediaWiki\MainConfigNames;
+use MediaWiki\Page\PageReference;
 use MediaWiki\Permissions\Authority;
+use MediaWiki\SpecialPage\SpecialPage;
+use MediaWiki\Tests\ExpectCallbackTrait;
+use MediaWiki\Tests\Integration\Block\DeferredBlockTestTrait;
 use MediaWiki\Tests\Unit\Permissions\MockAuthorityTrait;
+use MediaWiki\User\UserIdentity;
+use MediaWiki\User\UserIdentityValue;
 use MediaWikiIntegrationTestCase;
-use Wikimedia\Rdbms\IExpression;
-use Wikimedia\Rdbms\LikeValue;
 use Wikimedia\Rdbms\Platform\ISQLPlatform;
 
 /**
@@ -22,8 +33,10 @@ use Wikimedia\Rdbms\Platform\ISQLPlatform;
  */
 class ChangeTagsTest extends MediaWikiIntegrationTestCase {
 
-	use RestrictedTagTestTrait;
+	use DeferredBlockTestTrait;
 	use MockAuthorityTrait;
+	use RestrictedTagTestTrait;
+	use ExpectCallbackTrait;
 
 	private ChangeTagsStore $changeTags;
 
@@ -144,409 +157,6 @@ class ChangeTagsTest extends MediaWikiIntegrationTestCase {
 		);
 	}
 
-	/** @dataProvider provideModifyDisplayQuery */
-	public function testModifyDisplayQuery(
-		$origQuery,
-		$filter_tag,
-		$useTags,
-		$avoidReopeningTables,
-		$modifiedQuery,
-		$exclude = false
-	) {
-		$this->hideDeprecated( ChangeTagsStore::class . '::modifyDisplayQuery' );
-		$this->overrideConfigValue( MainConfigNames::UseTagFilter, $useTags );
-		// Reset the ChangeTagsStore after the config change
-		$this->changeTags = $this->getServiceContainer()->getChangeTagsStore();
-
-		if (
-			$avoidReopeningTables &&
-			$this->getDb()->getType() === 'mysql' &&
-			str_contains( $this->getDb()->getSoftwareLink(), 'MySQL' )
-		) {
-			$this->markTestSkipped( 'See T256006' );
-		}
-
-		$rcId = 123;
-		$this->changeTags->updateTags( [ 'foo', 'bar', '0' ], [], $rcId );
-		// HACK resolve deferred group concats (see comment in provideModifyDisplayQuery)
-		if ( isset( $modifiedQuery['fields']['ts_tags'] ) ) {
-			[ $delim, $table, $join, $field, $where ] = $modifiedQuery['fields']['ts_tags'];
-			$dbr = $this->getDb();
-			$restrictedCond = $dbr->expr(
-				'ctd_name',
-				IExpression::NOT_LIKE,
-				new LikeValue( ChangeTagsStore::PRIVATE_TAG_PREFIX, $dbr->anyString() )
-			);
-			$modifiedQuery['fields']['ts_tags'] = $dbr
-				->newSelectQueryBuilder()
-				->table( $table )
-				->join( ...$join )
-				->field( $field )
-				->where( $where )
-				->andWhere( $restrictedCond )
-				->buildGroupConcatField( $delim );
-		}
-		if ( isset( $modifiedQuery['exception'] ) ) {
-			$this->expectException( $modifiedQuery['exception'] );
-		}
-		$actualQuery = $origQuery;
-		$this->changeTags->modifyDisplayQuery(
-			$actualQuery['tables'],
-			$actualQuery['fields'],
-			$actualQuery['conds'],
-			$actualQuery['join_conds'],
-			$actualQuery['options'],
-			$filter_tag,
-			$exclude
-		);
-		if ( !isset( $modifiedQuery['exception'] ) ) {
-			$this->assertArrayEquals(
-				$modifiedQuery,
-				$actualQuery,
-				/* ordered = */ false,
-				/* named = */ true
-			);
-		}
-	}
-
-	public static function provideModifyDisplayQuery() {
-		// HACK if we call buildGroupConcatField() now, it will return the wrong table names
-		// We have to have the test runner call it instead
-		$baseConcats = [
-			',',
-			'change_tag',
-			[ 'change_tag_def', null, 'ct_tag_id=ctd_id' ],
-			'ctd_name'
-		];
-		$groupConcats = [
-			'recentchanges' => array_merge( $baseConcats, [ [ 'ct_rc_id=rc_id' ] ] ),
-			'logging' => array_merge( $baseConcats, [ [ 'ct_log_id=log_id' ] ] ),
-			'revision' => array_merge( $baseConcats, [ [ 'ct_rev_id=rev_id' ] ] ),
-			'archive' => array_merge( $baseConcats, [ [ 'ct_rev_id=ar_rev_id' ] ] ),
-		];
-
-		return [
-			'simple recentchanges query' => [
-				[
-					'tables' => [ 'recentchanges' ],
-					'fields' => [ 'rc_id', 'rc_timestamp' ],
-					'conds' => [ "rc_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'rc_timestamp DESC' ],
-				],
-				'', // no tag filter
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'recentchanges' ],
-					'fields' => [ 'rc_id', 'rc_timestamp', 'ts_tags' => $groupConcats['recentchanges'] ],
-					'conds' => [ "rc_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'rc_timestamp DESC' ],
-				]
-			],
-			"simple query with strings, tagfilter=''" => [
-				[
-					'tables' => 'recentchanges',
-					'fields' => 'rc_id',
-					'conds' => "rc_timestamp > '20170714183203'",
-					'join_conds' => [],
-					'options' => 'ORDER BY rc_timestamp DESC',
-				],
-				'', // no tag filter
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'recentchanges' ],
-					'fields' => [ 'rc_id', 'ts_tags' => $groupConcats['recentchanges'] ],
-					'conds' => [ "rc_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY rc_timestamp DESC' ],
-				]
-			],
-			'simple query with strings, tagfilter=false' => [
-				[
-					'tables' => 'recentchanges',
-					'fields' => 'rc_id',
-					'conds' => "rc_timestamp > '20170714183203'",
-					'join_conds' => [],
-					'options' => 'ORDER BY rc_timestamp DESC',
-				],
-				false, // no tag filter
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'recentchanges' ],
-					'fields' => [ 'rc_id', 'ts_tags' => $groupConcats['recentchanges'] ],
-					'conds' => [ "rc_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY rc_timestamp DESC' ],
-				]
-			],
-			'simple query with strings, tagfilter=null' => [
-				[
-					'tables' => 'recentchanges',
-					'fields' => 'rc_id',
-					'conds' => "rc_timestamp > '20170714183203'",
-					'join_conds' => [],
-					'options' => 'ORDER BY rc_timestamp DESC',
-				],
-				null, // no tag filter
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'recentchanges' ],
-					'fields' => [ 'rc_id', 'ts_tags' => $groupConcats['recentchanges'] ],
-					'conds' => [ "rc_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY rc_timestamp DESC' ],
-				]
-			],
-			'recentchanges query with single tag filter' => [
-				[
-					'tables' => [ 'recentchanges' ],
-					'fields' => [ 'rc_id', 'rc_timestamp' ],
-					'conds' => [ "rc_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'rc_timestamp DESC' ],
-				],
-				'foo',
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'recentchanges', 'changetagdisplay' => 'change_tag' ],
-					'fields' => [ 'rc_id', 'rc_timestamp', 'ts_tags' => $groupConcats['recentchanges'] ],
-					'conds' => [ "rc_timestamp > '20170714183203'", 'changetagdisplay.ct_tag_id' => [ 1 ] ],
-					'join_conds' => [ 'changetagdisplay' => [ 'JOIN', 'changetagdisplay.ct_rc_id=rc_id' ] ],
-					'options' => [ 'ORDER BY' => 'rc_timestamp DESC' ],
-				]
-			],
-			'recentchanges query with "0" tag filter' => [
-				[
-					'tables' => [ 'recentchanges' ],
-					'fields' => [ 'rc_id', 'rc_timestamp' ],
-					'conds' => [ "rc_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'rc_timestamp DESC' ],
-				],
-				'0',
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'recentchanges', 'changetagdisplay' => 'change_tag' ],
-					'fields' => [ 'rc_id', 'rc_timestamp', 'ts_tags' => $groupConcats['recentchanges'] ],
-					'conds' => [ "rc_timestamp > '20170714183203'", 'changetagdisplay.ct_tag_id' => [ 3 ] ],
-					'join_conds' => [ 'changetagdisplay' => [ 'JOIN', 'changetagdisplay.ct_rc_id=rc_id' ] ],
-					'options' => [ 'ORDER BY' => 'rc_timestamp DESC' ],
-				]
-			],
-			'logging query with single tag filter and strings' => [
-				[
-					'tables' => 'logging',
-					'fields' => 'log_id',
-					'conds' => "log_timestamp > '20170714183203'",
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => [ 'log_timestamp DESC', 'log_id DESC' ] ],
-				],
-				'foo',
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'logging', 'changetagdisplay' => 'change_tag' ],
-					'fields' => [ 'log_id', 'ts_tags' => $groupConcats['logging'] ],
-					'conds' => [ "log_timestamp > '20170714183203'", 'changetagdisplay.ct_tag_id' => [ 1 ] ],
-					'join_conds' => [ 'changetagdisplay' => [ 'JOIN', 'changetagdisplay.ct_log_id=log_id' ] ],
-					'options' => [ 'ORDER BY' => [ 'log_timestamp DESC', 'log_id DESC' ] ],
-				]
-			],
-			'revision query with single tag filter' => [
-				[
-					'tables' => [ 'revision' ],
-					'fields' => [ 'rev_id', 'rev_timestamp' ],
-					'conds' => [ "rev_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'rev_timestamp DESC' ],
-				],
-				'foo',
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'revision', 'changetagdisplay' => 'change_tag' ],
-					'fields' => [ 'rev_id', 'rev_timestamp', 'ts_tags' => $groupConcats['revision'] ],
-					'conds' => [ "rev_timestamp > '20170714183203'", 'changetagdisplay.ct_tag_id' => [ 1 ] ],
-					'join_conds' => [ 'changetagdisplay' => [ 'JOIN', 'changetagdisplay.ct_rev_id=rev_id' ] ],
-					'options' => [ 'ORDER BY' => 'rev_timestamp DESC' ],
-				]
-			],
-			'archive query with single tag filter' => [
-				[
-					'tables' => [ 'archive' ],
-					'fields' => [ 'ar_id', 'ar_timestamp' ],
-					'conds' => [ "ar_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'ar_timestamp DESC' ],
-				],
-				'foo',
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'archive', 'changetagdisplay' => 'change_tag' ],
-					'fields' => [ 'ar_id', 'ar_timestamp', 'ts_tags' => $groupConcats['archive'] ],
-					'conds' => [ "ar_timestamp > '20170714183203'", 'changetagdisplay.ct_tag_id' => [ 1 ] ],
-					'join_conds' => [ 'changetagdisplay' => [ 'JOIN', 'changetagdisplay.ct_rev_id=ar_rev_id' ] ],
-					'options' => [ 'ORDER BY' => 'ar_timestamp DESC' ],
-				]
-			],
-			'archive query with single tag filter, avoiding reopening tables' => [
-				[
-					'tables' => [ 'archive' ],
-					'fields' => [ 'ar_id', 'ar_timestamp' ],
-					'conds' => [ "ar_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'ar_timestamp DESC' ],
-				],
-				'foo',
-				true, // tag filtering enabled
-				true, // avoid reopening tables
-				[
-					'tables' => [ 'archive', 'changetagdisplay' => 'change_tag' ],
-					'fields' => [ 'ar_id', 'ar_timestamp', 'ts_tags' => $groupConcats['archive'] ],
-					'conds' => [ "ar_timestamp > '20170714183203'", 'changetagdisplay.ct_tag_id' => [ 1 ] ],
-					'join_conds' => [ 'changetagdisplay' => [ 'JOIN', 'changetagdisplay.ct_rev_id=ar_rev_id' ] ],
-					'options' => [ 'ORDER BY' => 'ar_timestamp DESC' ],
-				]
-			],
-			'unsupported table name throws exception (even without tag filter)' => [
-				[
-					'tables' => [ 'foobar' ],
-					'fields' => [ 'fb_id', 'fb_timestamp' ],
-					'conds' => [ "fb_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'fb_timestamp DESC' ],
-				],
-				'',
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[ 'exception' => InvalidArgumentException::class ]
-			],
-			'tag filter ignored when tag filtering is disabled' => [
-				[
-					'tables' => [ 'archive' ],
-					'fields' => [ 'ar_id', 'ar_timestamp' ],
-					'conds' => [ "ar_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'ar_timestamp DESC' ],
-				],
-				'foo',
-				false, // tag filtering disabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'archive' ],
-					'fields' => [ 'ar_id', 'ar_timestamp', 'ts_tags' => $groupConcats['archive'] ],
-					'conds' => [ "ar_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'ar_timestamp DESC' ],
-				]
-			],
-			'recentchanges query with multiple tag filter' => [
-				[
-					'tables' => [ 'recentchanges' ],
-					'fields' => [ 'rc_id', 'rc_timestamp' ],
-					'conds' => [ "rc_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'rc_timestamp DESC' ],
-				],
-				[ 'foo', 'bar' ],
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'recentchanges', 'changetagdisplay' => 'change_tag' ],
-					'fields' => [ 'rc_id', 'rc_timestamp', 'ts_tags' => $groupConcats['recentchanges'] ],
-					'conds' => [ "rc_timestamp > '20170714183203'", 'changetagdisplay.ct_tag_id' => [ 1, 2 ] ],
-					'join_conds' => [ 'changetagdisplay' => [ 'JOIN', 'changetagdisplay.ct_rc_id=rc_id' ] ],
-					'options' => [ 'ORDER BY' => 'rc_timestamp DESC', 'DISTINCT' ],
-				]
-			],
-			'recentchanges query with exclusive multiple tag filter' => [
-				[
-					'tables' => [ 'recentchanges' ],
-					'fields' => [ 'rc_id', 'rc_timestamp' ],
-					'conds' => [ "rc_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'ORDER BY' => 'rc_timestamp DESC' ],
-				],
-				[ 'foo', 'bar' ],
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'recentchanges', 'changetagdisplay' => 'change_tag' ],
-					'fields' => [ 'rc_id', 'rc_timestamp', 'ts_tags' => $groupConcats['recentchanges'] ],
-					'conds' => [ "rc_timestamp > '20170714183203'", 'changetagdisplay.ct_tag_id' => null ],
-					'join_conds' => [ 'changetagdisplay' => [ 'LEFT JOIN', [ 'changetagdisplay.ct_rc_id=rc_id', 'changetagdisplay.ct_tag_id' => [ 1, 2 ] ] ] ],
-					'options' => [ 'ORDER BY' => 'rc_timestamp DESC' ],
-				],
-				true // exclude
-			],
-			'recentchanges query with multiple tag filter that already has DISTINCT' => [
-				[
-					'tables' => [ 'recentchanges' ],
-					'fields' => [ 'rc_id', 'rc_timestamp' ],
-					'conds' => [ "rc_timestamp > '20170714183203'" ],
-					'join_conds' => [],
-					'options' => [ 'DISTINCT', 'ORDER BY' => 'rc_timestamp DESC' ],
-				],
-				[ 'foo', 'bar' ],
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'recentchanges', 'changetagdisplay' => 'change_tag' ],
-					'fields' => [ 'rc_id', 'rc_timestamp', 'ts_tags' => $groupConcats['recentchanges'] ],
-					'conds' => [ "rc_timestamp > '20170714183203'", 'changetagdisplay.ct_tag_id' => [ 1, 2 ] ],
-					'join_conds' => [ 'changetagdisplay' => [ 'JOIN', 'changetagdisplay.ct_rc_id=rc_id' ] ],
-					'options' => [ 'DISTINCT', 'ORDER BY' => 'rc_timestamp DESC' ],
-				]
-			],
-			'recentchanges query with multiple tag filter with strings' => [
-				[
-					'tables' => 'recentchanges',
-					'fields' => 'rc_id',
-					'conds' => "rc_timestamp > '20170714183203'",
-					'join_conds' => [],
-					'options' => 'ORDER BY rc_timestamp DESC',
-				],
-				[ 'foo', 'bar' ],
-				true, // tag filtering enabled
-				false, // not avoiding reopening tables
-				[
-					'tables' => [ 'recentchanges', 'changetagdisplay' => 'change_tag' ],
-					'fields' => [ 'rc_id', 'ts_tags' => $groupConcats['recentchanges'] ],
-					'conds' => [ "rc_timestamp > '20170714183203'", 'changetagdisplay.ct_tag_id' => [ 1, 2 ] ],
-					'join_conds' => [ 'changetagdisplay' => [ 'JOIN', 'changetagdisplay.ct_rc_id=rc_id' ] ],
-					'options' => [ 'ORDER BY rc_timestamp DESC', 'DISTINCT' ],
-				]
-			],
-			'recentchanges query with multiple tag filter with strings, avoiding reopening tables' => [
-				[
-					'tables' => 'recentchanges',
-					'fields' => 'rc_id',
-					'conds' => "rc_timestamp > '20170714183203'",
-					'join_conds' => [],
-					'options' => 'ORDER BY rc_timestamp DESC',
-				],
-				[ 'foo', 'bar' ],
-				true, // tag filtering enabled
-				true, // avoid reopening tables
-				[
-					'tables' => [ 'recentchanges', 'changetagdisplay' => 'change_tag' ],
-					'fields' => [ 'rc_id', 'ts_tags' => $groupConcats['recentchanges'] ],
-					'conds' => [ "rc_timestamp > '20170714183203'", 'changetagdisplay.ct_tag_id' => [ 1, 2 ] ],
-					'join_conds' => [ 'changetagdisplay' => [ 'JOIN', 'changetagdisplay.ct_rc_id=rc_id' ] ],
-					'options' => [ 'ORDER BY rc_timestamp DESC', 'DISTINCT' ],
-				]
-			],
-		];
-	}
-
 	public static function provideGetSoftwareTags() {
 		return [
 			[
@@ -610,6 +220,82 @@ class ChangeTagsTest extends MediaWikiIntegrationTestCase {
 		sort( $expected );
 		sort( $actual );
 		$this->assertEquals( $expected, $actual );
+	}
+
+	public function testUpdateTagParams(): void {
+		$rcId = 123;
+		$revId = 341;
+		$logId = null;
+		$this->changeTags->updateTags( [ 'tag1', 'tag2' ], [], $rcId, $revId, $logId, '{"first":1}' );
+
+		$this->assertTrue(
+			$this->changeTags->updateTagParams( 'tag1', '{"second":2}', $rcId, $revId ),
+			'the change carries the tag, so its params are replaced'
+		);
+
+		$this->newSelectQueryBuilder()
+			->select( [ 'ctd_name', 'ct_params', 'ctd_count' ] )
+			->from( 'change_tag' )
+			->join( 'change_tag_def', null, 'ctd_id = ct_tag_id' )
+			->caller( __METHOD__ )
+			->assertResultSet( [
+				// values of fields 'ctd_name', 'ct_params', 'ctd_count'
+				[ 'tag1', '{"second":2}', 1 ],
+				[ 'tag2', '{"first":1}', 1 ],
+			] );
+	}
+
+	public function testUpdateTagParamsWhenTheChangeDoesNotCarryTheTag(): void {
+		$rcId = 123;
+		$revId = 341;
+		$this->changeTags->updateTags( [ 'tag1' ], [], $rcId, $revId );
+
+		$this->assertFalse(
+			$this->changeTags->updateTagParams( 'tag1', '{"a":1}', 999 ),
+			'a change that does not carry the tag reports no update'
+		);
+		$this->assertFalse(
+			$this->changeTags->updateTagParams( 'nosuchtag', '{"a":1}', $rcId, $revId ),
+			'a tag with no definition names no rows to update'
+		);
+	}
+
+	public function testUpdateTagParamsWithoutAChangeId(): void {
+		$this->expectException( InvalidArgumentException::class );
+		$this->changeTags->updateTagParams( 'tag1', null );
+	}
+
+	public function testUpdateTagParamsForSecondLogEntryWithSameAssociatedRevId(): void {
+		$revId = 789;
+		$firstRcId = 123;
+		$firstLogId = 456;
+		$this->changeTags->updateTags( [ 'tag' ], [], $firstRcId, $revId, $firstLogId, 'params1' );
+
+		$secondRcId = 124;
+		$secondLogId = 457;
+		$this->changeTags->updateTags( [ 'tag' ], [], $secondRcId, $revId, $secondLogId, 'params2' );
+
+		$this->assertTrue(
+			$this->changeTags->updateTagParams( 'tag', 'params3', $secondRcId, $revId, $secondLogId ),
+			'the row for the second log entry is updated even though it holds no rev ID'
+		);
+
+		$this->newSelectQueryBuilder()
+			->select( [ 'ct_rc_id', 'ct_rev_id', 'ct_log_id', 'ct_params' ] )
+			->from( 'change_tag' )
+			->caller( __METHOD__ )
+			->assertResultSet( [
+				// values of fields 'ct_rc_id', 'ct_rev_id', 'ct_log_id', 'ct_params'
+				[ $firstRcId, $revId, $firstLogId, 'params1' ],
+				[ $secondRcId, null, $secondLogId, 'params3' ],
+			] );
+	}
+
+	public function testUpdateTagParamsOnRemoteWiki(): void {
+		$store = $this->getServiceContainer()->getChangeTagsStoreFactory()->getChangeTagsStore( 'remotewiki' );
+
+		$this->expectException( LogicException::class );
+		$store->updateTagParams( 'tag1', '{"a":1}', 123 );
 	}
 
 	public function testUpdateTags() {
@@ -715,13 +401,106 @@ class ChangeTagsTest extends MediaWikiIntegrationTestCase {
 			] );
 	}
 
+	public function testUpdateTagsWhenInsertIgnored(): void {
+		$revId = 341;
+		$rcId = 123;
+		$this->changeTags->updateTags( [ 'tag' ], [], $rcId, $revId );
+
+		// Nothing is added when RC ID is different for same revision ID
+		$secondRcId = 213132;
+		$res = $this->changeTags->updateTags( [ 'tag' ], [], $secondRcId, $revId );
+		$this->assertSame( [ [], [], [ 'tag' ] ], $res );
+
+		// Nothing is added when every insert does nothing.
+		$res = $this->changeTags->updateTags( [ 'tag' ], [], $rcId, $revId );
+		$this->assertSame( [ [], [], [ 'tag' ] ], $res );
+
+		$this->newSelectQueryBuilder()
+			->select( [ 'ctd_name', 'ctd_id', 'ctd_count' ] )
+			->from( 'change_tag_def' )
+			->assertRowValue( [ 'tag', 1, 1 ] );
+		$this->newSelectQueryBuilder()
+			->select( [ 'ct_tag_id', 'ct_rc_id', 'ct_rev_id', 'ct_log_id' ] )
+			->from( 'change_tag' )
+			->assertRowValue( [ 1, $rcId, $revId, null ] );
+	}
+
+	public function testUpdateTagsForTwoLogEntriesWithSameAssociatedRevId(): void {
+		$revId = 789;
+
+		$firstRcId = 123;
+		$firstLogId = 456;
+		$firstUpdateTagsResult = $this->changeTags->updateTags(
+			[ 'tag' ],
+			[],
+			$firstRcId,
+			$revId,
+			$firstLogId,
+			'params1'
+		);
+		$this->assertSame( [ [ 'tag' ], [], [] ], $firstUpdateTagsResult );
+
+		// Second call with different log ID and rc ID but same rev ID should create a new change_tag row
+		$secondRcId = 124;
+		$secondLogId = 457;
+		$secondUpdateTagsResult = $this->changeTags->updateTags(
+			[ 'tag' ],
+			[],
+			$secondRcId,
+			$revId,
+			$secondLogId,
+			'params2'
+		);
+		$this->assertSame( [ [ 'tag' ], [], [] ], $secondUpdateTagsResult );
+
+		// Third call with the same log ID as the second call should result in no changes
+		$thirdCallRcId = null;
+		$thirdUpdateTagsResult = $this->changeTags->updateTags(
+			[ 'tag' ],
+			[],
+			$thirdCallRcId,
+			$revId,
+			$secondLogId,
+			'params3'
+		);
+		$this->assertSame( [ [], [], [ 'tag' ] ], $thirdUpdateTagsResult );
+
+		$this->newSelectQueryBuilder()
+			->select( [ 'ctd_name', 'ctd_id', 'ctd_count' ] )
+			->from( 'change_tag_def' )
+			->assertRowValue( [ 'tag', 1, 2 ] );
+		$this->newSelectQueryBuilder()
+			->select( [ 'ct_tag_id', 'ct_rc_id', 'ct_rev_id', 'ct_log_id', 'ct_params' ] )
+			->from( 'change_tag' )
+			->assertResultSet( [
+				[ 1, 123, 789, 456, 'params1' ],
+				// The second change_tag row should hold the second log ID and rc ID, but skip the rev ID due to
+				// the unique constraint on (ct_tag_id, ct_rev_id)
+				[ 1, 124, null, 457, 'params2' ],
+			] );
+
+		// Removing the tag for the second log entry should leave the first unaffected
+		$fourthCallRevId = null;
+		$fourthUpdateTagsResult = $this->changeTags->updateTags( [], [ 'tag' ], $secondRcId, $fourthCallRevId, $secondLogId );
+		$this->assertSame( [ [], [ 'tag' ], [ 'tag' ] ], $fourthUpdateTagsResult );
+
+		$this->newSelectQueryBuilder()
+			->select( [ 'ctd_name', 'ctd_id', 'ctd_count' ] )
+			->from( 'change_tag_def' )
+			->assertRowValue( [ 'tag', 1, 1 ] );
+		$this->newSelectQueryBuilder()
+			->select( [ 'ct_tag_id', 'ct_rc_id', 'ct_rev_id', 'ct_log_id', 'ct_params' ] )
+			->from( 'change_tag' )
+			->assertRowValue( [ 1, 123, 789, 456, 'params1' ] );
+	}
+
 	public function testDeleteTags() {
 		$this->emptyChangeTagsTables();
 		$this->getServiceContainer()->resetServiceForTesting( 'NameTableStoreFactory' );
 
 		$rcId = 123;
-		$this->changeTags->updateTags( [ 'tag1', 'tag2' ], [], $rcId );
-		$this->changeTags->updateTags( [], [ 'tag2' ], $rcId );
+		$this->changeTags->updateTags( [ 'tag1', 'tag2', 'tag3' ], [], $rcId );
+		$this->changeTags->updateTags( [], [ 'tag2', 'tag3' ], $rcId );
 
 		$this->newSelectQueryBuilder()
 			->select( [ 'ctd_name', 'ctd_id', 'ctd_count' ] )
@@ -864,7 +643,12 @@ class ChangeTagsTest extends MediaWikiIntegrationTestCase {
 	}
 
 	/** @dataProvider provideCanViewTag */
-	public function testCanViewTag( array $authorityRights, string $tag, bool $expectedReturnValue ): void {
+	public function testCanViewTag(
+		array $authorityRights,
+		string $tag,
+		bool $isBlocked,
+		bool $expectedReturnValue
+	): void {
 		$this->setRestrictedTags( [
 			'mw-private-hook-defined-tag' => [ 'suppress' ],
 			'mw-private-config-defined-tag' => [ 'patrol' ],
@@ -874,37 +658,77 @@ class ChangeTagsTest extends MediaWikiIntegrationTestCase {
 		] );
 		$changeTags = $this->getServiceContainer()->getChangeTagsStore();
 
-		$authority = $this->mockRegisteredAuthorityWithPermissions( $authorityRights );
+		if ( $isBlocked ) {
+			$block = $this->createMock( Block::class );
+			$block->method( 'isSitewide' )
+				->willReturn( true );
+			$authority = $this->mockUserAuthorityWithBlock(
+				$this->getTestUser()->getUserIdentity(),
+				$block,
+				$authorityRights
+			);
+		} else {
+			$authority = $this->mockRegisteredAuthorityWithPermissions( $authorityRights );
+		}
+
 		$this->assertSame( $expectedReturnValue, $changeTags->canViewTag( $tag, $authority ) );
 	}
 
 	public static function provideCanViewTag(): array {
 		return [
-			'Tag is not restricted' => [ 'authorityRights' => [], 'tag' => 'test-tag', 'expectedReturnValue' => true ],
+			'Tag is not restricted' => [
+				'authorityRights' => [],
+				'tag' => 'test-tag',
+				'isBlocked' => false,
+				'expectedReturnValue' => true,
+			],
 			'User has necessary right to view hook defined restricted tag' => [
 				'authorityRights' => [ 'suppress' ],
 				'tag' => 'mw-private-hook-defined-tag',
+				'isBlocked' => false,
 				'expectedReturnValue' => true,
 			],
 			'User has necessary right to view config defined restricted tag' => [
 				'authorityRights' => [ 'delete' ],
 				'tag' => 'mw-private-config-defined-tag',
+				'isBlocked' => false,
 				'expectedReturnValue' => true,
 			],
 			'Config overrides hook restrictions on conflict' => [
 				'authorityRights' => [ 'patrol' ],
 				'tag' => 'mw-private-config-defined-tag',
+				'isBlocked' => false,
 				'expectedReturnValue' => false,
 			],
 			'User lacks necessary right to view hook defined restricted tag' => [
 				'authorityRights' => [ 'patrol', 'delete' ],
 				'tag' => 'mw-private-hook-defined-tag',
+				'isBlocked' => false,
 				'expectedReturnValue' => false,
 			],
 			'Restricted tag absent from the map is visible to no-one' => [
 				'authorityRights' => [ 'suppress', 'patrol', 'delete' ],
 				'tag' => 'mw-private-undefined-tag',
+				'isBlocked' => false,
 				'expectedReturnValue' => false,
+			],
+			'User has necessary right to view hook defined restricted tag but is blocked' => [
+				'authorityRights' => [ 'suppress' ],
+				'tag' => 'mw-private-hook-defined-tag',
+				'isBlocked' => true,
+				'expectedReturnValue' => false,
+			],
+			'User has necessary right to view config defined restricted tag but is blocked' => [
+				'authorityRights' => [ 'delete' ],
+				'tag' => 'mw-private-config-defined-tag',
+				'isBlocked' => true,
+				'expectedReturnValue' => false,
+			],
+			'User is blocked but tag is not restricted' => [
+				'authorityRights' => [],
+				'tag' => 'test-tag',
+				'isBlocked' => true,
+				'expectedReturnValue' => true,
 			],
 		];
 	}
@@ -990,6 +814,260 @@ class ChangeTagsTest extends MediaWikiIntegrationTestCase {
 				'expectedStatusErrorMessage' => 'tags-update-add-not-allowed-one',
 			],
 		];
+	}
+
+	public function testUpdateTagsWhenUserSitewideBlocked(): void {
+		$this->changeTags->defineTag( 'test-tag' );
+		$block = $this->createMock( Block::class );
+		$block->method( 'isSitewide' )
+			->willReturn( true );
+
+		$actualStatus = ChangeTags::updateTagsWithChecks(
+			[ 'test-tag' ],
+			[],
+			null,
+			null,
+			null,
+			null,
+			'',
+			$this->mockUserAuthorityWithBlock( UserIdentityValue::newAnonymous( '1.2.3.4' ), $block, [ 'changetags' ] )
+		);
+
+		$this->assertStatusError( 'tags-update-no-permission', $actualStatus );
+		$this->assertNull( $actualStatus->getValue() );
+	}
+
+	public function testUpdateTagsWhenAuthoriseActionFails(): void {
+		$this->changeTags->defineTag( 'test-tag' );
+		$authority = $this->createMock( Authority::class );
+		$authority->method( 'isAllowed' )
+			->with( 'changetags' )
+			->willReturn( true );
+		$authority->method( 'isDefinitelyAllowed' )
+			->with( 'changetags' )
+			->willReturn( true );
+		$authority->method( 'authorizeAction' )
+			->with( 'changetags' )
+			->willReturnCallback( static function ( $action, $status ) {
+				$status->fatal( 'test-error' );
+				return false;
+			} );
+
+		$actualStatus = ChangeTags::updateTagsWithChecks( [ 'test-tag' ], [], null, null, null, null, '', $authority );
+
+		$this->assertStatusError( 'test-error', $actualStatus );
+		$this->assertNull( $actualStatus->getValue() );
+	}
+
+	public function testUpdateTagsWithChecksWhenTagAlreadyOnChange(): void {
+		$this->changeTags->defineTag( 'test-tag' );
+		$this->changeTags->addTags( 'test-tag', null, 123 );
+
+		$actualStatus = ChangeTags::updateTagsWithChecks(
+			[ 'test-tag' ],
+			[],
+			null,
+			123,
+			null,
+			'',
+			'',
+			$this->mockRegisteredAuthorityWithPermissions( [ 'changetags' ] )
+		);
+		$this->assertStatusGood( $actualStatus );
+		$this->assertArrayEquals(
+			[ 'logId' => null, 'addedTags' => [], 'removedTags' => [] ],
+			(array)$actualStatus->getValue(),
+			false,
+			true
+		);
+
+		$this->newSelectQueryBuilder()
+			->select( 'log_id' )
+			->from( 'logging' )
+			->caller( __METHOD__ )
+			->assertEmptyResult();
+	}
+
+	public function testUpdateTagsWithChecksForRevisionWhenTagAdded(): void {
+		$testPage = $this->getExistingTestPage();
+		$editStatus = $this->editPage( $testPage, 'Test content' );
+		$this->assertStatusGood( $editStatus );
+		$revId = $editStatus->getNewRevision()->getId();
+
+		$this->changeTags->defineTag( 'test-tag' );
+		$this->changeTags->defineTag( 'other-tag' );
+
+		$this->setTemporaryHook(
+			'ListDefinedTags',
+			static function ( array &$tags ) {
+				$tags[] = 'mw-private-test';
+			}
+		);
+		$this->setRestrictedTags( [ 'mw-private-test' => 'delete' ] );
+
+		$this->changeTags->addTags( [ 'other-tag', 'mw-private-test' ], null, $revId );
+
+		$testUser = $this->getTestUser()->getUserIdentity();
+		$actualStatus = ChangeTags::updateTagsWithChecks(
+			[ 'test-tag' ],
+			[],
+			null,
+			$revId,
+			null,
+			'',
+			'Test reason 1234',
+			$this->mockUserAuthorityWithPermissions( $testUser, [ 'changetags' ] )
+		);
+		$this->assertStatusGood( $actualStatus );
+
+		$actualLogId = $this->assertUpdateTagsCreatedLoggingRow(
+			$testPage,
+			$testUser,
+			'Test reason 1234',
+			$revId,
+			false,
+			[ 'test-tag' ],
+			[],
+			[ 'other-tag' ]
+		);
+
+		$this->assertArrayEquals(
+			[ 'logId' => $actualLogId, 'addedTags' => [ 'test-tag' ], 'removedTags' => [] ],
+			(array)$actualStatus->getValue(),
+			false,
+			true
+		);
+	}
+
+	private function assertUpdateTagsCreatedLoggingRow(
+		PageReference $expectedTargetPage,
+		UserIdentity $expectedPerformer,
+		string $expectedComment,
+		int|false $expectedRevId,
+		int|false $expectedLogId,
+		array $expectedTagsAdded,
+		array $expectedTagsRemoved,
+		array $expectedInitialTags
+	): int {
+		$actualLogIds = $this->newSelectQueryBuilder()
+			->select( 'log_id' )
+			->from( 'logging' )
+			->where( [ 'log_type' => 'tag', 'log_action' => 'update' ] )
+			->caller( __METHOD__ )
+			->fetchFieldValues();
+		$this->assertCount( 1, $actualLogIds );
+
+		$this->newSelectQueryBuilder()
+			->select( [ 'log_title', 'log_namespace', 'actor_name', 'comment_text' ] )
+			->from( 'logging' )
+			->join( 'actor', null, 'actor_id = log_actor' )
+			->join( 'comment', null, 'comment_id = log_comment_id' )
+			->where( [ 'log_id' => $actualLogIds[0] ] )
+			->caller( __METHOD__ )
+			->assertRowValue( [
+				$expectedTargetPage->getDBkey(),
+				$expectedTargetPage->getNamespace(),
+				$expectedPerformer->getName(),
+				$expectedComment
+			] );
+
+		$actualLogParams = $this->newSelectQueryBuilder()
+			->select( [ 'log_params' ] )
+			->from( 'logging' )
+			->where( [ 'log_id' => $actualLogIds[0] ] )
+			->caller( __METHOD__ )
+			->fetchField();
+		$this->assertArrayEquals(
+			[
+				'4::revid' => $expectedRevId,
+				'5::logid' => $expectedLogId,
+				'6:list:tagsAdded' => $expectedTagsAdded,
+				'7:number:tagsAddedCount' => count( $expectedTagsAdded ),
+				'8:list:tagsRemoved' => $expectedTagsRemoved,
+				'9:number:tagsRemovedCount' => count( $expectedTagsRemoved ),
+				'initialTags' => $expectedInitialTags,
+			],
+			LogEntryBase::extractParams( $actualLogParams ),
+			false,
+			true,
+			'Log params should be as expected (including not including the restricted tag in initialTags)'
+		);
+
+		return $actualLogIds[0];
+	}
+
+	public function testUpdateTagsWithChecksForLogWhenTagAdded(): void {
+		$this->changeTags->defineTag( 'test-tag' );
+
+		$logIdHavingTheTagChange = 1234;
+		$testUser = $this->getTestUser()->getUserIdentity();
+		$actualStatus = ChangeTags::updateTagsWithChecks(
+			[ 'test-tag' ],
+			[],
+			null,
+			null,
+			$logIdHavingTheTagChange,
+			'',
+			'Test reason 123',
+			$this->mockUserAuthorityWithPermissions( $testUser, [ 'changetags' ] )
+		);
+		$this->assertStatusGood( $actualStatus );
+
+		$actualLogId = $this->assertUpdateTagsCreatedLoggingRow(
+			SpecialPage::getTitleFor( 'Log' ),
+			$testUser,
+			'Test reason 123',
+			false,
+			$logIdHavingTheTagChange,
+			[ 'test-tag' ],
+			[],
+			[]
+		);
+
+		$this->assertArrayEquals(
+			[ 'logId' => $actualLogId, 'addedTags' => [ 'test-tag' ], 'removedTags' => [] ],
+			(array)$actualStatus->getValue(),
+			false,
+			true
+		);
+	}
+
+	public function testUpdateTagsWithChecksForRecentChangeWhenTagAdded(): void {
+		$this->changeTags->defineTag( 'test-tag' );
+
+		// Use an RC ID that does not associate to a log or rev ID so we can check the fallback handling for
+		// the log title
+		$rcId = 1234;
+		$testUser = $this->getTestUser()->getUserIdentity();
+		$actualStatus = ChangeTags::updateTagsWithChecks(
+			[ 'test-tag' ],
+			[],
+			$rcId,
+			null,
+			null,
+			'',
+			'Test reason',
+			$this->mockUserAuthorityWithPermissions( $testUser, [ 'changetags' ] )
+		);
+		$this->assertStatusGood( $actualStatus );
+
+		$actualLogId = $this->assertUpdateTagsCreatedLoggingRow(
+			SpecialPage::getTitleFor( 'Tags' ),
+			$testUser,
+			'Test reason',
+			false,
+			false,
+			[ 'test-tag' ],
+			[],
+			[]
+		);
+
+		$this->assertArrayEquals(
+			[ 'logId' => $actualLogId, 'addedTags' => [ 'test-tag' ], 'removedTags' => [] ],
+			(array)$actualStatus->getValue(),
+			false,
+			true
+		);
 	}
 
 	public function testFilterViewableTags(): void {
@@ -1202,41 +1280,264 @@ class ChangeTagsTest extends MediaWikiIntegrationTestCase {
 		];
 	}
 
-	public function testModifyDisplayQueryBuilderHidesRestrictedTags(): void {
-		$this->hideDeprecated( ChangeTagsStore::class . '::modifyDisplayQueryBuilder' );
-		$this->overrideConfigValue( MainConfigNames::UseTagFilter, true );
-		$this->setRestrictedTags( [ 'mw-private-secret' => [ 'suppress' ] ] );
-		$store = $this->getServiceContainer()->getChangeTagsStore();
-		$revId = $this->makeTaggedRevision();
+	public function testUpdateTagsDispatchesRevisionTagsUpdatedEvent() {
+		$performer = $this->getTestUser()->getUserIdentity();
+		$revId = $this->getExistingTestPage()->getRevisionRecord()->getId();
+		// Empty the tables after creating the page, so that any tags applied
+		// to its creation don't show up as the previous state below.
+		$this->emptyChangeTagsTables();
 
-		$queryBuilder = $this->getDb()->newSelectQueryBuilder()
-			->select( 'rev_id' )
-			->from( 'revision' )
-			->where( [ 'rev_id' => $revId ] )
-			->caller( __METHOD__ );
-		$store->modifyDisplayQueryBuilder( $queryBuilder, 'revision' );
+		$this->expectDomainEvent(
+			RevisionTagsUpdatedEvent::TYPE, 1,
+			function ( RevisionTagsUpdatedEvent $event ) use ( $revId, $performer ) {
+				$expected = $this->makeTagData( [ 'tag1', 'tag2' ], 'params' );
 
-		$row = $queryBuilder->fetchRow();
+				$this->assertSame( $revId, $event->getRevisionId() );
+				$this->assertSame( $revId, $event->getRevisionRecord()->getId() );
+				$this->assertSame( $expected, $event->getAddedPublicAndPrivateTags() );
+				$this->assertSame( [], $event->getRemovedPublicAndPrivateTags() );
+				$this->assertSame( [], $event->getPublicAndPrivateTagsBefore() );
+				$this->assertSame( $expected, $event->getPublicAndPrivateTagsAfter() );
+				$this->assertSame( 'params', $event->getParams() );
+				$this->assertTrue( $performer->equals( $event->getPerformer() ) );
+			}
+		);
 
-		$this->assertNotFalse( $row );
-		$this->assertArrayEquals( [ 'foo' ], explode( ',', $row->ts_tags ) );
+		$rcId = null;
+		$logId = null;
+		$this->changeTags->updateTags(
+			[ 'tag1', 'tag2' ], [], $rcId, $revId, $logId, 'params', null, $performer
+		);
 	}
 
-	public function testModifyDisplayQueryAlwaysHidesRestrictedTags(): void {
-		$this->hideDeprecated( ChangeTagsStore::class . '::modifyDisplayQuery' );
-		$this->overrideConfigValue( MainConfigNames::UseTagFilter, true );
-		$this->setRestrictedTags( [ 'mw-private-secret' => [ 'suppress' ] ] );
-		$store = $this->getServiceContainer()->getChangeTagsStore();
+	/**
+	 * Creating a page also writes a page creation log entry associated with the
+	 * new revision, so tagging that revision affects two entities at once. They
+	 * are reported by one event each, rather than by a single event describing
+	 * both.
+	 */
+	public function testUpdateTagsDispatchesOneEventPerAffectedEntity() {
+		$revId = $this->getExistingTestPage()->getRevisionRecord()->getId();
+		$this->emptyChangeTagsTables();
 
-		$tables = [ 'recentchanges' ];
-		$fields = [ 'rc_id' ];
-		$conds = [];
-		$joinConds = [];
-		$options = [];
-		$store->modifyDisplayQuery( $tables, $fields, $conds, $joinConds, $options, [ 'mw-private-secret' ] );
+		$this->expectDomainEvent(
+			RevisionTagsUpdatedEvent::TYPE, 1,
+			function ( RevisionTagsUpdatedEvent $event ) use ( $revId ) {
+				$this->assertSame( $revId, $event->getRevisionId() );
+			}
+		);
+		$this->expectDomainEvent(
+			LogTagsUpdatedEvent::TYPE, 1,
+			function ( LogTagsUpdatedEvent $event ) use ( $revId ) {
+				$logRecord = $event->getLogRecord();
 
-		$this->assertContains( '0=1', $conds );
-		$this->assertNotContains( 'DISTINCT', $options );
+				$this->assertSame( 'create/create', $logRecord->getFullType() );
+				$this->assertSame( $revId, $logRecord->getAssociatedRevId() );
+			}
+		);
+
+		$this->changeTags->addTags( [ 'tag1' ], null, $revId );
+	}
+
+	public function testUpdateTagsDispatchesLogTagsUpdatedEvent() {
+		$performer = $this->getTestUser()->getUserIdentity();
+
+		$logEntry = new ManualLogEntry( 'delete', 'delete' );
+		$logEntry->setPerformer( $performer );
+		$logEntry->setTarget( $this->getExistingTestPage()->getTitle() );
+		$logEntry->setComment( 'testing' );
+		$logId = $logEntry->insert( $this->getDb() );
+
+		$this->emptyChangeTagsTables();
+
+		$this->expectDomainEvent(
+			LogTagsUpdatedEvent::TYPE, 1,
+			function ( LogTagsUpdatedEvent $event ) use ( $logId ) {
+				$expected = $this->makeTagData( [ 'tag1' ] );
+
+				$this->assertSame( $logId, $event->getLogId() );
+				$this->assertSame( 'delete/delete', $event->getLogRecord()->getFullType() );
+				$this->assertSame( $expected, $event->getAddedPublicAndPrivateTags() );
+				$this->assertSame( $expected, $event->getPublicAndPrivateTagsAfter() );
+			}
+		);
+		// The log entry has no associated revision
+		$this->expectDomainEvent( RevisionTagsUpdatedEvent::TYPE, 0 );
+
+		$rcId = null;
+		$revId = null;
+		$this->changeTags->updateTags( [ 'tag1' ], [], $rcId, $revId, $logId );
+	}
+
+	public function testUpdateTagsDispatchesEventWithTagsBeforeAndAfter() {
+		$revId = $this->getExistingTestPage()->getRevisionRecord()->getId();
+		$this->emptyChangeTagsTables();
+
+		$this->changeTags->addTags( [ 'tag1', 'tag2' ], null, $revId, null, 'old params' );
+
+		// Look the ids up now: removing tag1 drops its usage count to zero,
+		// which deletes its change_tag_def row when the transaction commits.
+		$oldTags = $this->makeTagData( [ 'tag1', 'tag2' ], 'old params' );
+
+		// Only the second update should be observed
+		$this->expectDomainEvent(
+			RevisionTagsUpdatedEvent::TYPE, 1,
+			function ( RevisionTagsUpdatedEvent $event ) use ( $oldTags ) {
+				// The added tags have the params of this update. The other tags
+				// keep the params of the first update.
+				$newTags = $this->makeTagData( [ 'tag3' ], 'new params' );
+
+				$this->assertSame( $newTags, $event->getAddedPublicAndPrivateTags() );
+				$this->assertSame(
+					[ 'tag1' => $oldTags['tag1'] ],
+					$event->getRemovedPublicAndPrivateTags()
+				);
+				$this->assertSame( $oldTags, $event->getPublicAndPrivateTagsBefore() );
+				$this->assertSame(
+					[ 'tag2' => $oldTags['tag2'] ] + $newTags,
+					$event->getPublicAndPrivateTagsAfter()
+				);
+				$this->assertSame( 'new params', $event->getParams() );
+			}
+		);
+
+		$rcId = null;
+		$logId = null;
+		$this->changeTags->updateTags( [ 'tag3' ], [ 'tag1' ], $rcId, $revId, $logId, 'new params' );
+	}
+
+	/**
+	 * If a tag is in the tags to add and in the tags to remove, updateTags() adds
+	 * the tag and then removes it. The tag is not present before or after the
+	 * update, thus the event does not show it as added or removed.
+	 */
+	public function testUpdateTagsDispatchesEventWithoutTagAddedAndRemovedInSameUpdate() {
+		$revId = $this->getExistingTestPage()->getRevisionRecord()->getId();
+		$this->emptyChangeTagsTables();
+
+		$this->expectDomainEvent(
+			RevisionTagsUpdatedEvent::TYPE, 1,
+			function ( RevisionTagsUpdatedEvent $event ) {
+				$expected = $this->makeTagData( [ 'tag2' ] );
+
+				$this->assertSame( $expected, $event->getAddedPublicAndPrivateTags() );
+				$this->assertSame( [], $event->getRemovedPublicAndPrivateTags() );
+				$this->assertSame( [], $event->getPublicAndPrivateTagsBefore() );
+				$this->assertSame( $expected, $event->getPublicAndPrivateTagsAfter() );
+			}
+		);
+
+		$rcId = null;
+		$logId = null;
+		$this->changeTags->updateTags( [ 'tag1', 'tag2' ], [ 'tag1' ], $rcId, $revId, $logId );
+	}
+
+	public function testUpdateTagsDispatchesEventSeparatingPrivateTags() {
+		$revId = $this->getExistingTestPage()->getRevisionRecord()->getId();
+		$this->emptyChangeTagsTables();
+
+		$this->expectDomainEvent(
+			RevisionTagsUpdatedEvent::TYPE, 1,
+			function ( RevisionTagsUpdatedEvent $event ) {
+				$tagData = $this->makeTagData( [ 'tag1', 'mw-private-secret' ] );
+				$public = [ 'tag1' => $tagData['tag1'] ];
+				$private = [ 'mw-private-secret' => $tagData['mw-private-secret'] ];
+
+				$this->assertSame( $public, $event->getAddedPublicTags() );
+				$this->assertSame( $private, $event->getAddedPrivateTags() );
+				$this->assertSame( $public, $event->getPublicTagsAfter() );
+				$this->assertSame( $private, $event->getPrivateTagsAfter() );
+			}
+		);
+
+		$this->changeTags->addTags( [ 'tag1', 'mw-private-secret' ], null, $revId );
+	}
+
+	public function testUpdateTagsDoesNotDispatchEventWhenNothingChanges() {
+		$revId = $this->getExistingTestPage()->getRevisionRecord()->getId();
+		$this->emptyChangeTagsTables();
+
+		$this->changeTags->addTags( [ 'tag1' ], null, $revId );
+
+		$this->expectDomainEvent( EntityTagsUpdatedEvent::TYPE, 0 );
+
+		$this->changeTags->addTags( [ 'tag1' ], null, $revId );
+	}
+
+	/**
+	 * Tags attached to a recentchanges row alone are not reported yet, since
+	 * there is no immutable value class representing a recent change.
+	 */
+	public function testUpdateTagsDoesNotDispatchEventForRecentChangeOnly() {
+		$this->emptyChangeTagsTables();
+
+		$this->expectDomainEvent( EntityTagsUpdatedEvent::TYPE, 0 );
+
+		$rcId = 123;
+		$this->changeTags->updateTags( [ 'tag1' ], [], $rcId );
+	}
+
+	/**
+	 * When you delete a page, its revisions move to the archive table. The log entries
+	 * of the page stay in the logging table. updateTags() does not look for revisions
+	 * in the archive table. Thus, it does not send a RevisionTagsUpdatedEvent for these
+	 * revisions, but it sends the LogTagsUpdatedEvent.
+	 */
+	public function testUpdateTagsDoesNotDispatchRevisionEventForArchivedRevision() {
+		$page = $this->getExistingTestPage( __METHOD__ );
+		$archivedRevId = $page->getRevisionRecord()->getId();
+
+		// The page creation log entry has the first revision as its associated revision
+		$logId = (int)$this->getDb()->newSelectQueryBuilder()
+			->select( 'log_id' )
+			->from( 'logging' )
+			->where( [
+				'log_type' => 'create',
+				'log_action' => 'create',
+				'log_namespace' => $page->getNamespace(),
+				'log_title' => $page->getDBkey(),
+			] )
+			->caller( __METHOD__ )
+			->fetchField();
+		$this->assertGreaterThan( 0, $logId, 'The page creation log entry must exist' );
+
+		$this->deletePage( $page );
+		$this->emptyChangeTagsTables();
+
+		$this->expectDomainEvent( RevisionTagsUpdatedEvent::TYPE, 0 );
+		$this->expectDomainEvent(
+			LogTagsUpdatedEvent::TYPE, 1,
+			function ( LogTagsUpdatedEvent $event ) use ( $logId ) {
+				$this->assertSame( $logId, $event->getLogId() );
+			}
+		);
+
+		$rcId = null;
+		$revId = null;
+		$this->changeTags->updateTags( [ 'tag1' ], [], $rcId, $revId, $logId );
+
+		// The change_tag row refers to the archived revision. This shows that
+		// updateTags() found the revision ID, but did not send the event.
+		$this->newSelectQueryBuilder()
+			->select( 'ct_rev_id' )
+			->from( 'change_tag' )
+			->where( [ 'ct_log_id' => $logId ] )
+			->assertFieldValue( $archivedRevId );
+	}
+
+	/**
+	 * Returns the tag data that an EntityTagsUpdatedEvent contains for the given tags.
+	 *
+	 * @param string[] $tagNames
+	 * @param string|null $params The params of all the given tags
+	 * @return array<string,array{id:int,params:?string}>
+	 */
+	private function makeTagData( array $tagNames, ?string $params = null ): array {
+		$tagData = [];
+		foreach ( $this->changeTags->getTagIdsFromNames( $tagNames ) as $tagName => $tagId ) {
+			$tagData[$tagName] = [ 'id' => $tagId, 'params' => $params ];
+		}
+		return $tagData;
 	}
 
 	private function makeTaggedRevision( array $tags = [ 'foo', 'mw-private-secret' ] ): int {
@@ -1252,4 +1553,32 @@ class ChangeTagsTest extends MediaWikiIntegrationTestCase {
 			: $this->mockRegisteredAuthorityWithPermissions( $authorityRights );
 	}
 
+	public static function provideTagManagementActions(): array {
+		return [
+			'create' => [ 'create' ],
+			'delete' => [ 'delete' ],
+			'activate' => [ 'activate' ],
+			'deactivate' => [ 'deactivate' ],
+		];
+	}
+
+	/** @dataProvider provideTagManagementActions */
+	public function testTagManagementWithChecksMaterializesSitewideDeferredBlock( string $action ): void {
+		$this->enableDeferredBlocks();
+		$this->setGroupPermissions( 'user', 'managechangetags', true );
+		$this->setGroupPermissions( 'user', 'deletechangetags', true );
+		$performer = $this->getTestUser()->getUser();
+		RequestContext::getMain()->setUser( $performer );
+		$block = $this->placeTestDeferredBlock( $performer, $this->getTestSysop()->getUser() );
+
+		// The "can" method only checks, so the block stays deferred
+		$canMethod = 'can' . ucfirst( $action ) . 'Tag';
+		ChangeTags::$canMethod( 'test-tag', $performer );
+		$this->assertTrue( $this->isDeferred( $block ) );
+
+		$withChecksMethod = $action . 'TagWithChecks';
+		$status = ChangeTags::$withChecksMethod( 'test-tag', 'reason', $performer, true );
+		$this->assertStatusError( 'tags-manage-blocked', $status );
+		$this->assertFalse( $this->isDeferred( $block ) );
+	}
 }

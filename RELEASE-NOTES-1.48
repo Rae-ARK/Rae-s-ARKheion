@@ -1,0 +1,465 @@
+= MediaWiki 1.48 =
+
+PHP 8.3 workboard: https://phabricator.wikimedia.org/tag/php_8.3_support/
+PHP 8.4 workboard: https://phabricator.wikimedia.org/tag/php_8.4_support/
+PHP 8.5 workboard: https://phabricator.wikimedia.org/tag/php_8.5_support/
+PHP 8.6 workboard: https://phabricator.wikimedia.org/tag/php_8.6_support/
+
+== MediaWiki 1.48.0-PRERELEASE ==
+
+THIS IS NOT A RELEASE YET
+
+MediaWiki 1.48 is an alpha-quality development branch, and is not recommended
+for use in production.
+
+== Upgrading notes for 1.48 ==
+Don't forget to always back up your database before upgrading!
+
+See the file UPGRADE for more detailed per-version upgrade instructions from the
+oldest supported upgrading version, MediaWiki 1.39.
+
+Some specific notes for MediaWiki 1.48 upgrades are below:
+
+* …
+
+For notes on 1.47.x and older releases, see HISTORY.
+
+=== Configuration changes for system administrators in 1.48 ===
+
+* New: $wgRestAudienceOverrides allows REST module's availability and groups
+  to be overwritten based on their audience designation (beta, internal, etc).
+  This works just like $wgRestModuleOverrides, but removes the need to specify
+  the overrides for each module separately.
+* The default REST module availability has changed, "beta" modules are now
+  disabled per default, and "internal" modules are hidden (undocumented).
+  This can be changed using $wgRestAudienceOverrides.
+  All modules are set to "published" in DevelopmentSettings.php.
+* The default value of $wgMemoryLimit has been tripled to 150MB.
+
+==== New configuration ====
+
+* (T393212) Added $wgDeviceBoundSessions, enabling Device Bound Session
+  Credentials (DBSC) support; disabled by default. Related new settings:
+  $wgDeviceBoundSessionCookieName, $wgDeviceBoundSessionCredentialTTL,
+  $wgDeviceBoundSessionChallengeTTL, $wgDeviceBoundSessionBindingTTL,
+  $wgDeviceBoundSessionScopeExcludes and $wgDeviceBoundSessionsReportOnly,
+  which restricts DBSC to a "report-only mode" and is enabled by default.
+* (T282500) Added $wgWebAppManifest. Set it to an array to serve a web app
+  manifest; members in the array replace or add to the generated ones. It
+  defaults to false, which serves no manifest.
+* $wgWatchUserPageOnAccountCreation controls whether newly created accounts
+  watch their own user page and user talk page. Defaults to true (the previous
+  behavior).
+* (T431093) Added $wgSiteLookup, which provides a list of connected wikis to
+  FileImporter and Wikibase, for example when populating the interface for
+  editing site links.  System administrators can provide a SiteLookup directly,
+  for example a HashSiteStore for small wiki farms with a static list of sites,
+  or a factory object with the information needed to start a service.
+* (T398151) Added $wgLogParamsMigrationStage, which controls whether new
+  log entries store their parameters (log_params) as JSON (SCHEMA_COMPAT_NEW)
+  or as serialized PHP (SCHEMA_COMPAT_OLD, the default and previous behavior).
+  Both formats are read regardless of this setting.
+* Added a new 'userrights-limited' right, required for group changes that
+  $wgAddGroups, $wgRemoveGroups, $wgGroupsAddToSelf and $wgGroupsRemoveFromSelf
+  allow. It is given to all users by default, but not included in grants.
+* …
+
+==== Changed configuration ====
+
+* The default password hashing costs in $wgPasswordConfig have been raised to
+  match current recommendations: "pbkdf2" (the default $wgPasswordDefault) now
+  uses 220,000 rounds of PBKDF2-HMAC-SHA512 instead of 30,000, and "bcrypt"
+  uses cost 12 instead of 9. Existing password hashes keep working and are
+  rehashed with the new settings when users next log in. Each login now takes
+  about seven times (PBKDF2) or eight times (bcrypt) as much CPU time for
+  hashing, around 0.1 seconds per login for PBKDF2 on current hardware. Wikis
+  that need the old values can set them in $wgPasswordConfig.
+* …
+
+==== Removed configuration ====
+* $wgWebPThumbnailType has been removed. WebP images are served as WebP
+  thumbnails unconditionally.
+* $wgStatsdServer and $wgStatsdMetricPrefix, deprecated since 1.25
+  and unused since 1.45, have been removed. For StatsD support, see:
+  https://www.mediawiki.org/wiki/Manual:Stats.
+* $wgSlaveLagWarning and $wgSlaveLagCritical, replaced in 1.36 by
+  $wgDatabaseReplicaLagWarning and $wgDatabaseReplicaLagCritical, are no
+  longer read or set.
+* $wgDatabaseReplicaLagCritical has been removed. The message rendered by
+  OutputPage::showLagWarning on Special:RecentChanges, Special:Watchlist, and
+  Special:Contributions no longer has a separate "criticial" version.
+  The $wgDatabaseReplicaLagWarning configuration continues to work.
+* …
+
+=== New user-facing features in 1.48 ===
+
+* Special:Block has a new option to place a deferred block. A deferred block
+  is not enforced, and is not shown to the blocked user or in the public block
+  log, until the user next attempts an action that the block prevents, such as
+  an edit. That action is blocked, and the block then takes effect and is added
+  to the block log. Deferred blocks are logged in a new private log,
+  Special:Log/deferredblock. Placing, viewing and removing deferred blocks
+  requires the new 'deferredblock' right.
+* …
+
+=== New features for sysadmins in 1.48 ===
+
+* (T393212) MediaWiki now supports Device Bound Session Credentials (DBSC),
+  binding sessions to a device-held key so that exfiltrated session cookies
+  cannot be replayed from another machine. Off by default; enable with
+  $wgDeviceBoundSessions. Adds the POST REST endpoints
+  /dbsc/v0/register and /dbsc/v0/refresh and the
+  device_bound_session table.
+* (T282500) MediaWiki can serve a web app manifest at /rest.php/site/v1/manifest
+  and link it from every page; enable it with $wgWebAppManifest. Chrome and
+  other Chromium browsers offer to install the wiki as an app once the manifest
+  lists icons with their sizes. While the manifest is enabled, home-screen
+  shortcuts made with Chrome for Android or Safari open the main page instead of
+  the page they were added from.
+* …
+
+=== New developer features in 1.48 ===
+
+* The SpecialWhatLinksHereBacklinkQuery hook was added. It allows
+  extensions to filter the backlink query of Special:WhatLinksHere before
+  the limit is applied.
+* (T434143) New domain events representing updates to the change tags attached
+  to an entity: RevisionTagsUpdated and LogTagsUpdated, both sharing the
+  abstract base type EntityTagsUpdated
+  (MediaWiki\ChangeTags\Event\EntityTagsUpdatedEvent). A single tag update may
+  affect a revision and a log entry at once; those are separate entities, so
+  one event is emitted per affected entity. Together they provide a modern
+  replacement for the ChangeTagsAfterUpdateTags hook. Tags attached to a
+  recentchanges row alone are not reported by an event yet.
+* (T444158) The new extendStashEdit JavaScript hook lets extensions add
+  parameters to the action=stashedit API request that the wikitext editor
+  sends before an edit is saved. It works like the extendLogout hook, see
+  mw.Api#prepareExtensibleApiRequest.
+* DatabaseBlock has new isDeferred() and setDeferred() methods. Deferred blocks
+  are stored with the DatabaseBlockStore::DELETED_DEFERRED bit set in
+  bl_deleted, which can be combined with the existing hide user and hide block
+  values. DatabaseBlockStore lookups exclude deferred blocks unless the new
+  $includeDeferred parameter is set. Code that queries the block table
+  directly should exclude them. Deferred blocks can be placed only if
+  $wgEnableMultiBlocks is true.
+* The BlockIp and UnblockUser hooks are also called for deferred blocks. Use
+  DatabaseBlock::isDeferred() to find them. The BlockIpComplete and
+  UnblockUserComplete hooks are not called for deferred blocks.
+* The new DeferredBlockMaterializer service materializes deferred blocks.
+  UserAuthority uses it in authorizeWrite() and authorizeAction(), when the
+  user of the session attempts an action that a deferred block prevents.
+* (T443789) TitleDef has a new PARAM_ALLOW_ID setting, to accept a page ID
+  formatted like "#123" instead of a title. PARAM_RETURN_OBJECT can now be set
+  to TitleDef::TITLE_PARAM_VALUE, to get a TitleParam that has the page next to
+  the title as requested. TitleDef::LINK_TARGET_VALUE replaces true, which is
+  still accepted.
+* (T445309) DomainEventDispatcher::dispatch() also accepts an IDatabase, to tie
+  the event to the transaction of a database other than the local primary one.
+* …
+
+=== External library changes in 1.48 ===
+
+==== New external libraries ====
+
+* Added report-uri/dbsc-php at 0.2.2.
+* …
+
+===== New development-only external libraries =====
+
+* Added brianium/paratest >= 6.0.0
+* Added globals at 17.14.0.
+* …
+
+==== Changed external libraries ====
+
+* Updated codex, codex-design-tokens and codex-icons
+  from v2.7.0 to v2.9.0.
+* Updated composer/semver from 3.5.1 to 3.6.2.
+* Updated guzzlehttp/guzzle from 7.16.5 to 7.19.1.
+* Updated justinrainbow/json-schema from 6.14.0 to 6.16.0.
+* Updated mck89/peast from 1.18.0 to 1.18.3.
+* Updated monolog/monolog from 3.12.0 to 3.13.0.
+* Updated OOUI from v0.54.2 to v0.54.3
+* Updated symfony/mailer from 7.4.24 to 7.4.27.
+* Updated symfony/mime from 7.4.24 to 7.4.27.
+* Updated symfony/polyfill-php86 from 1.43.0 to 1.44.1.
+* Updated symfony/yaml from 7.4.24 to 7.4.27.
+* Updated vue and vue-compiler-dom from 3.5.17 to 3.5.45.
+* Updated wikimedia/css-sanitizer from 6.2.1 to 6.2.3.
+* Updated wikimedia/ip-utils from 6.0.1 to 6.0.3.
+* Updated wikimedia/less from 5.5.1 to 5.5.2.
+* Updated wikimedia/minify from 2.12.0 to 2.13.0.
+* Updated wikimedia/remex-html from 6.0.0 to 6.0.2.
+* Updated wikimedia/utfnormal from 4.0.0 to 5.0.0.
+* Updated wikimedia/xmp-reader from 0.10.3 to 0.11.0.
+* …
+
+===== Changed development-only external libraries =====
+
+* Updated doctrine/dbal from 3.10.6 to 4.6.0.
+* Updated ergebnis/phpunit-slow-test-detector from 2.26.0 to 2.29.0.
+* Updated eslint-config-wikimedia from 0.32.5 to 0.33.1.
+* Updated grunt-eslint from 24.3.0 to 26.0.0.
+* Updated grunt-stylelint from 0.21.0 to 0.22.0.
+* Updated mediawiki/mediawiki-codesniffer from 52.0.1 to 52.0.2.
+* Updated phpunit/phpunit from 9.6.38 to 9.6.39.
+* Updated seld/jsonlint from 1.12.1 to 1.12.2.
+* Updated stylelint-config-wikimedia from 0.19.4 to 0.21.1.
+* …
+
+==== Removed external libraries ====
+
+* …
+
+===== Removed development-only external libraries =====
+
+* Removed giorgiosironi/eris
+* Removed hamcrest/hamcrest-php
+* Removed wmde/hamcrest-html-matchers
+* …
+
+=== Bug fixes in 1.48 ===
+
+* …
+
+=== Action API changes in 1.48 ===
+
+* action=block has a new 'deferred' parameter to place a deferred block, and
+  list=blocks returns a 'deferred' flag for deferred blocks. Deferred blocks
+  are only listed for users with the 'deferredblock' right.
+* …
+
+=== Action API internal changes in 1.48 ===
+
+* ApiQueryBase::addTitleInfo() now adds a VocabTerm to the array, under the
+  prefix or 'page', instead of the namespace and title. The same applies to
+  page parameters in LogFormatter::formatParametersForApi(). Read such arrays
+  through ApiResult::getResultData() to get the values as clients see them.
+  It throws if the array already has that key. api.php output does not
+  change. (T440117)
+* …
+
+=== Languages updated in 1.48 ===
+
+* (T384157) Plural rules were updated to CLDR 48. Existing {{PLURAL:}}
+  translations in some languages may show the wrong form until they are
+  updated:
+  ** fr, es, it, pt, ca, lld, scn and vec have a new "many" form for large
+     numbers such as 1000000. Languages that fall back to them (for example
+     pt-br, oc, ht, qu) also get it. Translations with two forms still work.
+  ** kw now has six forms (zero, one, two, few, many, other) and sgs five
+     (one, two, few, many, other).
+  ** ce and cv no longer use the Russian rules of their fallback language.
+     ce now has one/other and cv has zero/one/other.
+  ** ceb now uses the Filipino rule. as and pcm now treat 0 as "one", and
+     mr now treats 0 as "other".
+  ** tpi and yue (with yue-hans and yue-hant) now have only one form.
+* …
+
+=== Breaking changes in 1.48 ===
+
+* ResourceLoader::inDebugMode(), deprecated since 1.47, has been
+  removed.
+* ResourceLoader\FileModule $localBasePath argument has been removed
+  without deprecation. Use $options['localBasePath'] instead.
+* LanguageQqx::getMessage(), deprecated since 1.41, has been removed
+  along with the LanguageQqx class. Use
+  LanguageFactory::getLanguage( 'qqx' ) instead.
+* SpecialEmailUser::getTarget(), deprecated since 1.42, has been
+  removed.
+* The $request parameter of EditPage::importFormData(),
+  hard-deprecated since 1.47, has been removed.
+* MediaWikiIntegrationTestCase::assertSelect(), deprecated since 1.47,
+  has been removed.
+* MediaWikiIntegrationTestCase::assertArraySubmapSame(), deprecated since 1.47,
+  has been removed.
+* Trait HamcrestPHPUnitIntegration has been removed,
+  because the hamcrest integration for tests was removed.
+* The EditPageBeforeConflictDiff hook, deprecated since 1.47, has
+  been removed.
+* SpecialVersion::getExtensionTypeName(), deprecated since 1.47, has
+  been removed.
+* TextboxBuilder::mergeClassesIntoAttributes(), deprecated since 1.44,
+  has been removed.
+* PrefixSearch, StringPrefixSearch and TitlePrefixSearch, deprecated
+  since 1.27, have been removed. Use SearchEngine::completionSearch()
+  instead.
+* The PagerTools class, deprecated since 1.47, has been removed. Use
+  the ChangeToolsFactory service instead.
+* The following methods of Title have been removed:
+  - getOtherPage (deprecated since 1.34)
+  - estimateRevisionCount (deprecated since 1.47)
+  - isAlwaysKnown (deprecated since 1.47)
+* The hook CategoryViewer__generateLinkHook, deprecated in 1.47, has been
+  removed. Use the hook CategoryViewerGenerateLinkHook instead.
+* FileBackendMultiWrite::resyncFiles() has been removed without deprecation
+  as it's completely unused.
+* MemcachedClient properties and helper methods that were documented as
+  private are now actually private. Use get_last_cmd_status() instead of
+  reading $_last_cmd_status, and get_hosts_for_key() to find which servers
+  a key maps to.
+* The EditPageBeforeEditToolbar hook, deprecated since 1.36, has been
+  removed.
+* SkinTemplate::injectLegacyMenusIntoPersonalTools and
+  BaseTemplate::getPersonalTools have been removed.
+  Please see T430856 for migration notes.
+* REST: Handler::getOpenApiSpec (T443807): The return value may now contain
+  localization placeholders that need to be resolved using JsonLocalizer to
+  produce human-readable values. Extensions should generally have no reason to
+  call this method.
+* REST: The operationIds in OpenApi descriptions produced by ModuleSpecHandler
+  (on the specs/v0/module/{name}) are now always based on the path and method,
+  since that is guaranteed to be unique and stable (T444613).
+* The following Skin data template variables have been removed, see T430856
+  for migration notes:
+  - searchaction
+  - personal_urls
+  - data-portlets.data-personal
+* The following methods have been removed:
+  - ParserOptions::setThumbSize() (deprecated since 1.47)
+  - ParserOptions::getIsPrintable() and ::setIsPrintable() (deprecated
+    since 1.47)
+  - ParserOptions::setSuppressTOC() (deprecated since 1.42)
+  - MagicWordFactory::getSubstIDs() (deprecated since 1.42), use
+    getSubstArray()
+  - MagicWord::getId() (deprecated since 1.42)
+  - Parser::statelessFetchRevisionRecord() (deprecated since 1.47), use
+    ParserOptions::getCurrentRevisionRecordCallback()
+  - Parser::getExternalLinkRel() (deprecated since 1.47), use
+    LinkRenderer::getExternalLinkRel()
+  - Parser::guessLegacySectionNameFromWikiText() (deprecated since 1.45)
+* The following methods of WikiPage have been removed:
+  - insertRedirectEntry() (deprecated since 1.43), use
+    RedirectStore::updateRedirectTarget()
+  - shouldCheckParserCache() (deprecated since 1.47), use
+    ParserOutputAccess::shouldUseCache()
+  - doEditUpdates() (deprecated since 1.32)
+* The following methods have been removed:
+  - Title::getDefaultMessageText() (deprecated since 1.47), use
+    ShadowPageLoader
+  - Title::hasSourceText() (deprecated since 1.47), use ShadowPageLoader
+  - ArchivedRevisionLookup::listRevisions() (deprecated since 1.47), use
+    listArchivedRevisions()
+* RecentChange::parseFromRCType() (deprecated since 1.46) has been removed.
+* ChangeTagsStore::modifyDisplayQuery() (deprecated since 1.41) has been
+  removed. Use addTagsToDisplayQuery() instead.
+* BagOStuff::getSegmentationSize() and ::getSegmentedValueMaxSize(),
+  deprecated since 1.43, have been removed, including the overrides in
+  MediumSpecificBagOStuff.
+* WANObjectCache::adaptiveTTL(), deprecated since 1.47, has been removed.
+  There is no replacement; pass a fixed TTL instead.
+* DBAccessObjectUtils::getDBFromIndex(), deprecated since 1.42, has been
+  removed. Use DBAccessObjectUtils::getDBFromRecency() instead.
+* IDatabase::getCacheSetOptions(), deprecated since 1.47, has been removed.
+* IDatabase::getSessionLagStatus() has been removed without deprecation. Use
+  ILBFactory::laggedReplicaUsed(), ILoadBalancer::getMaxLag(), or
+  IDatabase::getLag instead.
+* HookContainer::getHandlerCallbacks(), deprecated since 1.41, has been
+  removed.
+* MediaWikiServices::disableStorageBackend(), deprecated since 1.40, has been
+  removed. Use disableStorage() instead.
+* Router::getModuleForPath(), deprecated since 1.47, has been removed. Use
+  getModuleForRequest() instead.
+* SearchEngine::defaultNearMatcher(), deprecated since 1.40, has been removed.
+  Use MediaWikiServices::getTitleMatcher() instead.
+* The no-op web2017-polyfills module, deprecated since 1.47, has been removed.
+* (T332865) Tests that extend MediaWikiUnitTestCase or
+  MediaWikiIntegrationTestCase now fail if they use a non-static PHPUnit data
+  provider. Make the data provider a static method.
+* The global function wfPercent(), deprecated since 1.46, has been removed.
+* The mediawiki.ui.icon module, deprecated in 1.41 and unused, was removed.
+* The EDIT_DEFER_UPDATES constant, deprecated since 1.27, has been removed.
+  Updates are always deferred; drop the flag.
+* API modules using ApiBase::requirePostedParameters() must also override
+  mustBePosted() to return true.
+* …
+
+=== Deprecations in 1.48 ===
+
+* Passing an interwiki title to ApiQueryBase::addTitleInfo() is deprecated,
+  since it is not a page of the wiki. Add its namespace and title to the
+  array directly instead. (T440117)
+* Xml::escapeTagsOnly() is unused and has been deprecated.
+* The SpecialWhatLinksHereQuery hook has been deprecated. Use the
+  SpecialWhatLinksHereBacklinkQuery hook instead.
+* EditPage::getEditToolbar() always returns null and has been
+  deprecated.
+* ParserOutputAccess::clearLocalCache() has been deprecated. Use
+  ParserOutputAccess::clearProcessCache() instead.
+* RevisionStore::getRecentChange() has been deprecated and emits deprecation
+  warnings. Use RecentChangeLookup::getRecentChangeByRevision() instead.
+* RevisionStore::getRcIdIfUnpatrolled() has been deprecated without a
+  direct replacement
+* The sites and site_identifiers tables have been deprecated and will be removed
+  in the next version of MediaWiki.  Use $wgSiteLookup instead.
+* MediaWiki\Linker\LinkTarget has been moved to MediaWiki\Title\LinkTarget.
+  The old name is kept as a deprecated alias.
+* SpecialVersion::getVersion() has been deprecated. Use
+  GitInfo::getMediaWikiVersion() instead.
+* The jquery.spinner module has been deprecated. Use the Codex
+  ProgressIndicator component instead.
+* MediaHandler::pageCount() has been deprecated.
+  Use MediaHandler::getPageCount() instead. T406888.
+* MediaHandler::isMultiPage() now accepts a more general FileMetadataSource
+  object rather than a File. T406888.
+* …
+
+=== Other changes in 1.48 ===
+
+* initEditCount.php has been renamed to recountUserEdits.php. The old name
+  still works but is deprecated. The script now counts deleted edits as well,
+  like the edit counts that MediaWiki keeps when users edit. It always updates
+  users in batches now.
+* (T444213) Special:ResetPassword and Special:ResetPass used to redirect to
+  Special:ChangePassword. They now redirect to Special:PasswordReset instead.
+* (T443789) REST page routes such as /v1/page/{title} accept a page ID
+  formatted like "#123" (URL-encoded as %23123) instead of a title. Invalid
+  titles now return a 400 error instead of a 404.
+* Action::getDescription(), which sets the subtitle below the <h1> of action
+  pages, now returns an empty string by default. Previously it returned the
+  message whose key is the lowercase action name. Actions that want a subtitle
+  should override getDescription().
+* …
+
+== Compatibility ==
+
+MediaWiki 1.48 requires PHP 8.3.0 or later and the following PHP extensions:
+* ctype
+* dom
+* fileinfo
+* iconv
+* intl
+* mbstring
+* xml
+
+MariaDB is the recommended database software. MySQL, PostgreSQL, or SQLite can
+be used instead, but support for them is somewhat less mature.
+
+The supported versions are:
+
+* MariaDB 10.11 or higher
+* MySQL 5.7.0 or higher
+* PostgreSQL 10 or later
+* SQLite 3.31.0 or later
+
+== Online documentation ==
+Documentation for both end-users and site administrators is available on
+MediaWiki.org, and is covered under the GNU Free Documentation License (except
+for pages that explicitly state that their contents are in the public domain):
+
+  <https://www.mediawiki.org/wiki/Special:MyLanguage/Documentation>
+
+== Mailing list ==
+A mailing list is available for MediaWiki user support and discussion:
+
+  <https://lists.wikimedia.org/postorius/lists/mediawiki-l.lists.wikimedia.org/>
+
+A low-traffic announcements-only list is also available:
+
+  <https://lists.wikimedia.org/postorius/lists/mediawiki-announce.lists.wikimedia.org/>
+
+It's highly recommended that you sign up for one of these lists if you're
+going to run a public MediaWiki, so you can be notified of security fixes.
+
+== IRC help ==
+There's usually someone online in #mediawiki on irc.libera.chat.

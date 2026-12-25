@@ -17,12 +17,12 @@ use MediaWiki\Content\IContentHandlerFactory;
 use MediaWiki\DAO\WikiAwareEntity;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\Page\PageStoreFactory;
-use MediaWiki\RecentChanges\RecentChangeLookup;
 use MediaWiki\Storage\BlobStoreFactory;
 use MediaWiki\Storage\NameTableStoreFactory;
 use MediaWiki\Title\TitleFactory;
 use MediaWiki\User\ActorStore;
 use MediaWiki\User\ActorStoreFactory;
+use MediaWiki\WikiMap\WikiMap;
 use Psr\Log\LoggerInterface;
 use Wikimedia\Assert\Assert;
 use Wikimedia\ObjectCache\BagOStuff;
@@ -56,7 +56,6 @@ class RevisionStoreFactory {
 	private PageStoreFactory $pageStoreFactory;
 	private TitleFactory $titleFactory;
 	private HookContainer $hookContainer;
-	private RecentChangeLookup $recentChangeLookup;
 
 	public function __construct(
 		ILBFactory $dbLoadBalancerFactory,
@@ -72,7 +71,6 @@ class RevisionStoreFactory {
 		PageStoreFactory $pageStoreFactory,
 		TitleFactory $titleFactory,
 		HookContainer $hookContainer,
-		RecentChangeLookup $recentChangeLookup
 	) {
 		$this->dbLoadBalancerFactory = $dbLoadBalancerFactory;
 		$this->blobStoreFactory = $blobStoreFactory;
@@ -87,7 +85,6 @@ class RevisionStoreFactory {
 		$this->pageStoreFactory = $pageStoreFactory;
 		$this->titleFactory = $titleFactory;
 		$this->hookContainer = $hookContainer;
-		$this->recentChangeLookup = $recentChangeLookup;
 	}
 
 	/**
@@ -144,7 +141,11 @@ class RevisionStoreFactory {
 			// FIXME: We can't normalize the domain in tests, as RevisionStoreDbTest relies on this behaviour to test
 			// cross-wikiness, in absence of a better way (T261848).
 			!defined( 'MW_PHPUNIT_TEST' ) &&
-			is_string( $dbDomain ) && $this->dbLoadBalancerFactory->getLocalDomainID() === $dbDomain
+			is_string( $dbDomain ) &&
+			(
+				$this->dbLoadBalancerFactory->getLocalDomainID() === $dbDomain ||
+				WikiMap::getWikiIdFromDbDomain( $this->dbLoadBalancerFactory->getLocalDomainID() ) === $dbDomain
+			)
 		) {
 			$dbDomain = WikiAwareEntity::LOCAL;
 		}
@@ -163,7 +164,6 @@ class RevisionStoreFactory {
 			$this->pageStoreFactory->getPageStore( $dbDomain ),
 			$this->titleFactory,
 			$this->hookContainer,
-			$this->recentChangeLookup,
 			$dbDomain
 		);
 

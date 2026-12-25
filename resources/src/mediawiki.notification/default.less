@@ -1,11 +1,13 @@
 @import 'mediawiki.skin.variables.less';
 
+@transition-offset-notification: @size-200;
+
 .mw-notification-area-overlay {
 	position: absolute;
 	top: 0;
 	right: 0;
-	height: 100%;
-	width: 100%;
+	width: @size-full;
+	height: @size-full;
 	/* Avoid horizontal scrollbar on fade in and on fade out */
 	overflow: hidden;
 	pointer-events: none;
@@ -24,12 +26,11 @@
 .mw-notification-area {
 	top: 0;
 	right: 0;
-	/* Padding on all sides so drop shadows aren't cut by overflow: hidden */
-	padding: 1em;
 	width: 20em;
+	/* Padding on all sides so drop shadows aren't cut by overflow: hidden */
+	padding: @spacing-100;
 	line-height: 1.35;
 	// Original value from 13y ago was `10000`. Keep it that way to avoid conflicts.
-
 	z-index: ( @z-index-top + 1 );
 }
 
@@ -42,7 +43,7 @@
 	/* Click handler in mediawiki.notification.js */
 	cursor: pointer;
 	opacity: 0;
-	transform: translateX( 35px );
+	transform: translateX( @transition-offset-notification );
 	transition: opacity 0.35s ease-in-out, transform 0.35s ease-in-out;
 	pointer-events: auto;
 	/* stylelint-disable-next-line declaration-property-value-keyword-no-deprecated */
@@ -56,12 +57,12 @@
 
 .mw-notification-replaced {
 	opacity: 0;
-	transform: translateY( -35px );
+	transform: translateY( calc( -1 * @transition-offset-notification ) );
 	pointer-events: none;
 }
 
 .mw-notification-title {
-	font-weight: bold;
+	font-weight: @font-weight-bold;
 }
 
 .mw-notification.mw-notification-type-warn {
@@ -82,4 +83,50 @@
 .mw-notification.mw-notification-type-notice {
 	background-color: @background-color-notice-subtle;
 	border-color: @border-color-notice;
+}
+
+// Show notifications at the bottom of the screen on mobile, where the header uses the top.
+@media screen and ( max-width: @max-width-breakpoint-mobile ) {
+	.mw-notification-area {
+		// Ignore the scroll-based layout mode, which expects a top position.
+		position: fixed;
+		top: auto;
+		bottom: 0;
+		left: 0;
+		box-sizing: @box-sizing-base;
+		width: @size-full;
+		max-height: @size-half;
+	}
+
+	// Override the `top` that skins set for the layout mode.
+	.mw-notification-area.mw-notification-area-layout {
+		top: auto;
+	}
+
+	.mw-notification {
+		box-sizing: @box-sizing-base;
+		width: 80%;
+		margin: 0 10% @spacing-125;
+		padding: @spacing-75 @spacing-100;
+		text-align: center;
+		transform: translateY( @transition-offset-notification );
+
+		&-content {
+			font-size: @font-size-small;
+		}
+
+		// OOUI icons are absolute but don't specify a left, so they'd get centered (T336001)
+		.oo-ui-iconElement-icon {
+			display: block;
+		}
+	}
+
+	.mw-notification-visible {
+		transform: translateY( 0 );
+	}
+
+	// Repeat the rule, so that `.mw-notification` above does not override it.
+	.mw-notification-replaced {
+		transform: translateY( calc( -1 * @transition-offset-notification ) );
+	}
 }

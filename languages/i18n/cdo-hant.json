@@ -1,6 +1,7 @@
 {
 	"@metadata": {
 		"authors": [
+			"Davidzdh",
 			"Winston Sung"
 		]
 	},
@@ -75,6 +76,7 @@
 	"pool-queuefull": "隊列池已經滿了",
 	"pool-errorunknown": "𣍐曉什乇綻咯",
 	"copyright-footer": "內容會使敆$1下底會使獲得遘，若無會乞其他提示。",
+	"disclaimers": "免責聲明",
 	"edithelp": "修改保護",
 	"helppage-top-gethelp": "幫助",
 	"mainpage": "頭頁",
@@ -144,7 +146,6 @@
 	"internalerror": "內部錯誤",
 	"internalerror_info": "內部錯誤：$1",
 	"filecopyerror": "𣍐使趁「$1」𡅏複製文件遘「$2」。",
-	"filerenameerror": "𣍐使共「$1」其名字改去「$2」。",
 	"filedeleteerror": "𣍐使刪掉文件「$1」。",
 	"directorycreateerror": "𣍐使刪掉目錄「$1」。",
 	"directoryreadonlyerror": "目錄$1是只讀目錄。",
@@ -220,10 +221,6 @@
 	"createacct-reason-ph": "汝奚勢復想開另外蜀隻賬戶？",
 	"createacct-submit": "開賬戶",
 	"createacct-another-submit": "新建賬號",
-	"createacct-benefit-heading": "{{SITENAME}}是共汝蜀様其儂做其。",
-	"createacct-benefit-text1": "$2 {{PLURAL:$1|修改}}",
-	"createacct-benefit-text2": "$2 {{PLURAL:$1|頁面}}",
-	"createacct-benefit-text3": "$2 最近其{{PLURAL:$1|貢獻者}}",
 	"badretype": "汝拍入其密碼𣍐蜀様。",
 	"userexists": "用戶名已經乞別人使去了。\n起動另外再起蜀萆名字。",
 	"loginerror": "登錄有綻",
@@ -636,8 +633,6 @@
 	"confirmemail_invalid": "確認碼無效。\n可能已經過期了。",
 	"confirmemail_needlogin": "汝著$1來確定汝其電子郵件地址。",
 	"confirmemail_loggedin": "汝其電批地址現在已經確定去了。",
-	"confirmemail_body": "有人（可能是汝）敆IP地址$1𡅏已經使茲蜀萆電子郵件地址來註冊蜀萆賬戶「$2」去了。\n\n卜想確認茲蜀萆賬戶當真是汝其，固加敆{{SITENAME}}激活電子郵件特點，許敆汝其瀏覽器𡅏拍開茲蜀萆鏈接：\n\n$3\n\n如果汝*無*註冊茲賬戶，單擊茲蜀萆鏈接來取消電子郵件確認：\n\n$5\n\n茲蜀萆確認代碼會敆$4時候過期。",
-	"deletedwhileediting": "<strong>警告：</strong>茲蜀頁敆汝編輯以前已經乞刪唻了！",
 	"confirm-purge-title": "刷新茲頁",
 	"confirm_purge_button": "好",
 	"confirm-purge-top": "卜想清除茲頁其缓存無？",

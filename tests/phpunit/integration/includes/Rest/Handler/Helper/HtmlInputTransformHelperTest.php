@@ -22,10 +22,10 @@ use MediaWiki\Rest\Handler\Helper\HtmlInputTransformHelper;
 use MediaWiki\Rest\Handler\Helper\ParsoidFormatHelper;
 use MediaWiki\Rest\HttpException;
 use MediaWiki\Rest\LocalizedHttpException;
-use MediaWiki\Rest\ResponseFactory;
 use MediaWiki\Revision\MutableRevisionRecord;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Revision\SlotRecord;
+use MediaWiki\Tests\Rest\RestTestTrait;
 use MediaWikiIntegrationTestCase;
 use PHPUnit\Framework\MockObject\MockObject;
 use Wikimedia\Bcp47Code\Bcp47Code;
@@ -33,6 +33,7 @@ use Wikimedia\Message\MessageValue;
 use Wikimedia\Parsoid\Core\ClientError;
 use Wikimedia\Parsoid\Core\HtmlPageBundle;
 use Wikimedia\Parsoid\Core\ResourceLimitExceededException;
+use Wikimedia\Parsoid\Mocks\MockSiteConfig;
 use Wikimedia\Parsoid\Parsoid;
 use Wikimedia\Parsoid\Utils\ContentUtils;
 use Wikimedia\Stats\StatsFactory;
@@ -42,6 +43,8 @@ use Wikimedia\Stats\StatsFactory;
  * @group Database
  */
 class HtmlInputTransformHelperTest extends MediaWikiIntegrationTestCase {
+	use RestTestTrait;
+
 	private const CACHE_EPOCH = '20001111010101';
 
 	protected function setUp(): void {
@@ -59,8 +62,8 @@ class HtmlInputTransformHelperTest extends MediaWikiIntegrationTestCase {
 		$factory = $this->createNoOpMock( HtmlTransformFactory::class, [ 'getHtmlToContentTransform' ] );
 
 		$factory->method( 'getHtmlToContentTransform' )->willReturnCallback(
-			function ( $html ) use ( $methodOverrides ) {
-				return $this->newHtmlToContentTransform( $html, $methodOverrides );
+			function ( $html, $page = null, $modifiedDataMw = null ) use ( $methodOverrides ) {
+				return $this->newHtmlToContentTransform( $html, $methodOverrides, $modifiedDataMw );
 			}
 		);
 
@@ -99,7 +102,7 @@ class HtmlInputTransformHelperTest extends MediaWikiIntegrationTestCase {
 			$this->getServiceContainer()->getParserOutputAccess(),
 			$this->getServiceContainer()->getPageStore(),
 			$this->getServiceContainer()->getRevisionLookup(),
-			$this->getServiceContainer()->getParsoidSiteConfig(),
+			$this->getServiceContainer()->getPageBundleParserOutputConverter(),
 			[], /* envOptions */
 			$page,
 			$body,
@@ -115,7 +118,7 @@ class HtmlInputTransformHelperTest extends MediaWikiIntegrationTestCase {
 
 	private static function getJsonFromFile( string $name ): array {
 		$text = self::getTextFromFile( $name );
-		return json_decode( $text, JSON_OBJECT_AS_ARRAY );
+		return json_decode( $text, true );
 	}
 
 	public static function provideRequests() {
@@ -679,7 +682,9 @@ class HtmlInputTransformHelperTest extends MediaWikiIntegrationTestCase {
 	}
 
 	private function createResponse() {
-		$responseFactory = new ResponseFactory( [ new TextFormatter( 'qqx' ) ] );
+		$responseFactory = $this->newResponseFactory( [
+			'textFormatters' => [ new TextFormatter( 'qqx' ) ],
+		] );
 		$response = $responseFactory->create();
 		return $response;
 	}
@@ -752,7 +757,16 @@ class HtmlInputTransformHelperTest extends MediaWikiIntegrationTestCase {
 		$originalContent = new WikitextContent( 'Goats are great!' );
 		$selserContext = new SelserContext( $unchangedPB, 0, $originalContent );
 
-		$unchangedPO = PageBundleParserOutputConverter::parserOutputFromPageBundle( $unchangedPB );
+		// Without a RevisionLookup or a LanguageFactory we might be
+		// missing some content in the <head> for full-document form,
+		// but most functionality will be present.
+		$pageBundleParserOutputConverter = new PageBundleParserOutputConverter(
+			new MockSiteConfig( [] ),
+			null,
+			null,
+		);
+		$unchangedPO = $pageBundleParserOutputConverter
+			->parserOutputFromPageBundle( $unchangedPB, isParsoidContent: true );
 
 		$renderID = new ParsoidRenderID( 0, 'testing' );
 
@@ -1189,11 +1203,16 @@ class HtmlInputTransformHelperTest extends MediaWikiIntegrationTestCase {
 		$this->newHelper( [], StatsFactory::newNull(), $page, $body, $params );
 	}
 
-	private function newHtmlToContentTransform( $html, $methodOverrides = [] ): HtmlToContentTransform {
+	private function newHtmlToContentTransform(
+		$html,
+		$methodOverrides = [],
+		?array $modifiedDataMw = null
+	): HtmlToContentTransform {
 		$transform = $this->getMockBuilder( HtmlToContentTransform::class )
 			->onlyMethods( array_keys( $methodOverrides ) )
 			->setConstructorArgs( [
 				$html,
+				$modifiedDataMw,
 				$this->getExistingTestPage(),
 				new Parsoid(
 					$this->getServiceContainer()->getParsoidSiteConfig(),
@@ -1202,7 +1221,8 @@ class HtmlInputTransformHelperTest extends MediaWikiIntegrationTestCase {
 				MainConfigSchema::getDefaultValue( MainConfigNames::ParsoidSettings ),
 				$this->getServiceContainer()->getParsoidSiteConfig(),
 				$this->getServiceContainer()->getParsoidPageConfigFactory(),
-				$this->getServiceContainer()->getContentHandlerFactory()
+				$this->getServiceContainer()->getContentHandlerFactory(),
+				$this->getServiceContainer()->getLanguageFactory()
 			] )
 			->getMock();
 

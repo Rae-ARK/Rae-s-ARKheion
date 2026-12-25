@@ -21,6 +21,7 @@ use MediaWiki\Request\FauxRequest;
 use MediaWiki\Request\ProxyLookup;
 use MediaWiki\Request\WebRequest;
 use MediaWiki\User\CentralId\CentralIdLookup;
+use MediaWiki\User\CentralId\LocalIdLookup;
 use MediaWiki\User\User;
 use MediaWiki\User\UserIdentity;
 use MediaWiki\User\UserNameUtils;
@@ -57,6 +58,7 @@ class SessionManager implements SessionManagerInterface {
 	private HookRunner $hookRunner;
 	private Config $config;
 	private CentralIdLookup $centralIdLookup;
+	private LocalIdLookup $localIdLookup;
 	private UrlUtils $urlUtils;
 	private UserNameUtils $userNameUtils;
 	private SessionStore $sessionStore;
@@ -105,6 +107,7 @@ class SessionManager implements SessionManagerInterface {
 		Config $config,
 		LoggerInterface $logger,
 		CentralIdLookup $centralIdLookup,
+		LocalIdLookup $localIdLookup,
 		HookContainer $hookContainer,
 		ObjectFactory $objectFactory,
 		ProxyLookup $proxyLookup,
@@ -115,6 +118,7 @@ class SessionManager implements SessionManagerInterface {
 		$this->config = $config;
 		$this->setLogger( $logger );
 		$this->centralIdLookup = $centralIdLookup;
+		$this->localIdLookup = $localIdLookup;
 		$this->setHookContainer( $hookContainer );
 		$this->objectFactory = $objectFactory;
 		$this->sessionStore = $sessionStore;
@@ -223,7 +227,7 @@ class SessionManager implements SessionManagerInterface {
 			$request = new FauxRequest;
 		}
 
-		$infos = [];
+		$infosByPriority = [];
 		foreach ( $this->getProviders() as $provider ) {
 			$info = $provider->newSessionInfo( $id );
 			if ( !$info ) {
@@ -245,24 +249,20 @@ class SessionManager implements SessionManagerInterface {
 					"$provider returned empty session info with id flagged unsafe"
 				);
 			}
-			$compare = $infos ? SessionInfo::compare( $infos[0], $info ) : -1;
-			if ( $compare > 0 ) {
-				continue;
-			}
-			if ( $compare === 0 ) {
-				$infos[] = $info;
-			} else {
-				$infos = [ $info ];
-			}
+			$infosByPriority[$info->getPriority()][] = $info;
 		}
 
-		// Make sure there's exactly one
+		if ( !$infosByPriority ) {
+			throw new \UnexpectedValueException( 'No provider could provide an empty session!' );
+		}
+
+		// Pick the highest-priority session info
+		krsort( $infosByPriority );
+		$infos = $infosByPriority[ array_key_first( $infosByPriority ) ];
 		if ( count( $infos ) > 1 ) {
 			throw new \UnexpectedValueException(
 				'Multiple empty sessions tied for top priority: ' . implode( ', ', $infos )
 			);
-		} elseif ( count( $infos ) < 1 ) {
-			throw new \UnexpectedValueException( 'No provider could provide an empty session!' );
 		}
 
 		return $this->getSessionFromInfo( $infos[0], $request );
@@ -372,6 +372,52 @@ class SessionManager implements SessionManagerInterface {
 	}
 
 	/**
+	 * Return a string that can be used to identify a user (e.g. in a JWT 'sub' field).
+	 *
+	 * The identifier has the form `mw:<scope>:<id>` for non-anonymous users, where <scope> is the
+	 * result of {@link getScope()} (note that the scope itself contains a `:` sign), and <id> is the
+	 * central ID. For users with no central ID (ie. locally existing but unattached accounts),
+	 * the local ID will be used with the LocalIdLookup scope. Anonymous users will get `mw:anon`.
+	 *
+	 * The identifier is unique for a given CentralIdLookup implementation (the same user always
+	 * yields the same identifier, and different users always yield different identifiers) other
+	 * than for anonymous users.
+	 */
+	public function getSubjectIdentifier( UserIdentity $user ): string {
+		// Use a fake scheme as a namespace, since the JWT spec says 'sub' should be an URI
+		// or a string that cannot be mistaken for an URI, and the first seems less hassle.
+		$scheme = 'mw:';
+		$scope = $this->centralIdLookup->getScope();
+
+		$centralIdOrFallback = null;
+		$userName = $this->userNameUtils->getCanonical( $user->getName() );
+		if ( $userName !== false ) {
+			$nameToId = [ $userName => 0 ];
+			[ $userName => $centralIdOrFallback ] = $this->centralIdLookup->lookupOwnedUserNames( $nameToId,
+				CentralIdLookup::AUDIENCE_RAW );
+			if ( !$centralIdOrFallback ) {
+				// Might be a freshly created account, fall back to primary.
+				[ $userName => $centralIdOrFallback ] = $this->centralIdLookup->lookupOwnedUserNames( $nameToId,
+					CentralIdLookup::AUDIENCE_RAW, IDBAccessObject::READ_LATEST );
+			}
+
+			if ( !$centralIdOrFallback ) {
+				// We passed the getCanonical check so $user is not anonymous; it must be an unattached account.
+				$scope = $this->localIdLookup->getScope();
+				[ $userName => $centralIdOrFallback ] = $this->localIdLookup->lookupOwnedUserNames( $nameToId,
+					CentralIdLookup::AUDIENCE_RAW );
+				if ( !$centralIdOrFallback ) {
+					[ $userName => $centralIdOrFallback ] = $this->localIdLookup->lookupOwnedUserNames( $nameToId,
+						CentralIdLookup::AUDIENCE_RAW, IDBAccessObject::READ_LATEST );
+				}
+			}
+		}
+
+		$userValue = $centralIdOrFallback ? "$scope:$centralIdOrFallback" : self::JWT_SUB_ANON;
+		return $scheme . $userValue;
+	}
+
+	/**
 	 * Return a set of key-value pairs applicable for use as claims in a JSON Web Token.
 	 *
 	 * This can be used to standardize some session credentials as JWTs. It is up to individual
@@ -395,35 +441,21 @@ class SessionManager implements SessionManagerInterface {
 	 * @see JwtCodec::create()
 	 */
 	public function getJwtData( UserIdentity $user ): array {
-		$centralId = null;
-		$userName = $this->userNameUtils->getCanonical( $user->getName() );
-		if ( $userName === false ) {
-			$user = null;
-		} else {
-			$nameToId = [ $userName => 0 ];
-			[ $userName => $centralId ] = $this->centralIdLookup->lookupOwnedUserNames( $nameToId,
-				CentralIdLookup::AUDIENCE_RAW );
-			if ( !$centralId ) {
-				[ $userName => $centralId ] = $this->centralIdLookup->lookupOwnedUserNames( $nameToId,
-					CentralIdLookup::AUDIENCE_RAW, IDBAccessObject::READ_LATEST );
-			}
-		}
-		// Use a fake scheme for 'sub' since the spec says it should be an URI or a string that
-		// cannot be mistaken for an URI, and the first seems less hassle
-		$scheme = 'mw:';
-		$userValue = $centralId
-			? $this->centralIdLookup->getScope() . ':' . $centralId
-			: self::JWT_SUB_ANON;
 		$jwtData = [
 			'iss' => $this->urlUtils->getCanonicalServer(),
-			'sub' => $scheme . $userValue,
+			'sub' => $this->getSubjectIdentifier( $user ),
 			// Omit 'exp', it depends on the provider.
 			// Omit 'nbf', no different from 'iat' and RFC 7519 doesn't require it.
 			'iat' => MWTimestamp::time(),
 			'jti' => base64_encode( random_bytes( 16 ) ),
 		];
 
+		$userName = $this->userNameUtils->getCanonical( $user->getName() );
+		if ( $userName === false ) {
+			$user = null;
+		}
 		$this->hookRunner->onGetSessionJwtData( $user, $jwtData );
+
 		return $jwtData;
 	}
 
@@ -582,23 +614,15 @@ class SessionManager implements SessionManagerInterface {
 	/**
 	 * Save all active sessions on shutdown
 	 *
-	 * @internal For use by PHPSessionHandler::install
+	 * @internal For use by Setup.php
 	 */
 	public function shutdown() {
 		if ( $this->allSessionBackends ) {
 			$this->logger->debug( 'Saving all sessions on shutdown' );
-			if ( session_id() !== '' ) {
-				// @codeCoverageIgnoreStart
-				session_write_close();
-			}
-			// @codeCoverageIgnoreEnd
 			foreach ( $this->allSessionBackends as $backend ) {
 				$backend->shutdown();
 			}
 		}
-
-		// Do any garbage collection if we have expired entries
-		$this->sessionStore->shutdown();
 	}
 
 	/**
@@ -609,7 +633,7 @@ class SessionManager implements SessionManagerInterface {
 	 */
 	private function getSessionInfoForRequest( WebRequest $request ) {
 		// Call all providers to fetch "the" session
-		$infos = [];
+		$infosByPriority = [];
 		foreach ( $this->getProviders() as $provider ) {
 			$info = $provider->provideSessionInfo( $request );
 			if ( !$info ) {
@@ -620,50 +644,42 @@ class SessionManager implements SessionManagerInterface {
 					"$provider returned session info for a different provider: $info"
 				);
 			}
-			$infos[] = $info;
+			$infosByPriority[$info->getPriority()][] = $info;
 		}
 
-		// Sort the SessionInfos. Then find the first one that can be
-		// successfully loaded, and then all the ones after it with the same
-		// priority.
-		usort( $infos, SessionInfo::compare( ... ) );
-		$retInfos = [];
-		while ( $infos ) {
-			$info = array_pop( $infos );
-			if ( $this->loadSessionInfoFromStore( $info, $request ) ) {
-				$retInfos[] = $info;
-				while ( $infos ) {
-					/** @var SessionInfo $info */
-					$info = array_pop( $infos );
-					if ( SessionInfo::compare( $retInfos[0], $info ) ) {
-						// We hit a lower priority, stop checking.
-						break;
-					}
-					if ( $this->loadSessionInfoFromStore( $info, $request ) ) {
-						// This is going to error out below, but we want to
-						// provide a complete list.
-						$retInfos[] = $info;
-					} else {
-						// Session load failed, so unpersist it from this request
-						$this->logUnpersist( $info, $request );
-						$info->getProvider()->unpersistSession( $request );
-					}
+		// Order by highest priority first
+		krsort( $infosByPriority );
+
+		// Find the highest-priority non-tied session info that can be loaded
+		$loadedInfos = [];
+		foreach ( $infosByPriority as $infos ) {
+			foreach ( $infos as $info ) {
+				if ( $this->loadSessionInfoFromStore( /*&*/$info, $request ) ) {
+					// This is the winner (unless another one with the same priority can also be loaded,
+					// in which case we will error out below).
+					$loadedInfos[] = $info;
+				} else {
+					// Session load failed, so unpersist it from this request.
+					$this->logUnpersist( $info, $request );
+					$info->getProvider()->unpersistSession( $request );
 				}
-			} else {
-				// Session load failed, so unpersist it from this request
-				$this->logUnpersist( $info, $request );
-				$info->getProvider()->unpersistSession( $request );
 			}
+			if ( count( $loadedInfos ) > 0 ) {
+				// We found the winner or a tie.
+				// In this case we don't attempt loading, or unpersist, lower-priority infos.
+				break;
+			}
+			// Otherwise, keep trying lower-priority session infos.
 		}
 
-		if ( count( $retInfos ) > 1 ) {
+		if ( count( $loadedInfos ) > 1 ) {
 			throw new SessionOverflowException(
-				$retInfos,
-				'Multiple sessions for this request tied for top priority: ' . implode( ', ', $retInfos )
+				$loadedInfos,
+				'Multiple sessions for this request tied for top priority: ' . implode( ', ', $loadedInfos )
 			);
 		}
 
-		return $retInfos[0] ?? null;
+		return $loadedInfos[0] ?? null;
 	}
 
 	/**
@@ -1071,19 +1087,6 @@ class SessionManager implements SessionManagerInterface {
 		return $id;
 	}
 
-	/**
-	 * Call setters on a PHPSessionHandler
-	 *
-	 * @internal Use PhpSessionHandler::install() instead.
-	 * @param PHPSessionHandler $handler
-	 */
-	public function setupPHPSessionHandler( PHPSessionHandler $handler ) {
-		$handler->setManager(
-			$this,
-			$this->logger
-		);
-	}
-
 	private function logUnpersist( SessionInfo $info, WebRequest $request ) {
 		$logData = [
 			'id' => $info->getId(),
@@ -1215,18 +1218,21 @@ class SessionManager implements SessionManagerInterface {
 		array $data,
 		string $level = LogLevel::INFO
 	): void {
-		$user = ( !$info->getUserInfo() || $info->getUserInfo()->isAnon() )
+		$userName = ( !$info->getUserInfo() || $info->getUserInfo()->isAnon() )
 			? '<anon>'
 			: $info->getUserInfo()->getName();
+		// TODO remove clientip/userAgent in favor of clientIp/ua in the security context
 		LoggerFactory::getInstance( 'session-sampled' )->log( $level, 'Session store: {action} for {reason}', $data + [
 				'action' => $data['type'],
 				'reason' => $data['reason'],
 				'id' => $info->getId(),
 				'provider' => $info->getProvider() ? get_class( $info->getProvider() ) : 'null',
-				'user' => $user,
+				'user' => $userName,
 				'clientip' => $request->getIP(),
 				'userAgent' => $request->getHeader( 'user-agent' ),
-			] );
+			// do not pass the user, it might not be safe to use yet, and we only really care
+			// about the request attributes here
+			] + $request->getSecurityLogContext() );
 	}
 
 	// endregion -- end of Internal methods

@@ -548,7 +548,7 @@ abstract class Maintenance {
 		// Instead, throw an exception that will still cause the relevant test to fail if the ::fatalError
 		// call was not expected.
 		if ( defined( 'MW_PHPUNIT_TEST' ) && $this->isTesting ) {
-			throw new MaintenanceFatalError( $exitCode );
+			throw new MaintenanceFatalError( (string)$msg, $exitCode );
 		} else {
 			exit( $exitCode );
 		}
@@ -658,10 +658,7 @@ abstract class Maintenance {
 	 * @return Config
 	 */
 	public function getConfig() {
-		if ( $this->config === null ) {
-			$this->config = $this->getServiceContainer()->getMainConfig();
-		}
-
+		$this->config ??= $this->getServiceContainer()->getMainConfig();
 		return $this->config;
 	}
 
@@ -934,8 +931,8 @@ abstract class Maintenance {
 	public function finalSetup( SettingsBuilder $settingsBuilder ) {
 		$config = $settingsBuilder->getConfig();
 		$overrides = [];
-		$overrides['DBadminuser'] = $config->get( MainConfigNames::DBadminuser );
-		$overrides['DBadminpassword'] = $config->get( MainConfigNames::DBadminpassword );
+		$overrides[MainConfigNames::DBadminuser] = $config->get( MainConfigNames::DBadminuser );
+		$overrides[MainConfigNames::DBadminpassword] = $config->get( MainConfigNames::DBadminpassword );
 
 		# Turn off output buffering again, it might have been turned on in the settings files
 		if ( ob_get_level() ) {
@@ -944,36 +941,36 @@ abstract class Maintenance {
 
 		# Override $wgServer
 		if ( $this->hasOption( 'server' ) ) {
-			$overrides['Server'] = $this->getOption( 'server', $config->get( MainConfigNames::Server ) );
+			$overrides[MainConfigNames::Server] = $this->getOption( 'server', $config->get( MainConfigNames::Server ) );
 		}
 
 		# If these were passed, use them
 		if ( $this->mDbUser ) {
-			$overrides['DBadminuser'] = $this->mDbUser;
+			$overrides[MainConfigNames::DBadminuser] = $this->mDbUser;
 		}
 		if ( $this->mDbPass ) {
-			$overrides['DBadminpassword'] = $this->mDbPass;
+			$overrides[MainConfigNames::DBadminpassword] = $this->mDbPass;
 		}
 
-		if ( $this->getDbType() == self::DB_ADMIN && isset( $overrides[ 'DBadminuser' ] ) ) {
-			$overrides['DBuser'] = $overrides[ 'DBadminuser' ];
-			$overrides['DBpassword'] = $overrides[ 'DBadminpassword' ];
+		if ( $this->getDbType() == self::DB_ADMIN && isset( $overrides[MainConfigNames::DBadminuser] ) ) {
+			$overrides[MainConfigNames::DBuser] = $overrides[MainConfigNames::DBadminuser];
+			$overrides[MainConfigNames::DBpassword] = $overrides[MainConfigNames::DBadminpassword];
 
 			/** @var array $dbServers */
 			$dbServers = $config->get( MainConfigNames::DBservers );
 			if ( $dbServers ) {
 				foreach ( $dbServers as $i => $server ) {
-					$dbServers[$i]['user'] = $overrides['DBuser'];
-					$dbServers[$i]['password'] = $overrides['DBpassword'];
+					$dbServers[$i]['user'] = $overrides[MainConfigNames::DBuser];
+					$dbServers[$i]['password'] = $overrides[MainConfigNames::DBpassword];
 				}
-				$overrides['DBservers'] = $dbServers;
+				$overrides[MainConfigNames::DBservers] = $dbServers;
 			}
 
 			$lbFactoryConf = $config->get( MainConfigNames::LBFactoryConf );
 			if ( isset( $lbFactoryConf['serverTemplate'] ) ) {
-				$lbFactoryConf['serverTemplate']['user'] = $overrides['DBuser'];
-				$lbFactoryConf['serverTemplate']['password'] = $overrides['DBpassword'];
-				$overrides['LBFactoryConf'] = $lbFactoryConf;
+				$lbFactoryConf['serverTemplate']['user'] = $overrides[MainConfigNames::DBuser];
+				$lbFactoryConf['serverTemplate']['password'] = $overrides[MainConfigNames::DBpassword];
+				$overrides[MainConfigNames::LBFactoryConf] = $lbFactoryConf;
 			}
 
 			// TODO: once MediaWikiServices::getInstance() starts throwing exceptions
@@ -990,8 +987,8 @@ abstract class Maintenance {
 
 		$this->afterFinalSetup();
 
-		$overrides['ShowExceptionDetails'] = true;
-		$overrides['ShowHostname'] = true;
+		$overrides[MainConfigNames::ShowExceptionDetails] = true;
+		$overrides[MainConfigNames::ShowHostnames] = true;
 
 		ini_set( 'max_execution_time', '0' );
 		$settingsBuilder->putConfigValues( $overrides );
@@ -1124,6 +1121,18 @@ abstract class Maintenance {
 	 */
 	protected function getReplicaDB( string|false $virtualDomain = false ): IReadableDatabase {
 		return $this->getLBFactory()->getReplicaDatabase( $virtualDomain );
+	}
+
+	/**
+	 * Get a replica connection meant for slow, long-running or analytics-style
+	 * queries (the "vslow" query group, which also covers "dump").
+	 *
+	 * @param string|false $virtualDomain
+	 * @return IReadableDatabase
+	 * @since 1.47
+	 */
+	protected function getAnalyticsReplica( string|false $virtualDomain = false ): IReadableDatabase {
+		return $this->getLBFactory()->getReplicaDatabase( $virtualDomain, 'vslow' );
 	}
 
 	/**

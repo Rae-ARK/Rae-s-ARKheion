@@ -99,7 +99,7 @@ $namespaceNames = [
 /**
  * Array of namespace aliases, mapping from name to NS_xxx index.
  *
- * Note that 'namespaceAliases' is a mergable language attribute,
+ * Note that 'namespaceAliases' is a mergeable language attribute,
  * which means it is combined with other languages in the fallback chain.
  */
 $namespaceAliases = [
@@ -241,6 +241,9 @@ $magicWords = [
 	'canonicalurl'            => [ 0, 'CANONICALURL:' ],
 	'canonicalurle'           => [ 0, 'CANONICALURLE:' ],
 	'cascadingsources'        => [ 1, 'CASCADINGSOURCES' ],
+	'categorysort'            => [ 1, 'CATEGORYSORT:' ],
+	'categorysort_rtimestamp' => [ 0, 'RTIMESTAMP' ],
+	'categorysort_timestamp'  => [ 0, 'TIMESTAMP' ],
 	'contentlanguage'         => [ 1, 'CONTENTLANGUAGE', 'CONTENTLANG' ],
 	'contentmodel'            => [ 1, '#contentmodel' ],
 	'contentmodel_canonical'  => [ 1, 'canonical' ],
@@ -268,6 +271,7 @@ $magicWords = [
 	'displaytitle'            => [ 1, 'DISPLAYTITLE' ],
 	'displaytitle_noerror'    => [ 0, 'noerror' ],
 	'displaytitle_noreplace'  => [ 0, 'noreplace' ],
+	'expectshortpage'         => [ 1, '__EXPECTSHORTPAGE__', ],
 	'expectunusedcategory'    => [ 1, '__EXPECTUNUSEDCATEGORY__', ],
 	'expectunusedtemplate'    => [ 1, '__EXPECTUNUSEDTEMPLATE__', ],
 	'filepath'                => [ 0, 'FILEPATH:' ],
@@ -444,7 +448,7 @@ $specialPageAliases = [
 	'ChangeContentModel'         => [ 'ChangeContentModel' ],
 	'ChangeCredentials'          => [ 'ChangeCredentials' ],
 	'ChangeEmail'                => [ 'ChangeEmail' ],
-	'ChangePassword'             => [ 'ChangePassword', 'ResetPass', 'ResetPassword' ],
+	'ChangePassword'             => [ 'ChangePassword' ],
 	'ComparePages'               => [ 'ComparePages' ],
 	'Confirmemail'               => [ 'ConfirmEmail' ],
 	'Contribute'                 => [ 'Contribute' ],
@@ -498,7 +502,7 @@ $specialPageAliases = [
 	'Mute'                       => [ 'Mute', 'MuteUser' ],
 	'Mycontributions'            => [ 'MyContributions', 'MyContribs' ],
 	'MyLanguage'                 => [ 'MyLanguage' ],
-	'Mylog'                      => [ 'MyLog' ],
+	'Mylog'                      => [ 'MyLog', 'MyLogs' ],
 	'Mypage'                     => [ 'MyPage' ],
 	'Mytalk'                     => [ 'MyTalk' ],
 	'Myuploads'                  => [ 'MyUploads', 'MyFiles' ],
@@ -512,7 +516,7 @@ $specialPageAliases = [
 	'PageLanguage'               => [ 'PageLanguage' ],
 	'PagesWithProp'              => [ 'PagesWithProp', 'Pageswithprop', 'PagesByProp', 'Pagesbyprop' ],
 	'PasswordPolicies'           => [ 'PasswordPolicies' ],
-	'PasswordReset'              => [ 'PasswordReset' ],
+	'PasswordReset'              => [ 'PasswordReset', 'ResetPass', 'ResetPassword' ],
 	'PermanentLink'              => [ 'PermanentLink', 'PermaLink' ],
 	'Preferences'                => [ 'Preferences', 'Prefs' ],
 	'Prefixindex'                => [ 'PrefixIndex' ],

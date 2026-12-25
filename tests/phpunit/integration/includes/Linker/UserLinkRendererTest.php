@@ -7,6 +7,7 @@ use MediaWiki\DAO\WikiAwareEntity;
 use MediaWiki\Linker\UserLinkRenderer;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Output\OutputPage;
+use MediaWiki\Site\HashSiteStore;
 use MediaWiki\Tests\Site\TestSites;
 use MediaWiki\Tests\Unit\FakeQqxMessageLocalizer;
 use MediaWiki\Tests\User\TempUser\TempUserTestTrait;
@@ -40,6 +41,7 @@ class UserLinkRendererTest extends MediaWikiLangTestCase {
 
 		$conf = new SiteConfiguration();
 		$conf->suffixes = [ 'wiki' ];
+		$conf->wikis = [ WikiMap::getCurrentWikiId(), 'externalwiki' ];
 		$conf->settings = [
 			'wgServer' => [
 				WikiMap::getCurrentWikiId() => 'http://local.wiki.org',
@@ -59,7 +61,7 @@ class UserLinkRendererTest extends MediaWikiLangTestCase {
 			],
 		] );
 
-		TestSites::insertIntoDb();
+		$this->setService( 'SiteLookup', new HashSiteStore( TestSites::getSites() ) );
 
 		$this->enableAutoCreateTempUser();
 
@@ -72,7 +74,7 @@ class UserLinkRendererTest extends MediaWikiLangTestCase {
 		$this->context->method( 'getOutput' )
 			->willReturn( $this->outputPage );
 		$this->context->method( 'msg' )
-			->willReturnCallback( [ $messageLocalizer, 'msg' ] );
+			->willReturnCallback( $messageLocalizer->msg( ... ) );
 
 		$this->tempUserDetailsLookup = $this->createMock( TempUserDetailsLookup::class );
 		$this->userIdentityLookup = $this->createMock( UserIdentityLookup::class );

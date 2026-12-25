@@ -165,7 +165,7 @@ class LinksUpdate extends DataUpdate implements TransactionRoundAwareUpdate {
 		if ( $this->ticket ) {
 			// Make sure all links update threads see the changes of each other.
 			// This handles the case when updates have to batched into several COMMITs.
-			$scopedLock = self::acquirePageLock( $this->getDB(), $this->mId );
+			$scopedLock = self::acquirePageLock( $this->mId );
 			if ( !$scopedLock ) {
 				throw new RuntimeException( "Could not acquire lock for page ID '{$this->mId}'." );
 			}
@@ -189,14 +189,13 @@ class LinksUpdate extends DataUpdate implements TransactionRoundAwareUpdate {
 	/**
 	 * Acquire a session-level lock for performing link table updates for a page on a DB
 	 *
-	 * @param IDatabase $dbw
 	 * @param int $pageId
 	 * @param string $why One of (job, atomicity)
-	 * @since 1.27
+	 * @internal
 	 */
 	#[\NoDiscard]
-	public static function acquirePageLock( IDatabase $dbw, $pageId, $why = 'atomicity' ): ?ScopedCallback {
-		$key = "{$dbw->getDomainID()}:LinksUpdate:$why:pageid:$pageId"; // per-wiki
+	public static function acquirePageLock( $pageId, $why = 'atomicity' ): ?ScopedCallback {
+		$key = "LinksUpdate:$why:pageid:$pageId";
 		$lockManager = MediaWikiServices::getInstance()->getLockManager();
 		$unlocker = $lockManager->scopedLock( $key, 1 );
 		if ( !$unlocker ) {
@@ -395,30 +394,6 @@ class LinksUpdate extends DataUpdate implements TransactionRoundAwareUpdate {
 	}
 
 	/**
-	 * Fetch page links added by this LinksUpdate.  Only available after the update is complete.
-	 *
-	 * @since 1.22
-	 * @deprecated since 1.38 use getPageReferenceIterator() or getPageReferenceArray(), hard-deprecated since 1.43
-	 * @return Title[] Array of Titles
-	 */
-	public function getAddedLinks() {
-		wfDeprecated( __METHOD__, '1.43' );
-		return $this->getPageLinksTable()->getTitleArray( LinksTable::INSERTED );
-	}
-
-	/**
-	 * Fetch page links removed by this LinksUpdate.  Only available after the update is complete.
-	 *
-	 * @since 1.22
-	 * @deprecated since 1.38 use getPageReferenceIterator() or getPageReferenceArray(), hard-deprecated since 1.43
-	 * @return Title[] Array of Titles
-	 */
-	public function getRemovedLinks() {
-		wfDeprecated( __METHOD__, '1.43' );
-		return $this->getPageLinksTable()->getTitleArray( LinksTable::DELETED );
-	}
-
-	/**
 	 * Fetch external links added by this LinksUpdate. Only available after
 	 * the update is complete.
 	 * @since 1.33
@@ -442,7 +417,7 @@ class LinksUpdate extends DataUpdate implements TransactionRoundAwareUpdate {
 	 * Fetch page properties added by this LinksUpdate.
 	 * Only available after the update is complete.
 	 * @since 1.28
-	 * @return null|array
+	 * @return array<string,string>
 	 */
 	public function getAddedProperties() {
 		return $this->getPagePropsTable()->getAssocArray( LinksTable::INSERTED );
@@ -452,7 +427,7 @@ class LinksUpdate extends DataUpdate implements TransactionRoundAwareUpdate {
 	 * Fetch page properties removed by this LinksUpdate.
 	 * Only available after the update is complete.
 	 * @since 1.28
-	 * @return null|array
+	 * @return array<string,string>
 	 */
 	public function getRemovedProperties() {
 		return $this->getPagePropsTable()->getAssocArray( LinksTable::DELETED );
@@ -471,7 +446,6 @@ class LinksUpdate extends DataUpdate implements TransactionRoundAwareUpdate {
 	 *   - LinksTable::OLD: The old set of links, loaded before the update
 	 *   - LinksTable::NEW: The new set of links from the ParserOutput
 	 * @return iterable<PageReferenceValue>
-	 * @phan-return \Traversable
 	 */
 	public function getPageReferenceIterator( $tableName, $setType ) {
 		$table = $this->tableFactory->get( $tableName );
@@ -518,10 +492,7 @@ class LinksUpdate extends DataUpdate implements TransactionRoundAwareUpdate {
 	 * @return IDatabase
 	 */
 	protected function getDB() {
-		if ( !$this->db ) {
-			$this->db = $this->dbProvider->getPrimaryDatabase();
-		}
-
+		$this->db ??= $this->dbProvider->getPrimaryDatabase();
 		return $this->db;
 	}
 

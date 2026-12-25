@@ -46,6 +46,14 @@ module.exports = exports = defineStore( 'block', () => {
 		.filter( Boolean )
 	);
 	/**
+	 * Text typed into the pages field that was not chosen from the suggestions.
+	 * It is not part of the block, so the form is not submitted while there is
+	 * any (T442411). This is set by the PagesField component.
+	 *
+	 * @type {Ref<string>}
+	 */
+	const pagesInput = ref( '' );
+	/**
 	 * The namespaces to restrict the partial block to.
 	 *
 	 * @type {Ref<number[]>}
@@ -55,6 +63,24 @@ module.exports = exports = defineStore( 'block', () => {
 		.filter( Boolean )
 		.map( Number )
 	);
+	/**
+	 * The namespaces in which the target is blocked from creating pages.
+	 *
+	 * @type {Ref<number[]>}
+	 */
+	const createPageNamespaces = ref( ( mw.config.get( 'blockCreatePageNamespaceRestrictions' ) || '' )
+		.split( '\n' )
+		.filter( Boolean )
+		.map( Number )
+	);
+	/**
+	 * Text typed into the namespaces fields that was not chosen from the
+	 * suggestions. Like pagesInput, the form is not submitted while there is any.
+	 *
+	 * @type {Ref<string>}
+	 */
+	const namespacesInput = ref( '' );
+	const createPageNamespacesInput = ref( '' );
 	/**
 	 * Actions to apply the partial block to,
 	 * i.e. `ipb-action-create`, `ipb-action-move`, `ipb-action-upload`.
@@ -116,6 +142,19 @@ module.exports = exports = defineStore( 'block', () => {
 	 * @type {Ref<boolean>}
 	 */
 	const hideUser = ref( additionalDetails.includes( 'wpHideUser' ) );
+	/**
+	 * Whether to defer the block until the target attempts an action that it prevents.
+	 * Until then, the block is not enforced, and is hidden from the target.
+	 *
+	 * @type {Ref<boolean>}
+	 */
+	const deferred = ref( additionalDetails.includes( 'wpDeferred' ) );
+	/**
+	 * Whether the block being edited was deferred when it was loaded.
+	 *
+	 * @type {Ref<boolean>}
+	 */
+	const loadedBlockDeferred = ref( false );
 	/**
 	 * Whether to watch the target's user page and talk page.
 	 *
@@ -244,6 +283,33 @@ module.exports = exports = defineStore( 'block', () => {
 			mw.util.isInfinity( expiry.value );
 	} );
 	/**
+	 * Controls visibility of the 'Defer block' checkbox. True when the user has the
+	 * deferredblock right and multiblocks are enabled (this is passed from PHP),
+	 * and the target is not an IP address or range.
+	 *
+	 * @type {ComputedRef<boolean>}
+	 */
+	const deferredVisible = computed(
+		() => !!mw.config.get( 'blockDeferredVisible' ) &&
+			!mw.util.isIPAddress( targetUser.value, true )
+	);
+	/**
+	 * Whether the 'Defer block' checkbox is disabled. A block that is already
+	 * in effect cannot be deferred.
+	 *
+	 * @type {ComputedRef<boolean>}
+	 */
+	const deferredDisabled = computed( () => !!blockId.value && !loadedBlockDeferred.value );
+	/**
+	 * Whether to warn that the block being edited will take effect immediately,
+	 * because it will not be deferred anymore.
+	 *
+	 * @type {ComputedRef<boolean>}
+	 */
+	const undeferWarningVisible = computed(
+		() => !!blockId.value && loadedBlockDeferred.value && !deferred.value
+	);
+	/**
 	 * Whether the 'Editing own talk page' checkbox is visible.
 	 */
 	const disableUTEditVisible = computed( () => {
@@ -344,6 +410,7 @@ module.exports = exports = defineStore( 'block', () => {
 		type.value = blockData.partial ? 'partial' : 'sitewide';
 		pages.value = ( blockData.restrictions.pages || [] ).map( ( i ) => i.title );
 		namespaces.value = blockData.restrictions.namespaces || [];
+		createPageNamespaces.value = blockData.restrictions.createpagenamespaces || [];
 		expiry.value = blockData.expiry;
 		partialOptions.value = ( blockData.restrictions.actions || [] ).map( ( i ) => 'ipb-action-' + i );
 		reason.value = blockData.reason;
@@ -352,6 +419,8 @@ module.exports = exports = defineStore( 'block', () => {
 		disableUTEdit.value = !blockData.allowusertalk;
 		hardBlock.value = !blockData.anononly;
 		hideUser.value = blockData.hidden;
+		deferred.value = !!blockData.deferred;
+		loadedBlockDeferred.value = !!blockData.deferred;
 		autoBlock.value = blockData.autoblock;
 		// We do not need to set watchUser as its state is never loaded from a block.
 	}
@@ -376,7 +445,11 @@ module.exports = exports = defineStore( 'block', () => {
 		blockId.value = null;
 		type.value = 'sitewide';
 		pages.value = [];
+		pagesInput.value = '';
 		namespaces.value = [];
+		namespacesInput.value = '';
+		createPageNamespaces.value = [];
+		createPageNamespacesInput.value = '';
 		partialOptions.value = [];
 		expiry.value = '';
 		reason.value = '';
@@ -385,6 +458,8 @@ module.exports = exports = defineStore( 'block', () => {
 		disableUTEdit.value = false;
 		autoBlock.value = true;
 		hideUser.value = false;
+		deferred.value = false;
+		loadedBlockDeferred.value = false;
 		watchUser.value = false;
 		hardBlock.value = false;
 		// Other refs
@@ -402,6 +477,7 @@ module.exports = exports = defineStore( 'block', () => {
 	 */
 	function resetFormInternal() {
 		blockId.value = null;
+		loadedBlockDeferred.value = false;
 		formErrors.value = [];
 		formSubmitted.value = false;
 		formVisible.value = false;
@@ -457,6 +533,9 @@ module.exports = exports = defineStore( 'block', () => {
 			if ( namespaces.value.length ) {
 				params.namespacerestrictions = namespaces.value.join( '|' );
 			}
+			if ( createPageNamespaces.value.length ) {
+				params.createpagenamespacerestrictions = createPageNamespaces.value.join( '|' );
+			}
 		}
 
 		if ( createAccount.value ) {
@@ -477,6 +556,10 @@ module.exports = exports = defineStore( 'block', () => {
 
 		if ( hideUserVisible.value && hideUser.value ) {
 			params.hidename = 1;
+		}
+
+		if ( deferredVisible.value && deferred.value ) {
+			params.deferred = 1;
 		}
 
 		if ( watchUser.value ) {
@@ -525,11 +608,12 @@ module.exports = exports = defineStore( 'block', () => {
 	 * by target user to consolidate API requests across multiple BlockLog components.
 	 * The cache is cleared when the target user changes by a watcher in the store.
 	 *
-	 * @param {string} blockLogType Which data to fetch. One of 'recent', 'active', or 'suppress'.
+	 * @param {string} blockLogType Which data to fetch. One of 'recent', 'active', 'suppress'
+	 *   or 'deferredblock'.
 	 * @return {Promise|jQuery.Promise}
 	 */
 	function getBlockLogData( blockLogType ) {
-		if ( blockLogPromise && blockLogType !== 'suppress' ) {
+		if ( blockLogPromise && blockLogType !== 'suppress' && blockLogType !== 'deferredblock' ) {
 			// Serve block log data from cache if available.
 			return blockLogPromise;
 		}
@@ -553,6 +637,11 @@ module.exports = exports = defineStore( 'block', () => {
 			params.leaction = 'suppress/reblock';
 			localPromises.push( pushPromise( api.get( params ) ) );
 			return Promise.all( localPromises );
+		}
+
+		if ( blockLogType === 'deferredblock' ) {
+			params.letype = 'deferredblock';
+			return Promise.all( [ pushPromise( api.get( params ) ) ] );
 		}
 
 		// Cache miss for block log data.
@@ -649,7 +738,11 @@ module.exports = exports = defineStore( 'block', () => {
 		expiry,
 		partialOptions,
 		pages,
+		pagesInput,
 		namespaces,
+		namespacesInput,
+		createPageNamespaces,
+		createPageNamespacesInput,
 		reason,
 		createAccount,
 		disableEmail,
@@ -658,6 +751,10 @@ module.exports = exports = defineStore( 'block', () => {
 		autoBlock,
 		hideUser,
 		hideUserVisible,
+		deferred,
+		deferredVisible,
+		deferredDisabled,
+		undeferWarningVisible,
 		watchUser,
 		hardBlock,
 		confirmationMessage,

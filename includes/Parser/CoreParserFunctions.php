@@ -70,7 +70,7 @@ class CoreParserFunctions {
 			'localurl', 'localurle', 'fullurl', 'fullurle', 'canonicalurl',
 			'canonicalurle', 'formatnum', 'grammar', 'gender', 'plural', 'formal',
 			'bidi', 'numberingroup', 'language',
-			'padleft', 'padright', 'anchorencode', 'defaultsort', 'filepath',
+			'padleft', 'padright', 'anchorencode', 'defaultsort', 'categorysort', 'filepath',
 			'pagesincategory', 'pagesize', 'protectionlevel', 'protectionexpiry',
 			# The following are the "parser function" forms of magic
 			# variables defined in CoreMagicVariables.  The no-args form will
@@ -618,7 +618,25 @@ class CoreParserFunctions {
 		) {
 			$old = $parser->getOutput()->getPageProperty( 'displaytitle' );
 			if ( $old === null || $arg !== 'displaytitle_noreplace' ) {
-				$parser->getOutput()->setDisplayTitle( $text );
+				// T314399: try to split the namespace out of the
+				// user-supplied title so skins can style it separately
+				[ $nsText, $nsSeparator, $mainText ] =
+					$parser->splitDisplayTitle( new HtmlArmor( $text ) );
+				// The split may not be successful, so the legacy combined
+				// title is still $text exactly.
+				$parser->getOutput()->setDisplayTitleParts(
+					$nsText, $nsSeparator, $mainText, new HtmlArmor( $text )
+				);
+				// T316424: the 'displaytitle' page property is also the
+				// unsplit user-supplied title $text.
+				$parser->getOutput()->setUnsortedPageProperty( 'displaytitle', $text );
+			}
+			if ( $arg === 'displaytitle_noreplace' ) {
+				// Using `noreplace` adds a dependency between different
+				// regions of the page and is incompatible w/ selective update
+				$parser->getOutput()->setOutputFlag(
+					ParserOutputFlags::PREVENT_SELECTIVE_UPDATE
+				);
 			}
 			if ( $old !== null && $old !== $text && !$arg ) {
 
@@ -636,7 +654,6 @@ class CoreParserFunctions {
 		} else {
 			$parser->getOutput()->addWarningMsg(
 				'restricted-displaytitle',
-				// Message should be parsed, but this param should only be escaped.
 				wfEscapeWikiText( $filteredText )
 			);
 			$parser->addTrackingCategory( 'restricted-displaytitle-ignored' );
@@ -1035,7 +1052,7 @@ class CoreParserFunctions {
 		if ( $t === null || !$t->canHaveTalkPage() ) {
 			return '';
 		}
-		return wfEscapeWikiText( $t->getTalkPageIfDefined()->getPrefixedText() ?? '' );
+		return wfEscapeWikiText( $t->getTalkPageIfDefined()->getPrefixedText() );
 	}
 
 	/**
@@ -1435,6 +1452,47 @@ class CoreParserFunctions {
 				)->text() .
 				'</span>';
 		}
+	}
+
+	/**
+	 * Set the default ordering used when listing the members of a category.
+	 *
+	 * Usage: {{CATEGORYSORT:TIMESTAMP}} or {{CATEGORYSORT:RTIMESTAMP}} on a
+	 * category page. TIMESTAMP orders members by the time they were added to
+	 * the category, oldest first; RTIMESTAMP does the same with the most
+	 * recently added members first. Readers can still override this with the
+	 * 'cldsort' and 'cldorder' request parameters.
+	 *
+	 * @since 1.47
+	 * @param Parser $parser
+	 * @param string $text The sort mode, either "TIMESTAMP" or "RTIMESTAMP" (in en)
+	 * @return string
+	 */
+	public static function categorysort( $parser, $text = '' ) {
+		static $magicWords = null;
+		if ( $magicWords === null ) {
+			$magicWords = $parser->getMagicWordFactory()->newArray(
+				[ 'categorysort_timestamp', 'categorysort_rtimestamp' ] );
+		}
+		$text = trim( $text );
+		$arg = $magicWords->matchStartToEnd( $text );
+
+		if ( $arg === 'categorysort_timestamp' ) {
+			$parser->getOutput()->setPageProperty( 'categorysort', 'timestamp' );
+			return '';
+		}
+		if ( $arg === 'categorysort_rtimestamp' ) {
+			$parser->getOutput()->setPageProperty( 'categorysort', 'rtimestamp' );
+			return '';
+		}
+
+		$converter = $parser->getTargetLanguageConverter();
+		return '<span class="error">' .
+			$parser->msg( 'categorysort-invalid',
+				// Message should be parsed, but this param should only be escaped.
+				$converter->markNoConversion( wfEscapeWikiText( $text ) )
+			)->text() .
+			'</span>';
 	}
 
 	/**
@@ -2057,7 +2115,7 @@ class CoreParserFunctions {
 						# strip markers behind for embedded extension tags.
 						$parser->recursiveTagParseFully( $linkText )
 					);
-					$displayText = new HTMLArmor( $linkText );
+					$displayText = new HtmlArmor( $linkText );
 				}
 				$parser->getOutput()->addInterwikiLink( $target );
 				return [

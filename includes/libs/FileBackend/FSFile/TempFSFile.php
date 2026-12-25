@@ -30,7 +30,7 @@ class TempFSFile extends FSFile {
 	 * A WeakMap where the key is an object which depends on the file, and the
 	 * value is a TempFSFile responsible for deleting the file. This keeps each
 	 * TempFSFile alive until all associated objects have been destroyed.
-	 * @var WeakMap|null
+	 * @var WeakMap<object,self>|null
 	 */
 	private static $references;
 
@@ -73,11 +73,15 @@ class TempFSFile extends FSFile {
 	 * @throws RuntimeException if no writable temporary directory can be found
 	 */
 	public static function getUsableTempDirectory() {
-		$tmpDir = array_map( 'getenv', [ 'TMPDIR', 'TMP', 'TEMP' ] );
-		$tmpDir[] = sys_get_temp_dir();
-		$tmpDir[] = ini_get( 'upload_tmp_dir' );
+		$tmpDir = [
+			getenv( 'TMPDIR' ),
+			getenv( 'TMP' ),
+			getenv( 'TEMP' ),
+			sys_get_temp_dir(),
+			ini_get( 'upload_tmp_dir' )
+		];
 		foreach ( $tmpDir as $tmp ) {
-			if ( $tmp != '' && is_dir( $tmp ) && is_writable( $tmp ) ) {
+			if ( $tmp !== false && $tmp !== '' && is_dir( $tmp ) && is_writable( $tmp ) ) {
 				return $tmp;
 			}
 		}
@@ -111,9 +115,7 @@ class TempFSFile extends FSFile {
 	public function bind( $object ) {
 		if ( is_object( $object ) ) {
 			// Use a WeakMap to avoid dynamic property creation (T324894)
-			if ( self::$references === null ) {
-				self::$references = new WeakMap;
-			}
+			self::$references ??= new WeakMap();
 			self::$references[$object] = $this;
 		}
 

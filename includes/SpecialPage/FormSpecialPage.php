@@ -12,6 +12,7 @@ namespace MediaWiki\SpecialPage;
 use MediaWiki\Context\DerivativeContext;
 use MediaWiki\Exception\UserBlockedError;
 use MediaWiki\HTMLForm\HTMLForm;
+use MediaWiki\MediaWikiServices;
 use MediaWiki\Request\DerivativeRequest;
 use MediaWiki\Status\Status;
 use MediaWiki\User\User;
@@ -160,7 +161,7 @@ abstract class FormSpecialPage extends SpecialPage {
 	 * @param HTMLForm|null $form
 	 * @suppress PhanCommentParamWithoutRealParam Many implementations don't have $form
 	 * @return bool|string|array|Status As documented for HTMLForm::trySubmit.
-	 * @phpcs:enable MediaWiki.Commenting.FunctionComment.ExtraParamComment
+	 * @phpcs:enable
 	 */
 	abstract public function onSubmit( array $data /* HTMLForm $form = null */ );
 
@@ -184,11 +185,6 @@ abstract class FormSpecialPage extends SpecialPage {
 
 		// This will throw exceptions if there's a problem
 		$this->checkExecutePermissions( $this->getUser() );
-
-		$securityLevel = $this->getLoginSecurityLevel();
-		if ( $securityLevel !== false && !$this->checkLoginSecurityLevel( $securityLevel ) ) {
-			return;
-		}
 
 		$form = $this->getForm();
 		// GET forms can be set as includable
@@ -238,8 +234,13 @@ abstract class FormSpecialPage extends SpecialPage {
 		$this->checkPermissions();
 
 		if ( $this->requiresUnblock() ) {
-			$block = $user->getBlock();
-			if ( $block && $block->isSitewide() ) {
+			// Do not materialize blocks on pages that accept GET requests.
+			// On these pages, the request method must not change the result.
+			$block = MediaWikiServices::getInstance()->getDeferredBlockMaterializer()->getBlockForSitewide(
+				$user,
+				$this->getRequest()->wasPosted() && $this->requiresPost()
+			);
+			if ( $block ) {
 				throw new UserBlockedError(
 					$block,
 					$user,

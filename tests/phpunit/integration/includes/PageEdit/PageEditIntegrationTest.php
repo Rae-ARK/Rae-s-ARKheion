@@ -5,13 +5,15 @@ namespace MediaWiki\Tests\PageEdit;
 use MediaWiki\Context\DerivativeContext;
 use MediaWiki\Context\IContextSource;
 use MediaWiki\Context\RequestContext;
+use MediaWiki\EditPage\IEditObject;
 use MediaWiki\Page\PageIdentityValue;
 use MediaWiki\Page\ProperPageIdentity;
 use MediaWiki\PageEdit\PageEdit;
 use MediaWiki\PageEdit\PageEditFactory;
 use MediaWiki\PageEdit\PageEditInputs;
 use MediaWiki\Revision\RevisionStore;
-use MediaWiki\User\StaticUserOptionsLookup;
+use MediaWiki\Title\Title;
+use MediaWiki\User\Options\StaticUserOptionsLookup;
 use MediaWikiIntegrationTestCase;
 use TestUser;
 use Wikimedia\TestingAccessWrapper;
@@ -19,6 +21,7 @@ use Wikimedia\TestingAccessWrapper;
 /**
  * @covers \MediaWiki\PageEdit\PageEdit
  * @covers \MediaWiki\PageEdit\PageEditInputs
+ * @covers \MediaWiki\PageEdit\PageEditResult
  * @group Database
  */
 class PageEditIntegrationTest extends MediaWikiIntegrationTestCase {
@@ -29,7 +32,6 @@ class PageEditIntegrationTest extends MediaWikiIntegrationTestCase {
 	private function newPageEdit(
 		ProperPageIdentity $page,
 		TestUser $user,
-		bool $allowBlankSummary = false,
 		?IContextSource $context = null,
 		?string $edittime = null,
 		?int $editRevId = null,
@@ -49,7 +51,7 @@ class PageEditIntegrationTest extends MediaWikiIntegrationTestCase {
 			page: $wikiPage,
 			summary: $summary,
 			textbox1: $textbox1,
-		) )->setAllowBlankSummary( $allowBlankSummary )
+		) )
 			->setEdittime( $edittime )
 			->setEditRevId( $editRevId )
 			->setSection( $section )
@@ -204,10 +206,9 @@ class PageEditIntegrationTest extends MediaWikiIntegrationTestCase {
 	}
 
 	/**
-	 * @dataProvider provideTestShouldAllowBlankSummary
+	 * @dataProvider provideTestShouldForceEditSummary
 	 */
-	public function testShouldAllowBlankSummary(
-		bool $shouldAllow,
+	public function testShouldForceEditSummary(
 		int $namespace,
 		bool $userPrefEnabled,
 		bool $expected,
@@ -224,44 +225,82 @@ class PageEditIntegrationTest extends MediaWikiIntegrationTestCase {
 		$pageEdit = $this->newPageEdit(
 			page: PageIdentityValue::localIdentity( 1, $namespace, $user->getUserIdentity()->getName() ),
 			user: $user,
-			allowBlankSummary: $shouldAllow,
 			context: $context,
 		);
-		$this->assertEquals( $expected, $pageEdit->shouldAllowBlankSummary() );
+		$this->assertEquals( $expected, $pageEdit->shouldForceEditSummary() );
 	}
 
-	public static function provideTestShouldAllowBlankSummary(): array {
+	public static function provideTestShouldForceEditSummary(): array {
 		return [
 			'Standard behaviour with preference enabled' => [
-				'shouldAllow' => false,
-				'namespace' => NS_MAIN,
-				'userPrefEnabled' => true,
-				'expected' => false,
-			],
-			'Allowed through inputs' => [
-				'shouldAllow' => true,
 				'namespace' => NS_MAIN,
 				'userPrefEnabled' => true,
 				'expected' => true,
 			],
 			'Editing own user page' => [
-				'shouldAllow' => false,
 				'namespace' => NS_USER,
 				'userPrefEnabled' => true,
-				'expected' => true,
+				'expected' => false,
 			],
 			'Editing own talk page' => [
-				'shouldAllow' => false,
 				'namespace' => NS_USER_TALK,
 				'userPrefEnabled' => true,
-				'expected' => true,
+				'expected' => false,
 			],
 			'User preference disabled' => [
-				'shouldAllow' => false,
 				'namespace' => NS_MAIN,
 				'userPrefEnabled' => false,
-				'expected' => true,
+				'expected' => false,
 			],
+		];
+	}
+
+	public function testFileRedirectCheckedAfterPST() {
+		// Make sure that ImageRedirectConstraint cannot be bypassed using PST (T435457)
+		$pageEdit = $this->newPageEdit(
+			$this->getNonexistingTestPage( Title::makeTitle( NS_FILE, 'FileRedirect' ) ),
+			$this->getTestUser(),
+			summary: 'Test edit',
+			textbox1: '{{subst:ucfirst:#REDIRECT [[File:RedirectTarget.png]]}}',
+		);
+		$this->setGroupPermissions( 'user', 'upload', false );
+
+		$result = $pageEdit->edit();
+		$this->assertStatusNotGood( $result->getStatus() );
+		$this->assertStatusValue( IEditObject::AS_IMAGE_REDIRECT_LOGGED, $result->getStatus() );
+	}
+
+	/** @dataProvider provideTestPerformBasicEdit */
+	public function testPerformBasicEdit( bool $existingPage ) {
+		$page = $existingPage ? $this->getExistingTestPage() : $this->getNonexistingTestPage();
+		$contents = 'Test page contents';
+		$pageEdit = $this->newPageEdit(
+			$page,
+			$this->getTestUser(),
+			summary: 'Test edit',
+			textbox1: $contents,
+		);
+
+		$result = $pageEdit->edit();
+		$this->assertStatusGood( $result->getStatus() );
+		$this->assertEquals( strlen( $contents ), $result->getContentLength() );
+		$this->assertFalse( $result->isConflict() );
+		$this->assertFalse( $result->isNullEdit() );
+		$this->assertSame( 0, $result->getParentRevId() );
+		$this->assertFalse( $result->isRedirect() );
+		$this->assertSame( '', $result->getSection() );
+		$this->assertSame( '', $result->getSectionanchor() );
+		$this->assertEquals( $contents, $result->getTextbox1() );
+
+		$this->assertTrue( $page->exists() );
+		$revision = $page->getRevisionRecord();
+		$this->assertEquals( $contents, $revision->getMainContentRaw()->serialize() );
+	}
+
+	public static function provideTestPerformBasicEdit(): array {
+		return [
+			[ true ],
+			[ false ]
 		];
 	}
 

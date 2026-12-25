@@ -11,7 +11,6 @@ use MediaWiki\Config\ServiceOptions;
 use MediaWiki\Deferred\DeferredUpdates;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\MainConfigNames;
-use MediaWiki\Tests\Unit\DummyServicesTrait;
 use MediaWiki\Tests\User\TempUser\TempUserTestTrait;
 use MediaWiki\User\User;
 use MediaWikiIntegrationTestCase;
@@ -30,7 +29,6 @@ use Wikimedia\Timestamp\TimestampFormat as TS;
  * @covers \MediaWiki\Block\DatabaseBlockStore
  */
 class DatabaseBlockStoreTest extends MediaWikiIntegrationTestCase {
-	use DummyServicesTrait;
 	use TempUserTestTrait;
 
 	private User $sysop;
@@ -82,7 +80,8 @@ class DatabaseBlockStoreTest extends MediaWikiIntegrationTestCase {
 			'tempUserConfig' => $services->getTempUserConfig(),
 			'blockTargetFactory' => $services->getBlockTargetFactory(),
 			'autoblockExemptionList' => $services->getAutoblockExemptionList(),
-			'sessionManager' => $services->getSessionManager()
+			'sessionManager' => $services->getSessionManager(),
+			'lockManager' => $services->getLockManager(),
 		];
 		$constructorArgs = array_merge( $defaultConstructorArgs, $overrideConstructorArgs );
 
@@ -293,6 +292,118 @@ class DatabaseBlockStoreTest extends MediaWikiIntegrationTestCase {
 				'hideBlock' => true,
 			],
 		];
+	}
+
+	/** @dataProvider provideDeferredBlocks */
+	public function testDeferredBlocks( array $blockParams, int $expectedDeletedValue, int $materializedValue ): void {
+		$target = $this->getTestUser()->getUser();
+		$blockStore = $this->getServiceContainer()->getDatabaseBlockStore();
+		$block = $blockStore->insertBlockWithParams( array_merge( [
+			'targetUser' => $target,
+			'by' => $this->getTestSysop()->getUser(),
+			'expiry' => 'infinity',
+			'deferred' => true,
+		], $blockParams ) );
+		$this->newSelectQueryBuilder()
+			->select( 'bl_deleted' )
+			->from( 'block' )
+			->where( [ 'bl_id' => $block->getId() ] )
+			->caller( __METHOD__ )
+			->assertFieldValue( (string)$expectedDeletedValue );
+
+		// Deferred blocks are excluded by default
+		$this->assertNull( $blockStore->newFromID( $block->getId() ) );
+		$this->assertSame( [], $blockStore->newListFromTarget( $target ) );
+		$this->assertSame( [], $blockStore->newListFromTarget( "#{$block->getId()}" ) );
+		$this->assertSame( [], $blockStore->newListFromConds( [ 'bl_id' => $block->getId() ] ) );
+
+		$loadedBlock = $blockStore->newFromID( $block->getId(), false, false, true );
+		$this->assertTrue( $loadedBlock->isDeferred() );
+		$this->assertSame( $block->getHideName(), $loadedBlock->getHideName() );
+		$this->assertSame( $block->getHideBlock(), $loadedBlock->getHideBlock() );
+		$this->assertCount(
+			1,
+			$blockStore->newListFromTarget( $target, null, false, DatabaseBlockStore::AUTO_ALL, true )
+		);
+		$idTargetBlocks = $blockStore->newListFromTarget(
+			"#{$block->getId()}", null, false, DatabaseBlockStore::AUTO_SPECIFIED, true
+		);
+		$this->assertCount( 1, $idTargetBlocks );
+		$this->assertSame( $block->getId(), $idTargetBlocks[0]->getId() );
+		$this->assertSame(
+			[],
+			$blockStore->newListFromTarget(
+				"#{$block->getId()}", null, false, DatabaseBlockStore::AUTO_NONE, true
+			)
+		);
+
+		$this->assertTrue( $blockStore->materializeDeferredBlock( $loadedBlock ) );
+		$this->assertFalse( $loadedBlock->isDeferred() );
+		$this->newSelectQueryBuilder()
+			->select( 'bl_deleted' )
+			->from( 'block' )
+			->where( [ 'bl_id' => $block->getId() ] )
+			->assertFieldValue( (string)$materializedValue );
+		$materializedBlock = $blockStore->newFromID( $block->getId() );
+		$this->assertNotNull( $materializedBlock );
+		$this->assertSame( $block->getHideName(), $materializedBlock->getHideName() );
+		$this->assertSame( $block->getHideBlock(), $materializedBlock->getHideBlock() );
+
+		// The original object is still marked as deferred, but the block was already materialized
+		$this->assertTrue( $block->isDeferred() );
+		$this->assertFalse( $blockStore->materializeDeferredBlock( $block ) );
+	}
+
+	public static function provideDeferredBlocks(): array {
+		return [
+			'Deferred block' => [
+				'blockParams' => [],
+				'expectedDeletedValue' => 4,
+				'materializedValue' => 0,
+			],
+			'Deferred block hiding the user' => [
+				'blockParams' => [ 'hideName' => true ],
+				'expectedDeletedValue' => 5,
+				'materializedValue' => 1,
+			],
+			'Deferred hidden block' => [
+				'blockParams' => [ 'hideBlock' => true ],
+				'expectedDeletedValue' => 6,
+				'materializedValue' => 2,
+			],
+		];
+	}
+
+	private function insertDeferredAutoblockingBlock(): DatabaseBlock {
+		// The sysop has a recent change, so an autoblocking block on it gets a retroactive autoblock
+		$store = $this->getStore();
+		$store->deleteBlocksMatchingConds( [ 'bt_user' => $this->sysop->getId() ] );
+		$block = $this->getBlock( [
+			'autoblock' => true,
+			'target' => $this->sysop,
+		] );
+		$block->setDeferred( true );
+		$store->insertBlock( $block );
+		return $block;
+	}
+
+	public function testDeferredBlockDoesNotAutoblock(): void {
+		$block = $this->insertDeferredAutoblockingBlock();
+		$store = $this->getStore();
+
+		$this->assertSame(
+			[],
+			$store->newListFromConds( [ 'bl_parent_block_id' => $block->getId() ], false, false, true )
+		);
+		$this->assertFalse( $store->doAutoblock( $block, '127.0.0.2' ) );
+	}
+
+	public function testDeferredBlockAutoblocksOnMaterialization(): void {
+		$block = $this->insertDeferredAutoblockingBlock();
+		$store = $this->getStore();
+
+		$this->assertTrue( $store->materializeDeferredBlock( $block ) );
+		$this->assertCount( 1, $store->newListFromConds( [ 'bl_parent_block_id' => $block->getId() ] ) );
 	}
 
 	public function testGetQueryInfo() {
@@ -637,6 +748,23 @@ class DatabaseBlockStoreTest extends MediaWikiIntegrationTestCase {
 				false,
 			],
 		];
+	}
+
+	public function testInsertDeferredBlockNoLogout(): void {
+		$block = $this->getBlock();
+		$block->setDeferred( true );
+		$userFactory = $this->getServiceContainer()->getUserFactory();
+		$targetToken = $userFactory->newFromUserIdentity( $block->getTargetUserIdentity() )->getToken();
+
+		$store = $this->getStore( [
+			'config' => [ MainConfigNames::BlockDisablesLogin => true ],
+		] );
+		$this->assertIsArray( $store->insertBlock( $block ) );
+
+		$this->assertSame(
+			$targetToken,
+			$userFactory->newFromUserIdentity( $block->getTargetUserIdentity() )->getToken()
+		);
 	}
 
 	public function testInsertBlockAutoblock() {

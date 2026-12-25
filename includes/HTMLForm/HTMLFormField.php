@@ -523,6 +523,17 @@ abstract class HTMLFormField implements MessageLocalizer {
 	}
 
 	/**
+	 * Get the id of the element that the label points to.
+	 * @stable to override
+	 * @since 1.48 (also backported to 1.47.2)
+	 *
+	 * @return string
+	 */
+	protected function getLabelForId(): string {
+		return $this->mID;
+	}
+
+	/**
 	 * Tell the field whether to generate a separate label element if its label
 	 * is blank.
 	 *
@@ -901,7 +912,7 @@ abstract class HTMLFormField implements MessageLocalizer {
 		// For weird historical reasons, a non-breaking space is treated as an empty label
 		// Check for both a literal nbsp ("\u{00A0}") and the HTML-encoded version
 		if ( $labelValue !== '' && $labelValue !== "\u{00A0}" && $labelValue !== '&#160;' ) {
-			$labelFor = $this->needsLabel() ? [ 'for' => $this->mID ] : [];
+			$labelFor = $this->needsLabel() ? [ 'for' => $this->getLabelForId() ] : [];
 			$labelClasses = [ 'cdx-label' ];
 			if ( $isDisabled ) {
 				$labelClasses[] = 'cdx-label--disabled';
@@ -1313,7 +1324,7 @@ abstract class HTMLFormField implements MessageLocalizer {
 	public function getLabelHtml( $cellAttributes = [] ) {
 		# Don't output a for= attribute for labels with no associated input.
 		# Kind of hacky here, possibly we don't want these to be <label>s at all.
-		$for = $this->needsLabel() ? [ 'for' => $this->mID ] : [];
+		$for = $this->needsLabel() ? [ 'for' => $this->getLabelForId() ] : [];
 
 		$labelValue = trim( $this->getLabel() );
 		$hasLabel = $labelValue !== '' && $labelValue !== "\u{00A0}" && $labelValue !== '&#160;';
@@ -1414,6 +1425,8 @@ abstract class HTMLFormField implements MessageLocalizer {
 	 */
 	private function lookupOptionsKeys( $options, $needsParse ) {
 		$ret = [];
+		/** @var array<string,string|int> $msgKeys */
+		$msgKeys = [];
 		$langCode = $this->mParent->getLanguageCode()->toBcp47Code();
 		foreach ( $options as $key => $value ) {
 			$msg = $this->msg( $key );
@@ -1421,14 +1434,17 @@ abstract class HTMLFormField implements MessageLocalizer {
 			if ( array_key_exists( $msgAsText, $ret ) ) {
 				LoggerFactory::getInstance( 'translation-problem' )->error(
 					'The option that uses the message key {msg_key_one} has the same translation as ' .
-					'another option in {lang}. This means that {msg_key_one} will not be used as an option.',
+					'{msg_key_two} in {lang}. This means that {msg_key_one} will not be used as an option.',
 					[
 						'msg_key_one' => $key,
+						// @phan-suppress-next-line PhanTypeInvalidDimOffset False positive
+						'msg_key_two' => $msgKeys[$msgAsText],
 						'lang' => $langCode,
 					]
 				);
 				continue;
 			}
+			$msgKeys[$msgAsText] = $key;
 			$ret[$msgAsText] = is_array( $value )
 				? $this->lookupOptionsKeys( $value, $needsParse )
 				: strval( $value );

@@ -1,11 +1,10 @@
 'use strict';
 
 const { action, assert, REST, utils } = require( 'api-testing' );
+const useModuleSpec = require( '../useModuleSpec.js' );
 const url = require( 'url' );
 const chai = require( 'chai' );
 const expect = chai.expect;
-
-const chaiResponseValidator = require( 'chai-openapi-response-validator' ).default;
 
 const pathPrefix = '/v1';
 const specModule = '/-';
@@ -49,7 +48,6 @@ describe( 'Page Source', () => {
 
 	let client;
 	let mindy;
-	let openApiSpec;
 	const baseEditText = "''Edit 1'' and '''Edit 2'''";
 
 	before( async () => {
@@ -68,12 +66,7 @@ describe( 'Page Source', () => {
 			token
 		}, true );
 
-		const specPath = '/specs/v0/module' + specModule;
-		const { status, text } = await client.get( specPath );
-		assert.deepEqual( status, 200 );
-
-		openApiSpec = JSON.parse( text );
-		chai.use( chaiResponseValidator( openApiSpec ) );
+		await useModuleSpec( specModule );
 	} );
 
 	describe( 'GET /page/{title}', () => {
@@ -96,7 +89,6 @@ describe( 'Page Source', () => {
 			assert.deepEqual( status, 200, text );
 			assert.match( headers[ 'content-type' ], /^application\/json/ );
 			assert.match( redirect_target, new RegExp( `/page/${ encodeURIComponent( redirectedPageDbKey ) }\\?redirect=no$` ) );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 
@@ -111,7 +103,6 @@ describe( 'Page Source', () => {
 			assert.nestedPropertyVal( body, 'title', pageWithSpaces );
 			assert.nestedPropertyVal( body, 'key', utils.dbkey( page ) );
 			assert.nestedPropertyVal( body, 'source', baseEditText );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 		it( 'Should return 404 error for non-existent page', async () => {
@@ -119,10 +110,10 @@ describe( 'Page Source', () => {
 			const { status } = await client.get( `${ pathPrefix }/page/${ dummyPageTitle }` );
 			assert.deepEqual( status, 404 );
 		} );
-		it( 'Should return 404 error for invalid titles', async () => {
+		it( 'Should return 400 error for invalid titles', async () => {
 			const badTitle = '::X::';
 			const { status } = await client.get( `${ pathPrefix }/page/${ badTitle }` );
-			assert.deepEqual( status, 404 );
+			assert.deepEqual( status, 400 );
 		} );
 		it( 'Should return 404 error for special pages', async () => {
 			const badTitle = 'Special:Blankpage';
@@ -167,7 +158,6 @@ describe( 'Page Source', () => {
 			assert.deepEqual( status, 200, text );
 			assert.match( headers[ 'content-type' ], /^application\/json/ );
 			assert.match( redirect_target, new RegExp( `/page/${ encodeURIComponent( redirectedPageDbKey ) }/bare\\?redirect=no$` ) );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 
@@ -181,7 +171,6 @@ describe( 'Page Source', () => {
 			assert.nestedPropertyVal( body, 'title', pageWithSpaces );
 			assert.nestedPropertyVal( body, 'key', utils.dbkey( page ) );
 			assert.match( body.html_url, new RegExp( `/page/${ encodeURIComponent( utils.dbkey( page ) ) }/html$` ) );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 		it( 'Should return 404 error for non-existent page, even if a variant exists', async () => {
@@ -278,7 +267,6 @@ describe( 'Page Source', () => {
 			const { status, text, headers } = res;
 			assert.deepEqual( status, 200, text );
 			assert.match( headers[ 'content-type' ], /^text\/html/ );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 
@@ -291,7 +279,6 @@ describe( 'Page Source', () => {
 			const { status, text, headers } = res;
 			assert.deepEqual( status, 200, text );
 			assert.match( headers[ 'content-type' ], /^text\/html/ );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 
@@ -315,7 +302,6 @@ describe( 'Page Source', () => {
 			assert.match( headers[ 'content-type' ], /^text\/html/ );
 			assert.match( text, /<html\b/ );
 			assert.match( text, /Edit \w+<\/b>/ );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 		it( 'Should expose the render ID in the HTTP headers and the document head', async () => {
@@ -341,7 +327,6 @@ describe( 'Page Source', () => {
 				'render ID in <head> must match the X-MediaWiki-Render-ID header'
 			);
 
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 		it( 'Should return a 304 on if-modified-since', async () => {
@@ -367,7 +352,6 @@ describe( 'Page Source', () => {
 			assert.match( headers[ 'content-type' ], /^text\/html/ );
 			assert.match( text, /<html\b/ );
 			assert.match( text, /Start a new page/ );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 		it( 'Should return 404 error for non-existent page', async () => {
@@ -464,7 +448,6 @@ describe( 'Page Source', () => {
 			assert.match( redirect_target, new RegExp( `/page/${ encodeURIComponent( redirectedPageDbKey ) }/with_html` ) );
 			assert.deepEqual( status, 200, text );
 			assert.match( headers[ 'content-type' ], /^application\/json/ );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 
@@ -479,7 +462,6 @@ describe( 'Page Source', () => {
 			assert.nestedPropertyVal( body, 'key', utils.dbkey( page ) );
 			assert.match( body.html, /<html\b/ );
 			assert.match( body.html, /Edit \w+<\/b>/ );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 		it( 'Should successfully return page HTML and metadata for a system message', async () => {
@@ -496,7 +478,6 @@ describe( 'Page Source', () => {
 			assert.nestedPropertyVal( body.latest, 'id', 0 );
 			assert.match( body.html, /<html\b/ );
 			assert.match( body.html, /Start a new page/ );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 		it( 'Should return 404 error for non-existent page', async () => {

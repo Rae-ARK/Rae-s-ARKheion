@@ -8,7 +8,6 @@ use MediaWiki\Rest\Handler\RedirectHandler;
 use MediaWiki\Rest\JsonLocalizer;
 use MediaWiki\Rest\PathTemplateMatcher\ModuleConfigurationException;
 use MediaWiki\Rest\Reporter\ErrorReporter;
-use MediaWiki\Rest\ResponseFactory;
 use MediaWiki\Rest\RouteDefinitionException;
 use MediaWiki\Rest\Router;
 use MediaWiki\Rest\Validator\Validator;
@@ -40,8 +39,6 @@ use Wikimedia\ObjectFactory\ObjectFactory;
  */
 class SpecBasedModule extends MatcherBasedModule {
 
-	private string $definitionFile;
-
 	private ?array $moduleDef = null;
 
 	private ?int $routeFileTimestamp = null;
@@ -52,27 +49,26 @@ class SpecBasedModule extends MatcherBasedModule {
 	 * @internal
 	 */
 	public function __construct(
-		string $definitionFile,
+		private readonly string $definitionFile,
 		Router $router,
 		string $pathPrefix,
-		ResponseFactory $responseFactory,
+		JsonLocalizer $jsonLocalizer,
 		BasicAuthorizerInterface $basicAuth,
 		ObjectFactory $objectFactory,
 		Validator $restValidator,
 		ErrorReporter $errorReporter,
-		HookContainer $hookContainer
+		HookContainer $hookContainer,
 	) {
 		parent::__construct(
 			$router,
 			$pathPrefix,
-			$responseFactory,
+			$jsonLocalizer,
 			$basicAuth,
 			$objectFactory,
 			$restValidator,
 			$errorReporter,
 			$hookContainer
 		);
-		$this->definitionFile = $definitionFile;
 	}
 
 	/**
@@ -98,7 +94,7 @@ class SpecBasedModule extends MatcherBasedModule {
 		}
 
 		$this->routeFileTimestamp = filemtime( $this->definitionFile );
-		$this->moduleDef = static::loadModuleDefinition( $this->definitionFile, $this->responseFactory );
+		$this->moduleDef = static::loadModuleDefinition( $this->definitionFile );
 
 		return $this->moduleDef;
 	}
@@ -107,11 +103,10 @@ class SpecBasedModule extends MatcherBasedModule {
 	 * Load the module definition file.
 	 *
 	 * @param string $file The module definition file to load
-	 * @param ResponseFactory $responseFactory
 	 *
 	 * @return array
 	 */
-	public static function loadModuleDefinition( string $file, ResponseFactory $responseFactory ): array {
+	public static function loadModuleDefinition( string $file ): array {
 		$moduleDef = static::loadJsonFile( $file );
 
 		// This does not guarantee the file is a valid flat route file, just that it appears
@@ -138,7 +133,7 @@ class SpecBasedModule extends MatcherBasedModule {
 
 		// Require a supported version of mwapi
 		if ( version_compare( $mwapi, '1.0.0', '<' ) ||
-			version_compare( $mwapi, '1.1.999', '>' )
+			version_compare( $mwapi, '1.2.999', '>' )
 		) {
 			throw new ModuleConfigurationException(
 				"Unsupported mwapi version {$mwapi} in "
@@ -146,17 +141,14 @@ class SpecBasedModule extends MatcherBasedModule {
 			);
 		}
 
-		$localizer = new JsonLocalizer( $responseFactory );
-		return $localizer->localizeJson( $moduleDef );
+		return $moduleDef;
 	}
 
 	/**
 	 * Get last modification times of the module definition file.
 	 */
 	private function getRouteFileTimestamp(): int {
-		if ( $this->routeFileTimestamp === null ) {
-			$this->routeFileTimestamp = filemtime( $this->definitionFile );
-		}
+		$this->routeFileTimestamp ??= filemtime( $this->definitionFile );
 		return $this->routeFileTimestamp;
 	}
 
@@ -203,13 +195,16 @@ class SpecBasedModule extends MatcherBasedModule {
 			'services',
 			'optional_services',
 			'args',
+			'adapter', // for known adapter classes
 		];
 
 		static $oasKeys = [
 			'parameters',
 			'responses',
 			'summary',
+			'x-i18n-summary',
 			'description',
+			'x-i18n-description',
 			'tags',
 			'externalDocs',
 			'deprecationSettings',

@@ -8,17 +8,19 @@ use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\Session\SessionManager;
 use MediaWiki\Session\SessionProvider;
 use MediaWiki\User\UserNameUtils;
+use MediaWikiTestCaseTrait;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
 /**
- * A trait providing utility function for testing subclasses of
- * SessionProvider. This trait is intended to be used on
- * subclasses of MediaWikiIntegrationTestCase or MediaWikiUnitTestCase.
+ * A trait providing utility function for testing subclasses of SessionProvider.
  *
  * @stable to use
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait SessionProviderTestTrait {
+
+	use MediaWikiTestCaseTrait;
 
 	/**
 	 * Calls init() on an SessionProvider.

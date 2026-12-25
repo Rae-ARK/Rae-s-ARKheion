@@ -90,6 +90,7 @@ class ApiMain extends ApiBase {
 			'services' => [
 				'AuthManager',
 				'UrlUtils',
+				'UserFactory',
 			],
 		],
 		'logout' => [
@@ -116,18 +117,21 @@ class ApiMain extends ApiBase {
 			'class' => ApiRemoveAuthenticationData::class,
 			'services' => [
 				'AuthManager',
+				'SessionManager',
 			],
 		],
 		'changeauthenticationdata' => [
 			'class' => ApiChangeAuthenticationData::class,
 			'services' => [
 				'AuthManager',
+				'SessionManager',
 			],
 		],
 		'removeauthenticationdata' => [
 			'class' => ApiRemoveAuthenticationData::class,
 			'services' => [
 				'AuthManager',
+				'SessionManager',
 			],
 		],
 		'resetpassword' => [
@@ -201,7 +205,7 @@ class ApiMain extends ApiBase {
 				'LinkRenderer',
 				'LinkBatchFactory',
 				'HookContainer',
-				'DBLoadBalancerFactory',
+				'ConnectionProvider',
 				'NamespaceInfo',
 				'UserFactory',
 				'CommentFormatter',
@@ -273,7 +277,7 @@ class ApiMain extends ApiBase {
 		'setnotificationtimestamp' => [
 			'class' => ApiSetNotificationTimestamp::class,
 			'services' => [
-				'DBLoadBalancerFactory',
+				'ConnectionProvider',
 				'RevisionStore',
 				'WatchedItemStore',
 				'TitleFormatter',
@@ -330,6 +334,7 @@ class ApiMain extends ApiBase {
 				'DatabaseBlockStore',
 				'WatchlistManager',
 				'UserOptionsLookup',
+				'TitleFactory',
 			]
 		],
 		'unblock' => [
@@ -415,6 +420,7 @@ class ApiMain extends ApiBase {
 			'class' => ApiImport::class,
 			'services' => [
 				'WikiImporterFactory',
+				'PermissionManager',
 			]
 		],
 		'clearhasmsg' => [
@@ -458,7 +464,7 @@ class ApiMain extends ApiBase {
 		'tag' => [
 			'class' => ApiTag::class,
 			'services' => [
-				'DBLoadBalancerFactory',
+				'ConnectionProvider',
 				'RevisionStore',
 				'ChangeTagsStore',
 				'RecentChangeLookup',
@@ -473,7 +479,7 @@ class ApiMain extends ApiBase {
 		'setpagelanguage' => [
 			'class' => ApiSetPageLanguage::class,
 			'services' => [
-				'DBLoadBalancerFactory',
+				'ConnectionProvider',
 				'LanguageNameUtils',
 			]
 		],
@@ -627,7 +633,10 @@ class ApiMain extends ApiBase {
 		$this->statsFactory = $services->getStatsFactory();
 
 		$this->mResult =
-			new ApiResult( $this->getConfig()->get( MainConfigNames::APIMaxResultSize ) );
+			new ApiResult(
+				$this->getConfig()->get( MainConfigNames::APIMaxResultSize ),
+				$services->getVocabRendererFactory()
+			);
 
 		// Setup uselang. This doesn't use $this->getParameter()
 		// because we're not ready to handle errors yet.
@@ -644,6 +653,7 @@ class ApiMain extends ApiBase {
 			$derivativeContext->setLanguage( $code );
 			if ( !$this->mInternalMode ) {
 				// phpcs:disable MediaWiki.Usage.ExtendClassUsage.FunctionVarUsage
+				// phpcs:ignore MediaWiki.Usage.DeprecatedGlobalVariables.Deprecated$wgLang
 				global $wgLang;
 				$wgLang = $derivativeContext->getLanguage();
 				RequestContext::getMain()->setLanguage( $wgLang );
@@ -776,7 +786,7 @@ class ApiMain extends ApiBase {
 	}
 
 	/**
-	 * Get the API module object. Only works after executeAction()
+	 * Get the API module object. Only works after initModule().
 	 *
 	 * @return ApiBase
 	 */
@@ -941,26 +951,28 @@ class ApiMain extends ApiBase {
 		$obLevel = ob_get_level();
 		ob_start();
 
-		$t = microtime( true );
+		$t = ConvertibleTimestamp::hrtime();
 		$isError = false;
 		try {
 			$this->executeAction();
-			$runTime = microtime( true ) - $t;
+			$runTime = ( ConvertibleTimestamp::hrtime() - $t ) / 1e9;
 			$this->logRequest( $runTime );
 
 			$this->statsFactory->getTiming( 'api_executeTiming_seconds' )
 				->setLabel( 'module', $this->mModule->getModuleName() )
-				->observe( 1000 * $runTime );
+				->observeSeconds( $runTime );
 
 			if ( !$this->mModule || $this->mModule->getModuleName() !== 'query' ) {
 				// Skip query module metrics; we will record them in the query module itself.
-				$this->recordUnifiedMetrics();
+				// Record on the executed module, so the metric is labelled with its name
+				// rather than with "main".
+				( $this->mModule ?? $this )->recordUnifiedMetrics();
 			}
 		} catch ( Throwable $e ) {
 			// If executeAction threw before the time was set, reset it
-			$runTime ??= microtime( true ) - $t;
+			$runTime ??= ( ConvertibleTimestamp::hrtime() - $t ) / 1e9;
 			$this->handleException( $e, $runTime );
-			$this->logRequest( microtime( true ) - $t, $e );
+			$this->logRequest( ( ConvertibleTimestamp::hrtime() - $t ) / 1e9, $e );
 			$isError = true;
 		}
 
@@ -1049,7 +1061,9 @@ class ApiMain extends ApiBase {
 		// Unified metrics
 		if ( !$this->mModule || $this->mModule->getModuleName() !== 'query' ) {
 			// Skip query module metrics; we will record them in the query module itself.
-			$this->recordUnifiedMetrics(
+			// Record on the module that failed, if there is one, so the metric is labelled
+			// with its name rather than with "main".
+			( $this->mModule ?? $this )->recordUnifiedMetrics(
 				[
 					'status' => implode( '_', $errCodes ), // Failure codes
 				]
@@ -1355,12 +1369,8 @@ class ApiMain extends ApiBase {
 		$response->header( $out->getVaryHeader() );
 
 		// If nobody called setCacheMaxAge(), use the (s)maxage parameters
-		if ( !isset( $this->mCacheControl['s-maxage'] ) ) {
-			$this->mCacheControl['s-maxage'] = $this->getParameter( 'smaxage' );
-		}
-		if ( !isset( $this->mCacheControl['max-age'] ) ) {
-			$this->mCacheControl['max-age'] = $this->getParameter( 'maxage' );
-		}
+		$this->mCacheControl['s-maxage'] ??= $this->getParameter( 'smaxage' );
+		$this->mCacheControl['max-age'] ??= $this->getParameter( 'maxage' );
 
 		if ( !$this->mCacheControl['s-maxage'] && !$this->mCacheControl['max-age'] ) {
 			// Public cache not requested
@@ -1593,20 +1603,46 @@ class ApiMain extends ApiBase {
 		$this->addRequestedFields();
 
 		$params = $this->extractRequestParams();
-		$this->mAction = $params['action'];
+		$action = $params['action'];
+
+		if ( $this->mAction !== null && $this->mAction !== $action ) {
+			throw new UnexpectedValueException(
+				"Params specify action module $action, but already initialized module $this->mAction"
+			);
+		}
+
+		$this->mAction = $action;
 
 		return $params;
 	}
 
 	/**
-	 * Set up the module for response
-	 * @return ApiBase The module that will handle this action
+	 * Create the module to be executed.
+	 * Calls to this method with the same $action are idempotent.
+	 * Calling this method with different values for $action will fail.
+	 *
+	 * @internal for use by API frameworks
+	 *
+	 * @param string $action The name of the module to create
+	 *
+	 * @return ApiBase
 	 * @throws ApiUsageException
 	 */
-	protected function setupModule() {
-		// Instantiate the module requested by the user
-		$module = $this->mModuleMgr->getModule( $this->mAction, 'action' );
-		if ( $module === null ) {
+	public function initModule( string $action ): ApiBase {
+		if ( $this->mAction !== null && $this->mAction !== $action ) {
+			throw new UnexpectedValueException(
+				"Trying to initialize action module $action, but already initialized module $this->mAction"
+			);
+		}
+
+		if ( $this->mModule !== null ) {
+			return $this->mModule;
+		}
+
+		$this->mAction = $action;
+
+		$this->mModule = $this->mModuleMgr->getModule( $this->mAction, 'action' );
+		if ( $this->mModule === null ) {
 			// Probably can't happen
 			// @codeCoverageIgnoreStart
 			$this->dieWithError(
@@ -1615,6 +1651,18 @@ class ApiMain extends ApiBase {
 			);
 			// @codeCoverageIgnoreEnd
 		}
+
+		return $this->mModule;
+	}
+
+	/**
+	 * Set up the module for response.
+	 * Only works after setupExecuteAction().
+	 * @return ApiBase The module that will handle this action
+	 * @throws ApiUsageException
+	 */
+	protected function setupModule() {
+		$module = $this->initModule( $this->mAction );
 		$moduleParams = $module->extractRequestParams();
 
 		// Check token, if necessary
@@ -2116,7 +2164,7 @@ class ApiMain extends ApiBase {
 		];
 
 		// If set, these headers will be logged in http.request_headers.
-		$httpRequestHeadersToLog = [ 'accept-language', 'referer', 'user-agent', 'content-type' ];
+		$httpRequestHeadersToLog = [ 'accept-language', 'referer', 'user-agent', 'api-user-agent', 'content-type' ];
 		foreach ( $httpRequestHeadersToLog as $header ) {
 			if ( $request->getHeader( $header ) ) {
 				// Set the header in http.request_headers
@@ -2212,7 +2260,7 @@ class ApiMain extends ApiBase {
 	 * Mark parameters as sensitive
 	 *
 	 * This is called automatically for you when declaring a parameter
-	 * with ApiBase::PARAM_SENSITIVE.
+	 * with ParamValidator::PARAM_SENSITIVE.
 	 *
 	 * @since 1.29
 	 * @param string|string[] $params
@@ -2585,10 +2633,7 @@ class ApiMain extends ApiBase {
 	 * @return bool
 	 */
 	public function canApiHighLimits() {
-		if ( $this->mCanApiHighLimits === null ) {
-			$this->mCanApiHighLimits = $this->getAuthority()->isAllowed( 'apihighlimits' );
-		}
-
+		$this->mCanApiHighLimits ??= $this->getAuthority()->isAllowed( 'apihighlimits' );
 		return $this->mCanApiHighLimits;
 	}
 

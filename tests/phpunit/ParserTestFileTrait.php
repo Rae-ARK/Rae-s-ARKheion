@@ -11,8 +11,12 @@ use Wikimedia\ScopedCallback;
  * This is a trait for running parser tests under phpunit.  It
  * is expected that the parent class defines the filename of the
  * test to run as `static::$filename`; see `ParserTest.php.template`.
+ *
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait ParserTestFileTrait {
+
+	use MediaWikiTestCaseTrait;
 	use MediaWikiCoversValidator;
 
 	public static ?TestFileReader $fileInfo = null;
@@ -116,15 +120,14 @@ trait ParserTestFileTrait {
 		$teardown = $runner->setupDatabase( $teardown );
 		$teardown = $runner->staticSetup( $teardown );
 		$teardown = $runner->setupUploads( $teardown );
-		$teardown = $runner->addArticles(
-			static::getFileInfo()->articles, $teardown
-		);
+		$fileInfo = static::getFileInfo();
+		$teardown = $runner->addArticles( $fileInfo->articles, $teardown, $fileInfo->fileOptions );
 		static::$teardown = $teardown;
 	}
 
 	public static function tearDownAfterClass(): void {
 		if ( static::$runner?->getOptions()['updateKnownFailures'] ?? false ) {
-			static::$runner->updateKnownFailures( static::$fileInfo );
+			static::$runner->updateKnownFailures( static::$filename, static::$fileInfo );
 		}
 
 		if ( static::$teardown !== null ) {

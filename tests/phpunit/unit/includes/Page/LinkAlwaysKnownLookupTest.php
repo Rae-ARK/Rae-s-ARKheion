@@ -2,13 +2,12 @@
 
 use MediaWiki\FileRepo\RepoGroup;
 use MediaWiki\HookContainer\HookRunner;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Page\LinkAlwaysKnownLookup;
 use MediaWiki\ShadowPage\ShadowPageLoader;
 use MediaWiki\SpecialPage\SpecialPageFactory;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleFactory;
-use MediaWiki\Title\TitleFormatter;
 use Psr\Log\LoggerInterface;
 use Wikimedia\TestingAccessWrapper;
 
@@ -20,7 +19,6 @@ class LinkAlwaysKnownLookupTest extends MediaWikiUnitTestCase {
 
 	private HookRunner $hookRunner;
 	private TitleFactory $titleFactory;
-	private TitleFormatter $titleFormatter;
 	private ShadowPageLoader $shadowPageLoader;
 	private RepoGroup $repoGroup;
 	private SpecialPageFactory $specialPageFactory;
@@ -36,12 +34,6 @@ class LinkAlwaysKnownLookupTest extends MediaWikiUnitTestCase {
 		$this->titleFactory->method( 'newFromLinkTarget' )
 			->willReturn( $this->createMock( Title::class ) );
 
-		$this->titleFormatter = $this->createMock( TitleFormatter::class );
-		// A cache key that is unique per (interwiki, namespace, dbkey), like the real one.
-		$this->titleFormatter->method( 'getPrefixedDBkey' )
-			->willReturnCallback( static fn ( LinkTarget $target ): string =>
-				$target->getInterwiki() . ':' . $target->getNamespace() . ':' . $target->getDBkey() );
-
 		$this->shadowPageLoader = $this->createMock( ShadowPageLoader::class );
 		$this->repoGroup = $this->createMock( RepoGroup::class );
 		$this->specialPageFactory = $this->createMock( SpecialPageFactory::class );
@@ -52,7 +44,6 @@ class LinkAlwaysKnownLookupTest extends MediaWikiUnitTestCase {
 		return new LinkAlwaysKnownLookup(
 			$this->hookRunner,
 			$this->titleFactory,
-			$this->titleFormatter,
 			$this->shadowPageLoader,
 			$this->repoGroup,
 			$this->specialPageFactory,
@@ -246,28 +237,40 @@ class LinkAlwaysKnownLookupTest extends MediaWikiUnitTestCase {
 		$this->hookRunner->expects( $this->once() )
 			->method( 'onLinkTargetIsAlwaysKnownBatch' )
 			->with( $this->countOf( 3 ) );
-		// Every non-external link consults the shadow loader once; NS_MAIN needs no
-		// file or special-page lookup.
-		$this->shadowPageLoader->expects( $this->exactly( 3 ) )
-			->method( 'existsForLink' )
-			->willReturn( false );
-		$this->repoGroup->expects( $this->never() )->method( 'findFile' );
-		$this->specialPageFactory->expects( $this->never() )->method( 'exists' );
+		// Preload only runs the batch hook; the legacy hook, Title materialization
+		// and the resolvers are deferred until isAlwaysKnown() asks for a link the
+		// batch hook left undecided.
+		$this->hookRunner->expects( $this->never() )->method( 'onTitleIsAlwaysKnown' );
+		$this->titleFactory->expects( $this->never() )->method( 'newFromLinkTarget' );
+		$this->expectNoResolvers();
 
 		$this->newLookup()->preload( $links );
 	}
 
-	public function testPreloadWarmsCacheSoIsAlwaysKnownDoesNotRecompute(): void {
+	public function testPreloadDefersResolutionToFirstIsAlwaysKnownCall(): void {
 		$link = $this->makeLink( NS_SPECIAL, 'Recentchanges' );
+		// The batch hook runs during preload() and is not fired again when the
+		// undecided link is resolved later.
 		$this->hookRunner->expects( $this->once() )
 			->method( 'onLinkTargetIsAlwaysKnownBatch' );
-		// Resolved during preload(); isAlwaysKnown() then reads the cache.
+		// The legacy hook and the resolvers run on the first isAlwaysKnown() call
+		// only; the second call is served from the process cache.
+		$this->hookRunner->expects( $this->once() )
+			->method( 'onTitleIsAlwaysKnown' );
+		$this->shadowPageLoader->expects( $this->once() )
+			->method( 'existsForLink' )
+			->willReturn( false );
 		$this->specialPageFactory->expects( $this->once() )
 			->method( 'exists' )
 			->willReturn( true );
+		// Resolving a preloaded link does not count towards the individual-lookup
+		// warning threshold.
+		$this->logger->expects( $this->never() )->method( 'warning' );
 
 		$lookup = $this->newLookup();
+		TestingAccessWrapper::newFromObject( $lookup )->individualLookupsInRequest = 49;
 		$lookup->preload( [ $link ] );
+		$this->assertTrue( $lookup->isAlwaysKnown( $link ) );
 		$this->assertTrue( $lookup->isAlwaysKnown( $link ) );
 	}
 
@@ -285,5 +288,14 @@ class LinkAlwaysKnownLookupTest extends MediaWikiUnitTestCase {
 		$this->logger->expects( $this->once() )->method( 'warning' );
 
 		$lookup->isAlwaysKnown( $this->makeLink( NS_MAIN, 'Trigger' ) );
+	}
+
+	public function testWarnsOncePerMaxIndividualLookups(): void {
+		$lookup = $this->newLookup();
+		$this->logger->expects( $this->exactly( 2 ) )->method( 'warning' );
+
+		for ( $i = 0; $i < 149; $i++ ) {
+			$lookup->isAlwaysKnown( $this->makeLink( NS_MAIN, "Link_$i" ) );
+		}
 	}
 }

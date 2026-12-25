@@ -2,7 +2,6 @@
 
 namespace MediaWiki\Tests\EditPage;
 
-use MediaWiki\Content\ContentHandler;
 use MediaWiki\Content\TextContent;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\EditPage\EditPage;
@@ -97,8 +96,7 @@ class EditPageConstraintsTest extends MediaWikiLangTestCase {
 		$user ??= $this->getTestUser()->getUser();
 
 		if ( $baseText !== null ) {
-			$content = ContentHandler::makeContent( $baseText, $title );
-			$page->doUserEditContent( $content, $user, "base text for test" );
+			$this->editPage( $page, $baseText, performer: $user );
 
 			// Set the latest timestamp back a while
 			$dbw = $this->getDb();
@@ -453,7 +451,7 @@ class EditPageConstraintsTest extends MediaWikiLangTestCase {
 		}
 
 		$permissionManager = $this->getServiceContainer()->getPermissionManager();
-		$permissionManager->overrideUserRightsForTesting( $user, [ 'edit' ] );
+		$permissionManager->overrideUserRightsForTesting( $user, [ 'edit', 'createpage' ] );
 
 		$edit = [
 			'wpTextbox1' => '#REDIRECT [[File:Example other file.jpg]]',

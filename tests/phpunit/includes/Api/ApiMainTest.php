@@ -32,6 +32,7 @@ use MediaWiki\Tests\Unit\Permissions\MockAuthorityTrait;
 use MediaWiki\User\User;
 use RuntimeException;
 use StatusValue;
+use TestLogger;
 use UnexpectedValueException;
 use Wikimedia\Rdbms\DBQueryError;
 use Wikimedia\Rdbms\IDatabase;
@@ -171,6 +172,48 @@ class ApiMainTest extends ApiTestCase {
 		}
 
 		return new ApiMain( $req );
+	}
+
+	public static function provideLogRequestUserAgentHeaders() {
+		return [
+			'User-Agent only' => [
+				[ 'User-Agent' => 'Example/1.0' ],
+				[ 'user-agent' => 'Example/1.0' ],
+			],
+			'Api-User-Agent is logged next to User-Agent' => [
+				[ 'User-Agent' => 'Mozilla/5.0', 'Api-User-Agent' => 'ExampleTool/1.0 (maintainer@example.org)' ],
+				[ 'user-agent' => 'Mozilla/5.0', 'api-user-agent' => 'ExampleTool/1.0 (maintainer@example.org)' ],
+			],
+			'Api-User-Agent without User-Agent' => [
+				[ 'Api-User-Agent' => 'ExampleTool/1.0' ],
+				[ 'api-user-agent' => 'ExampleTool/1.0' ],
+			],
+		];
+	}
+
+	/**
+	 * @dataProvider provideLogRequestUserAgentHeaders
+	 */
+	public function testLogRequestLogsUserAgentHeaders( array $headers, array $expected ) {
+		$logger = new TestLogger( true, null, true );
+		$this->setLogger( 'api-request', $logger );
+
+		$api = $this->getNonInternalApiMain(
+			[ 'action' => 'query', 'meta' => 'siteinfo', 'format' => 'json' ],
+			array_change_key_case( $headers, CASE_UPPER )
+		);
+
+		ob_start();
+		try {
+			$api->execute();
+		} finally {
+			ob_end_clean();
+		}
+
+		$buffer = $logger->getBuffer();
+		$this->assertCount( 1, $buffer, 'one api-request event per request' );
+		[ , , $context ] = $buffer[0];
+		$this->assertSame( $expected, $context['http']['request_headers'] ?? [] );
 	}
 
 	public function testUselang() {
@@ -329,6 +372,9 @@ class ApiMainTest extends ApiTestCase {
 
 		$return += [
 			'getModuleName' => $moduleName,
+			'getModulePath' => $moduleName,
+			'getMain' => $api,
+			'getRequest' => $req,
 			'execute' => null,
 		];
 
@@ -410,12 +456,6 @@ class ApiMainTest extends ApiTestCase {
 
 		$this->overrideConfigValue( MainConfigNames::CacheEpoch, '20030516000000' );
 
-		$mock = $this->createMock( ApiBase::class );
-		$mock->method( 'getModuleName' )->willReturn( 'testmodule' );
-		$mock->method( 'getConditionalRequestData' )
-			->willReturn( wfTimestamp( TS::MW, $now - 3600 ) );
-		$mock->expects( $this->never() )->method( 'execute' );
-
 		$req = new FauxRequest( [
 			'action' => 'testmodule',
 		] );
@@ -423,6 +463,14 @@ class ApiMainTest extends ApiTestCase {
 		$req->setRequestURL( "http://localhost" );
 
 		$api = new ApiMain( $req );
+
+		$mock = $this->createMock( ApiBase::class );
+		$mock->method( 'getModuleName' )->willReturn( 'testmodule' );
+		$mock->method( 'getMain' )->willReturn( $api );
+		$mock->method( 'getRequest' )->willReturn( $req );
+		$mock->method( 'getConditionalRequestData' )
+			->willReturn( wfTimestamp( TS::MW, $now - 3600 ) );
+		$mock->expects( $this->never() )->method( 'execute' );
 		$api->getModuleManager()->addModule( 'testmodule', 'action', [
 			'class' => get_class( $mock ),
 			'factory' => static function () use ( $mock ) {
@@ -1384,6 +1432,47 @@ class ApiMainTest extends ApiTestCase {
 		$this->assertArrayContainsSubstring( 'module:test', $stats );
 	}
 
+	public static function provideUnifiedMetrics() {
+		yield 'success' => [ null, 'status:200' ];
+		yield 'error' => [ 'error1', 'status:error1' ];
+	}
+
+	/**
+	 * @dataProvider provideUnifiedMetrics
+	 */
+	public function testUnifiedMetricsUseExecutedModule( ?string $errorCode, string $expectedStatus ) {
+		$helper = new UnitTestingHelper();
+		$this->setService( 'StatsFactory', $helper->getStatsFactory() );
+		// Extension handlers may call methods that the mocked module does not implement
+		$this->clearHook( 'APIAfterExecute' );
+
+		$api = null;
+		$execute = static function () use ( $errorCode, &$api ) {
+			if ( $errorCode !== null ) {
+				throw new ApiUsageException(
+					$api,
+					StatusValue::newFatal( new ApiRawMessage( 'An error', $errorCode ) )
+				);
+			}
+		};
+		$api = $this->newApiMain( 'test', [ 'execute' => $execute ], false );
+
+		ob_start();
+		try {
+			$api->execute();
+		} finally {
+			ob_end_clean();
+		}
+
+		$hits = array_values( array_filter(
+			$helper->consumeAllFormatted(),
+			static fn ( $line ) => str_starts_with( $line, 'mediawiki.action_api_modules_hit_total:' )
+		) );
+		$this->assertCount( 1, $hits );
+		$this->assertStringContainsString( 'api_endpoint:test,path:test,', $hits[0] );
+		$this->assertStringContainsString( $expectedStatus, $hits[0] );
+	}
+
 	public static function provideErrorReporting() {
 		yield 'RuntimeException: server_error' => [
 			static function ( ApiBase $base ) {
@@ -1445,16 +1534,8 @@ class ApiMainTest extends ApiTestCase {
 
 		$api = $this->newApiMain( 'test', [ 'execute' => $curriedExec ], false );
 
-		// Since we are calling execute() with internal mode turned off,
-		// we need to capture and discard the HTML that will be written to
-		// the output buffer. We also need to disable error logging
-		// and the restore it for later.
+		// Disable error logging and the restore it later.
 		$oldLoggerSpi = LoggerFactory::getProvider();
-		$scope = new ScopedCallback( static function () use ( $oldLoggerSpi ) {
-			ob_end_clean();
-			LoggerFactory::registerProvider( $oldLoggerSpi );
-		} );
-
 		$logCapture = new LogCapturingSpi( new NullSpi() );
 		LoggerFactory::registerProvider( $logCapture );
 
@@ -1462,9 +1543,14 @@ class ApiMainTest extends ApiTestCase {
 		ob_start();
 
 		// Now execute the API module that will fail
-		$api->execute();
+		try {
+			$api->execute();
+		} finally {
+			$output = ob_get_clean();
+			LoggerFactory::registerProvider( $oldLoggerSpi );
+		}
 
-		$errorJson = json_decode( ob_get_clean(), true );
+		$errorJson = json_decode( $output, true );
 		$this->assertNotFalse( $errorJson, 'Response should be valid JSON' );
 
 		foreach ( $expectedResponse as $key => $expected ) {
@@ -1517,6 +1603,28 @@ class ApiMainTest extends ApiTestCase {
 		}
 
 		return false;
+	}
+
+	public function testInitModule() {
+		$api = new ApiMain( new FauxRequest( [] ) );
+
+		$module = $api->initModule( 'query' );
+		$this->assertSame( 'query', $module->getModuleName() );
+
+		// Idempotent for the same action: returns the very same instance...
+		$this->assertSame( $module, $api->initModule( 'query' ) );
+		// ...and getModule() exposes it.
+		$this->assertSame( $module, $api->getModule() );
+	}
+
+	public function testInitModuleThrowsOnConflictingAction() {
+		$api = new ApiMain( new FauxRequest( [] ) );
+		$api->initModule( 'query' );
+
+		// A second call naming a different action must fail rather than
+		// silently swapping the already-initialized module.
+		$this->expectException( UnexpectedValueException::class );
+		$api->initModule( 'paraminfo' );
 	}
 
 }

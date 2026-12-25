@@ -24,7 +24,7 @@ use Wikimedia\ParamValidator\TypeDef\IntegerDef;
  *
  * @ingroup API
  */
-class ApiQueryBacklinks extends ApiQueryGeneratorBase {
+class ApiQueryBacklinks extends ApiQueryGeneratorBase implements ApiRestHybrid {
 
 	/**
 	 * @var Title
@@ -65,8 +65,8 @@ class ApiQueryBacklinks extends ApiQueryGeneratorBase {
 	/** @var string|null */
 	private $continueStr = null;
 
-	/** @var string[][] output element name, database column field prefix, database table */
-	private $backlinksSettings = [
+	/** output element name, database column field prefix, database table */
+	private const BACKLINKS_SETTINGS = [
 		'backlinks' => [
 			'code' => 'bl',
 			'prefix' => 'pl',
@@ -95,7 +95,7 @@ class ApiQueryBacklinks extends ApiQueryGeneratorBase {
 		string $moduleName,
 		private readonly LinksMigration $linksMigration,
 	) {
-		$settings = $this->backlinksSettings[$moduleName];
+		$settings = self::BACKLINKS_SETTINGS[$moduleName];
 		$prefix = $settings['prefix'];
 		$code = $settings['code'];
 		$this->resultArr = [];
@@ -109,6 +109,10 @@ class ApiQueryBacklinks extends ApiQueryGeneratorBase {
 		$this->bl_code = $code;
 		$this->helpUrl = $settings['helpurl'];
 		$this->virtual_domain = $settings['virtualdomain'];
+	}
+
+	public function initRestMode( ApiRestHelperContext $context ): ApiRestHelper {
+		return new ApiListRestHelper( $context, __DIR__ . '/Schema/Backlinks-item.json' );
 	}
 
 	public function execute() {

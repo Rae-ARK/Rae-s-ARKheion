@@ -18,10 +18,10 @@ use MediaWiki\EditPage\Constraint\RedirectConstraint;
 use MediaWiki\EditPage\Constraint\SpamRegexConstraint;
 use MediaWiki\EditPage\SpamChecker;
 use MediaWiki\HookContainer\HookContainer;
-use MediaWiki\Language\RawMessage;
 use MediaWiki\Logging\LogFormatterFactory;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Page\RedirectLookup;
+use MediaWiki\PageEdit\PageEditAttemptState;
 use MediaWiki\Permissions\RateLimiter;
 use MediaWiki\Title\Title;
 use MediaWiki\User\User;
@@ -95,11 +95,10 @@ class EditConstraintFactoryTest extends MediaWikiUnitTestCase {
 		$this->assertInstanceOf(
 			RedirectConstraint::class,
 			$factory->newRedirectConstraint(
-				null,
+				$this->createMock( PageEditAttemptState::class ),
 				$this->createMock( Content::class ),
 				$this->createMock( Content::class ),
 				$title,
-				new RawMessage( '' ),
 				''
 			)
 		);
@@ -107,7 +106,7 @@ class EditConstraintFactoryTest extends MediaWikiUnitTestCase {
 			AccidentalRecreationConstraint::class,
 			$factory->newAccidentalRecreationConstraint(
 				$title,
-				false,
+				$this->createMock( PageEditAttemptState::class ),
 				null,
 			)
 		);

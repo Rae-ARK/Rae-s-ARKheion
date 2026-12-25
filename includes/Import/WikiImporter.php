@@ -27,6 +27,7 @@ use MediaWiki\Page\CacheKeyHelper;
 use MediaWiki\Page\PageIdentity;
 use MediaWiki\Page\WikiPageFactory;
 use MediaWiki\Permissions\Authority;
+use MediaWiki\Permissions\PermissionStatus;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Revision\SlotRoleRegistry;
 use MediaWiki\Status\Status;
@@ -120,6 +121,13 @@ class WikiImporter {
 	private readonly Authority $performer;
 
 	private readonly HookRunner $hookRunner;
+
+	/**
+	 * Re-authentication variables
+	 */
+	private ?string $reauthOperation = null;
+
+	private bool $authorizeOnly = false;
 
 	/**
 	 * Creates an ImportXMLReader drawing from the source provided
@@ -450,6 +458,10 @@ class WikiImporter {
 	 * @return bool
 	 */
 	public function importRevision( $revision ) {
+		if ( $this->authorizeOnly ) {
+			return false;
+		}
+
 		if ( !$revision->getContentHandler()->canBeUsedOn( $revision->getTitle() ) ) {
 			$this->notice( 'import-error-bad-location',
 				$revision->getTitle()->getPrefixedText(),
@@ -481,6 +493,9 @@ class WikiImporter {
 	 * @return bool
 	 */
 	public function importLogItem( $revision ) {
+		if ( $this->authorizeOnly ) {
+			return false;
+		}
 		return $revision->importLogItem();
 	}
 
@@ -490,6 +505,9 @@ class WikiImporter {
 	 * @return bool
 	 */
 	public function importUpload( $revision ) {
+		if ( $this->authorizeOnly ) {
+			return false;
+		}
 		$status = $this->uploadRevisionImporter->import( $revision );
 		return $status->isGood();
 	}
@@ -507,11 +525,11 @@ class WikiImporter {
 		$sRevCount, $pageInfo
 	) {
 		// Update article count statistics (T42009)
-		// The normal counting logic in WikiPage->doEditUpdates() is designed for
-		// one-revision-at-a-time editing, not bulk imports. In this situation it
-		// suffers from issues of replica DB lag. We let WikiPage handle the total page
-		// and revision count, and we implement our own custom logic for the
-		// article (content page) count.
+		// The normal counting logic in ContentHandler::getSecondaryDataUpdates() is
+		// designed for one-revision-at-a-time editing, not bulk imports. In this
+		// situation it suffers from issues of replica DB lag. We let WikiPage
+		// handle the total page and revision count, and we implement our own custom
+		// logic for the article (content page) count.
 		if ( !$this->disableStatisticsUpdate ) {
 			$page = $this->wikiPageFactory->newFromTitle( $pageIdentity );
 
@@ -522,7 +540,7 @@ class WikiImporter {
 				wfDebug( __METHOD__ . ': Skipping article count adjustment for ' . $pageIdentity .
 					' because WikiPage::getRevisionRecord() returned null' );
 			} else {
-				$update = $page->newPageUpdater( $this->performer )->prepareUpdate();
+				$update = $page->newPageUpdater( $this->performer->getUser() )->prepareUpdate();
 				$countKey = 'title_' . CacheKeyHelper::getKeyForPage( $pageIdentity );
 				$countable = $update->isCountable();
 				if ( array_key_exists( $countKey, $this->countableCache ) &&
@@ -679,7 +697,7 @@ class WikiImporter {
 			$keepReading = $this->reader->read();
 			$skip = false;
 			$pageCount = 0;
-			while ( $keepReading ) {
+			while ( $keepReading && $this->reauthOperation === null ) {
 				$tag = $this->reader->localName;
 				if ( $this->pageOffset ) {
 					if ( $tag === 'page' ) {
@@ -808,7 +826,12 @@ class WikiImporter {
 		if ( isset( $logInfo['logtitle'] ) ) {
 			// @todo Using Title for non-local titles is a recipe for disaster.
 			// We should use ForeignTitle here instead.
-			$revision->setTitle( Title::newFromText( $logInfo['logtitle'] ) );
+			$logTitle = Title::newFromText( $logInfo['logtitle'] );
+			if ( $logTitle ) {
+				$revision->setTitle( $logTitle );
+			} else {
+				$this->notice( 'import-error-invalid', $logInfo['logtitle'] );
+			}
 		}
 
 		$revision->setNoUpdates( $this->mNoUpdates );
@@ -1258,10 +1281,18 @@ class WikiImporter {
 		} elseif ( !$title->canExist() ) {
 			$this->notice( 'import-error-special', $title->getPrefixedText() );
 			return false;
-		} elseif ( !$this->performer->definitelyCan( 'edit', $title ) ) {
-			# Do not import if the importing wiki user cannot edit this page
-			$this->notice( 'import-error-edit', $title->getPrefixedText() );
-			return false;
+		} else {
+			$status = PermissionStatus::newEmpty();
+			if ( !$this->performer->authorizeWrite( 'edit', $title, $status ) ) {
+				if ( $status->getReauthOperation() !== null ) {
+					$this->reauthOperation = $status->getReauthOperation();
+					return false;
+				}
+
+				// Do not import if the importing wiki user cannot edit this page
+				$this->notice( 'import-error-edit', $title->getPrefixedText() );
+				return false;
+			}
 		}
 
 		return [ $title, $foreignTitle ];
@@ -1324,6 +1355,20 @@ class WikiImporter {
 		// Reopen for the real import
 		UploadSourceAdapter::seekSource( $this->sourceAdapterId, 0 );
 		$this->openReader();
+	}
+
+	/**
+	 * Re-authentication helper method
+	 */
+	public function getReauthOperation(): ?string {
+		return $this->reauthOperation;
+	}
+
+	/**
+	 * Re-authentication helper method
+	 */
+	public function setAuthorizeOnly( bool $authorizeOnly ): void {
+		$this->authorizeOnly = $authorizeOnly;
 	}
 }
 

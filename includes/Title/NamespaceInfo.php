@@ -12,7 +12,6 @@ use MediaWiki\Config\ServiceOptions;
 use MediaWiki\Exception\MWException;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\HookContainer\HookRunner;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 
 /**
@@ -173,7 +172,7 @@ class NamespaceInfo {
 			throw new MWException( 'Can\'t determine talk page associated with relative section link' );
 		}
 
-		if ( $target->getInterwiki() !== '' ) {
+		if ( $target->isExternal() ) {
 			throw new MWException( 'Can\'t determine talk page associated with interwiki link' );
 		}
 
@@ -254,7 +253,7 @@ class NamespaceInfo {
 			throw new MWException( 'Can\'t determine talk page associated with relative section link' );
 		}
 
-		if ( $target->getInterwiki() !== '' ) {
+		if ( $target->isExternal() ) {
 			throw new MWException( 'Can\'t determine talk page associated with interwiki link' );
 		}
 

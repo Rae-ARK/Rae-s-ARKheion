@@ -11,18 +11,17 @@ use MediaWiki\Content\Content;
 use MediaWiki\Context\IContextSource;
 use MediaWiki\EditPage\SpamChecker;
 use MediaWiki\HookContainer\HookContainer;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Logging\LogFormatterFactory;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Page\PageReference;
 use MediaWiki\Page\RedirectLookup;
+use MediaWiki\PageEdit\PageEditAttemptState;
 use MediaWiki\Permissions\RateLimiter;
 use MediaWiki\Permissions\RateLimitSubject;
 use MediaWiki\Title\Title;
 use MediaWiki\User\UserFactory;
 use MediaWiki\User\UserIdentity;
 use Psr\Log\LoggerInterface;
-use Wikimedia\Message\MessageSpecifier;
 use Wikimedia\Rdbms\IConnectionProvider;
 use Wikimedia\Rdbms\ReadOnlyMode;
 
@@ -142,19 +141,17 @@ class EditConstraintFactory {
 	}
 
 	public function newRedirectConstraint(
-		?LinkTarget $allowedProblematicRedirectTarget,
+		PageEditAttemptState $editAttemptState,
 		Content $newContent,
 		?Content $originalContent,
 		PageReference $page,
-		MessageSpecifier $errorMessageWrapper,
 		?string $contentFormat,
 	): RedirectConstraint {
 		return new RedirectConstraint(
-			$allowedProblematicRedirectTarget,
+			$editAttemptState,
 			$newContent,
 			$originalContent,
 			$page,
-			$errorMessageWrapper,
 			$contentFormat,
 			$this->redirectLookup
 		);
@@ -162,17 +159,15 @@ class EditConstraintFactory {
 
 	public function newAccidentalRecreationConstraint(
 		Title $title,
-		bool $allowRecreation,
+		PageEditAttemptState $editAttemptState,
 		?string $startTime,
-		?MessageSpecifier $submitButtonLabel = null,
 	): AccidentalRecreationConstraint {
 		return new AccidentalRecreationConstraint(
 			$this->connectionProvider,
 			$this->logFormatterFactory,
 			$title,
-			$allowRecreation,
+			$editAttemptState,
 			$startTime,
-			$submitButtonLabel,
 		);
 	}
 

@@ -4,6 +4,8 @@
 // phpcs:disable MediaWiki.Commenting.FunctionComment.MissingParamTag -- Traits are not excluded
 // phpcs:disable MediaWiki.Commenting.FunctionComment.MissingDocumentationPublic -- Test traits are not excluded
 
+// @phan-file-suppress PhanAbstractStaticMethodCallInTrait
+
 namespace MediaWiki\Tests\Unit\Revision;
 
 use LogicException;
@@ -19,13 +21,15 @@ use MediaWiki\Revision\SuppressedDataException;
 use MediaWiki\Tests\Mocks\Content\DummyContentForTesting;
 use MediaWiki\Tests\Unit\Permissions\MockAuthorityTrait;
 use MediaWiki\User\UserIdentityValue;
+use MediaWikiTestCaseTrait;
 
 /**
  * @covers \MediaWiki\Revision\RevisionRecord
- *
- * @note Expects to be used in classes that extend MediaWikiUnitTestCase.
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait RevisionRecordTests {
+
+	use MediaWikiTestCaseTrait;
 	use MockAuthorityTrait;
 
 	/**
@@ -33,12 +37,6 @@ trait RevisionRecordTests {
 	 * @return RevisionRecord
 	 */
 	abstract protected function newRevision( array $rowOverrides = [] );
-
-	/**
-	 * provided by MediaWikiTestCaseTrait
-	 * @param string $regex
-	 */
-	abstract public function filterDeprecated( $regex );
 
 	public function testGetIdSuccessful() {
 		$revision = $this->newRevision( [ 'wikiId' => 'acmewiki', 'rev_id' => 5 ] );
@@ -352,7 +350,14 @@ trait RevisionRecordTests {
 	}
 
 	public static function provideUserCanBitfield() {
-		yield [ 0, 0, [], null, true ];
+		// Any valid $field returns true when the revision is fully visible
+		yield [
+			0,
+			RevisionRecord::DELETED_TEXT,
+			[],
+			null,
+			true
+		];
 		// Bitfields match, user has no permissions
 		yield [
 			RevisionRecord::DELETED_TEXT,
@@ -447,6 +452,43 @@ trait RevisionRecordTests {
 			$expected,
 			RevisionRecord::userCanBitfield( $bitField, $field, $performer, $title )
 		);
+	}
+
+	/** @dataProvider provideUserCanBitfieldFieldValidation */
+	public function testUserCanBitfieldFieldValidation( int $field, bool $shouldThrow ): void {
+		$performer = $this->mockRegisteredAuthorityWithPermissions( [] );
+
+		if ( $shouldThrow ) {
+			$this->expectException( \UnexpectedValueException::class );
+		} else {
+			$this->expectNotToPerformAssertions();
+		}
+
+		RevisionRecord::userCanBitfield( 0, $field, $performer );
+	}
+
+	public static function provideUserCanBitfieldFieldValidation(): iterable {
+		$validFields = [
+			RevisionRecord::DELETED_TEXT,
+			RevisionRecord::DELETED_COMMENT,
+			RevisionRecord::DELETED_USER,
+			RevisionRecord::DELETED_RESTRICTED,
+		];
+
+		for ( $field = 0; $field <= 15; $field++ ) {
+			yield 'Bitfield with value ' . $field => [
+				'field' => $field,
+				'shouldThrow' => !in_array( $field, $validFields, true ),
+			];
+		}
+	}
+
+	public function testUserCanBitfieldRejectsUnknownBits() {
+		$this->expectException( \UnexpectedValueException::class );
+
+		$performer = $this->mockRegisteredAuthorityWithPermissions( [] );
+
+		RevisionRecord::userCanBitfield( 16, 16, $performer );
 	}
 
 	public static function provideHasSameContent() {

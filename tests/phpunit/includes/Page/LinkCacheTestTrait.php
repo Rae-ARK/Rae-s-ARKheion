@@ -1,8 +1,8 @@
 <?php
 
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Page\PageReference;
+use MediaWiki\Title\LinkTarget;
 
 /**
  * A trait providing utility functions for testing LinkCache.
@@ -11,6 +11,7 @@ use MediaWiki\Page\PageReference;
  *
  * @stable to use
  * @since 1.37
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait LinkCacheTestTrait {
 

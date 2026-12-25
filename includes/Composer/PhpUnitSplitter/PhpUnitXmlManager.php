@@ -165,9 +165,8 @@ class PhpUnitXmlManager {
 				$seenFiles[$file] = 1;
 			}
 		}
-		$suites = $this->buildSuites( $validClasses, $groups - 1 );
+		$suites = $this->buildSuites( $validClasses, $groups );
 		$unitFile->addSplitGroups( $suites );
-		$unitFile->addSpecialCaseTests( $groups );
 		$unitFile->saveToDisk( $this->getPhpUnitXmlTarget() );
 	}
 
@@ -199,7 +198,7 @@ class PhpUnitXmlManager {
 	}
 
 	/**
-	 * We don't have access to Mediawiki's HTTPRequestFactory here since we are in a minimal
+	 * We don't have access to Mediawiki's HttpRequestFactory here since we are in a minimal
 	 * bootstrap and Mediawiki Services are not loaded. Use Guzzle to make a simple
 	 * unauthenticated GET for the results cache file. If anything goes wrong, we just continue
 	 * to split / run the tests without cached timing data.
@@ -208,7 +207,12 @@ class PhpUnitXmlManager {
 	 */
 	private static function downloadResultsCacheFile( string $resultsCacheUrl ): ?string {
 		$client = self::createGuzzleClient();
-		$content = $client->get( $resultsCacheUrl )->getBody()->getContents();
+		// A split without timing data makes the test run much slower than a slow download.
+		// Thus, wait for a maximum of 30 seconds. See T438928.
+		$content = $client->get( $resultsCacheUrl, [
+			'connect_timeout' => 5,
+			'timeout' => 30,
+		] )->getBody()->getContents();
 		if ( !$content ) {
 			return null;
 		}
@@ -260,7 +264,7 @@ class PhpUnitXmlManager {
 	}
 
 	/**
-	 * We don't have access to Mediawiki's HTTPRequestFactory here since we are in a minimal
+	 * We don't have access to Mediawiki's HttpRequestFactory here since we are in a minimal
 	 * bootstrap and Mediawiki Services are not loaded. Use Guzzle to make a simple
 	 * unauthenticated POST to the results server, to let it know that new results are available
 	 * for this job.

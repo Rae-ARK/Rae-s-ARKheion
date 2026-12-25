@@ -9,7 +9,6 @@ use MediaWiki\OutputTransform\OutputTransformStage;
 use MediaWiki\OutputTransform\Stages\HandleParsoidSectionLinks;
 use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Parser\ParserOutput;
-use MediaWiki\Parser\Parsoid\PageBundleParserOutputConverter;
 use MediaWiki\Skin\Skin;
 use MediaWiki\Tests\OutputTransform\OutputTransformStageTestBase;
 use Psr\Log\NullLogger;
@@ -28,11 +27,24 @@ class HandleParsoidSectionLinksTest extends OutputTransformStageTestBase {
 	}
 
 	public static function provideShouldRun(): iterable {
-		yield [ PageBundleParserOutputConverter::parserOutputFromPageBundle( new HtmlPageBundle( '' ) ), ParserOptions::newFromAnon(), [] ];
+		yield [
+			self::getStubPageBundleParserOutputConverter()
+				->parserOutputFromPageBundle(
+					new HtmlPageBundle( '' ),
+					isParsoidContent: true,
+				),
+			ParserOptions::newFromAnon(),
+			[],
+		];
 	}
 
 	public static function provideShouldNotRun(): iterable {
 		yield [ new ParserOutput(), ParserOptions::newFromAnon(), [] ];
+	}
+
+	/** @dataProvider provideShouldNotRun */
+	public function testShouldNotRun( ParserOutput $parserOutput, ParserOptions $popts, array $options ) {
+		$this->assertFalse( $this->createStage()->shouldRun( $parserOutput, $popts, $options ) );
 	}
 
 	private static function newParserOutput(
@@ -42,8 +54,8 @@ class HandleParsoidSectionLinksTest extends OutputTransformStageTestBase {
 		?string $fragment = null,
 		string ...$flags,
 	): ParserOutput {
-		$po = PageBundleParserOutputConverter::parserOutputFromPageBundle(
-			new HtmlPageBundle( $rawText ?? '' )
+		$po = self::getStubPageBundleParserOutputConverter()->parserOutputFromPageBundle(
+			new HtmlPageBundle( $rawText ?? '' ), isParsoidContent: true
 		);
 		if ( $parserOptions !== null ) {
 			$po->setFromParserOptions( $parserOptions );
@@ -104,7 +116,7 @@ class HandleParsoidSectionLinksTest extends OutputTransformStageTestBase {
 				'anchor' => '',
 			],
 		] );
-		$input = '<section id="a"><h2 id="foo">Foo</h2>Bar</section>';
+		$input = '<section id="a"><h2 id="foo" data-mw-wikitext="">Foo</h2>Bar</section>';
 
 		$expected = '<section id="a" aria-labelledby="foo"><div class="mw-heading mw-heading-1"><h2 id="foo">Foo</h2></div>Bar</section>';
 		$pOpts = ParserOptions::newFromAnon();
@@ -128,11 +140,11 @@ class HandleParsoidSectionLinksTest extends OutputTransformStageTestBase {
 		yield 'Standard Parsoid output: collapsible with links' => [
 			self::newParserOutput( $input, $pOpts, $toc, $input ),
 			$pOpts, $options,
-			self::newParserOutput( $expected, $pOpts, $toc, $input )
+			self::newParserOutput( $expected, $pOpts, $toc, $input, 'collapsible-sections' )
 		];
 
 		// Test that an existing heading <div> wrapper is reused (T357826)
-		$input = '<section id="a"><div class="mw-heading mw-heading2" id="b">prefix<h2 id="foo">Foo</h2>suffix</div>Bar</section>';
+		$input = '<section id="a"><div class="mw-heading mw-heading2" id="b">prefix<h2 id="foo" data-mw-wikitext="">Foo</h2>suffix</div>Bar</section>';
 		$expected = '<section id="a" aria-labelledby="foo"><div class="mw-heading mw-heading2" id="b">prefix<h2 id="foo">Foo</h2>!<a id="c">edit</a>!suffix</div>Bar</section>';
 		$pOpts = ParserOptions::newFromAnon();
 		yield 'Output with existing div: with links' => [
@@ -148,11 +160,11 @@ class HandleParsoidSectionLinksTest extends OutputTransformStageTestBase {
 		yield 'Output with existing div: collapsible with links' => [
 			self::newParserOutput( $input, $pOpts, $toc, $input ),
 			$pOpts, $options,
-			self::newParserOutput( $expected, $pOpts, $toc, $input )
+			self::newParserOutput( $expected, $pOpts, $toc, $input, 'collapsible-sections' )
 		];
 
 		// Empty string isn't a valid id
-		$input = '<section id="a"><h2 id="">Foo</h2>Bar</section>';
+		$input = '<section id="a"><h2 id="" data-mw-wikitext="">Foo</h2>Bar</section>';
 		$expected = '<section id="a"><h2 id="">Foo</h2>Bar</section>';
 		$pOpts = ParserOptions::newFromAnon();
 		yield 'Heading with empty id is skipped' => [

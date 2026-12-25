@@ -28,6 +28,7 @@ class HttpRequestFactory {
 		MainConfigNames::HTTPConnectTimeout,
 		MainConfigNames::HTTPMaxTimeout,
 		MainConfigNames::HTTPMaxConnectTimeout,
+		MainConfigNames::HTTPUserAgentContact,
 		MainConfigNames::LocalVirtualHosts,
 		MainConfigNames::LocalHTTPProxy,
 	];
@@ -60,16 +61,18 @@ class HttpRequestFactory {
 	 *   - maxRedirects        Maximum number of redirects to follow (defaults to 5)
 	 *   - followRedirects     Whether to follow redirects (defaults to false).
 	 *                         Note: this should only be used when the target URL is trusted,
-	 *                         to avoid attacks on intranet services accessible by HTTP.
+	 *                         and use with 'redirectValidator' to be safer.
+	 *   - redirectValidator   Callback invoked with the target URL before following a redirect,
+	 *                         return a non-good status to abort the request.
 	 *   - userAgent           A user agent, if you want to override the default
-	 *                         "MediaWiki/{MW_VERSION}".
+	 *                         "MediaWiki/{MW_VERSION} ({CONTACT_URL})".
 	 *   - logger              A \Psr\Logger\LoggerInterface instance for debug logging
 	 *   - username            Username for HTTP Basic Authentication
 	 *   - password            Password for HTTP Basic Authentication
 	 *   - originalRequest     Information about the original request (as a WebRequest object or
 	 *                         an associative array with 'ip' and 'userAgent').
 	 * @phpcs:ignore Generic.Files.LineLength
-	 * @phan-param array{timeout?:int|string,connectTimeout?:int|string,postData?:string|array,proxy?:?string,noProxy?:bool,sslVerifyHost?:bool,sslVerifyCert?:bool,caInfo?:?string,maxRedirects?:int,followRedirects?:bool,userAgent?:string,method?:string,logger?:\Psr\Log\LoggerInterface,username?:string,password?:string,originalRequest?:\MediaWiki\Request\WebRequest|array{ip:string,userAgent:string}} $options
+	 * @phan-param array{timeout?:int|string,connectTimeout?:int|string,postData?:string|array,proxy?:?string,noProxy?:bool,sslVerifyHost?:bool,sslVerifyCert?:bool,caInfo?:?string,maxRedirects?:int,followRedirects?:bool,redirectValidator?:callable(string):\StatusValue,userAgent?:string,method?:string,logger?:\Psr\Log\LoggerInterface,username?:string,password?:string,originalRequest?:\MediaWiki\Request\WebRequest|array{ip:string,userAgent:string}} $options
 	 * @param string $caller The method making this request, for profiling @phan-mandatory-param
 	 * @return MWHttpRequest
 	 * @see MWHttpRequest::__construct
@@ -191,10 +194,14 @@ class HttpRequestFactory {
 	}
 
 	/**
+	 * @see $wgHTTPUserAgentContact
 	 * @return string
 	 */
 	public function getUserAgent() {
-		return 'MediaWiki/' . MW_VERSION;
+		// T245170: Also applied to MultiHttpClient.
+		// T400881, T422686: Also applied to ForeignAPIRepo, and others.
+		$contact = $this->options->get( MainConfigNames::HTTPUserAgentContact );
+		return 'MediaWiki/' . MW_VERSION . " ($contact)";
 	}
 
 	/**

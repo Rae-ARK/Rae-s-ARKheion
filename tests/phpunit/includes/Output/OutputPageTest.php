@@ -17,6 +17,7 @@ use MediaWiki\Page\PageIdentity;
 use MediaWiki\Page\PageReference;
 use MediaWiki\Page\PageReferenceValue;
 use MediaWiki\Page\PageStoreRecord;
+use MediaWiki\Parser\Parser;
 use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Parser\ParserOutput;
 use MediaWiki\Parser\ParserOutputFlags;
@@ -37,6 +38,7 @@ use MediaWiki\Title\TitleValue;
 use MediaWiki\User\User;
 use MediaWiki\Utils\MWTimestamp;
 use PHPUnit\Framework\MockObject\MockObject;
+use Wikimedia\HtmlArmor\HtmlArmor;
 use Wikimedia\Rdbms\FakeResultWrapper;
 use Wikimedia\TestingAccessWrapper;
 use Wikimedia\Timestamp\TimestampFormat as TS;
@@ -59,7 +61,6 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 
 	private const RSS_TEST_LINK = '<link rel="alternate" type="application/rss+xml" title="&quot;Test&quot; RSS feed" href="fake-link">';
 	private const ATOM_TEST_LINK = '<link rel="alternate" type="application/atom+xml" title="&quot;Test&quot; Atom feed" href="fake-link">';
-	// phpcs:enable
 
 	// Ensure that we don't affect the global ResourceLoader state.
 	protected function setUp(): void {
@@ -372,6 +373,21 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 		);
 	}
 
+	public function testLinksWebAppManifest() {
+		$op = $this->newInstance( [ MainConfigNames::WebAppManifest => [] ] );
+
+		$this->assertSame(
+			'<link rel="manifest" href="/mw/rest.php/site/v1/manifest">',
+			$op->getHeadLinksArray()['manifest']
+		);
+	}
+
+	public function testOmitsWebAppManifestLinkWhenDisabled() {
+		$op = $this->newInstance( [ MainConfigNames::WebAppManifest => false ] );
+
+		$this->assertArrayNotHasKey( 'manifest', $op->getHeadLinksArray() );
+	}
+
 	/**
 	 * @dataProvider provideFeedLinkData
 	 */
@@ -576,8 +592,10 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 		$op->addBodyClasses( [ 'd', 'e' ] );
 		$op->addBodyClasses( 'a' );
 
-		$this->assertStringContainsString( '<body class="a mediawiki b c d e ',
-			'' . $op->headElement( $op->getContext()->getSkin() ) );
+		$this->assertStringContainsString(
+			'<body class="mediawiki ltr sitedir-ltr mw-hide-empty-elt action-view a b c d e skin-fallback ns-0 ns-subject mw-editable page-My_test_page rootpage-My_test_page"',
+			(string)$op->headElement( $op->getContext()->getSkin() )
+		);
 	}
 
 	public function testArticleBodyOnly() {
@@ -620,8 +638,8 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 		}
 
 		// Make sure it's not too recent
-		$config['CacheEpoch'] ??= '20000101000000';
-		$config['CachePages'] ??= true;
+		$config[MainConfigNames::CacheEpoch] ??= '20000101000000';
+		$config[MainConfigNames::CachePages] ??= true;
 
 		$op = $this->newInstance( $config, $request );
 
@@ -891,6 +909,124 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 		$op->setPageTitle( $msg );
 	}
 
+	/**
+	 * @dataProvider provideUnprefixedDisplayTitle
+	 * @covers \MediaWiki\Output\OutputPage::getUnprefixedDisplayTitle
+	 */
+	public function testUnprefixedDisplayTitle( int $ns, ?string $displayTitle, string $expected ) {
+		$op = $this->newInstance();
+		$op->setTitle( Title::makeTitle( $ns, 'Foo' ) );
+		if ( $displayTitle !== null ) {
+			$op->setDisplayTitle( $displayTitle );
+		}
+		$this->assertSame( $expected, $op->getUnprefixedDisplayTitle() );
+		// ::getUnprefixedDisplayTitle() is just the main part of the split.
+		$this->assertSame(
+			$expected,
+			HtmlArmor::getHtml( $op->getDisplayTitleParts()[2] )
+		);
+	}
+
+	/**
+	 * @covers \MediaWiki\Output\OutputPage::setDisplayTitleParts
+	 * @covers \MediaWiki\Output\OutputPage::getDisplayTitleParts
+	 * @covers \MediaWiki\Output\OutputPage::getUnprefixedDisplayTitle
+	 */
+	public function testDisplayTitleParts() {
+		$op = $this->newInstance();
+		$op->setTitle( Title::makeTitle( NS_TALK, 'Foo' ) );
+
+		$formatted = Parser::formatPageTitle( 'Talk', ':', new HtmlArmor( '<i>Not Bar</i>' ) );
+		$op->setDisplayTitleParts( 'Talk', ':', new HtmlArmor( '<i>Bar</i>' ), new HtmlArmor( $formatted ) );
+		// The parts are kept, not recovered from the combined string...
+		$this->assertSame(
+			[ 'Talk', ':', '<i>Bar</i>' ],
+			array_map( HtmlArmor::getHtml( ... ), $op->getDisplayTitleParts() )
+		);
+		$this->assertSame( '<i>Bar</i>', $op->getUnprefixedDisplayTitle() );
+		// ...and the display title is the formatted whole.
+		$this->assertSame( $formatted, $op->getDisplayTitle() );
+
+		// Setting a combined display title discards the stale parts.
+		$op->setDisplayTitle( 'Talk:Baz' );
+		$this->assertSame(
+			[ 'Talk', ':', 'Baz' ],
+			array_map( HtmlArmor::getHtml( ... ), $op->getDisplayTitleParts() )
+		);
+	}
+
+	/**
+	 * @covers \MediaWiki\Output\OutputPage::getDisplayTitleParts
+	 * @covers \MediaWiki\Output\OutputPage::getUnprefixedDisplayTitle
+	 */
+	public function testDisplayTitlePartsAreSanitized() {
+		$op = $this->newInstance();
+		$op->setTitle( Title::makeTitle( NS_TALK, 'Foo' ) );
+		$evil = 'Foo<span onmouseover="alert(1)">x</span><script>alert(2)</script>';
+		$safe = 'Foo<span>x</span>&lt;script&gt;alert(2)&lt;/script&gt;';
+
+		$op->setDisplayTitleParts(
+			new HtmlArmor( '<b onclick="alert(3)">Talk</b>' ), ':', new HtmlArmor( $evil )
+		);
+		$this->assertSame(
+			[ '<b>Talk</b>', ':', $safe ],
+			array_map( HtmlArmor::getHtml( ... ), $op->getDisplayTitleParts() )
+		);
+		$this->assertSame( $safe, $op->getUnprefixedDisplayTitle() );
+
+		// Unsplit fallback
+		$op->setDisplayTitle( "Talk:$evil" );
+		$this->assertSame( $safe, $op->getUnprefixedDisplayTitle() );
+	}
+
+	/**
+	 * The display title of the page is separate from the title text in
+	 * the metadata: a ParserOutput does not change it.
+	 *
+	 * @covers \MediaWiki\Output\OutputPage::getDisplayTitle
+	 * @covers \MediaWiki\Output\OutputPage::getDisplayTitleParts
+	 */
+	public function testDisplayTitleIsNotMetadata() {
+		$op = $this->newInstance();
+		$op->setTitle( Title::makeTitle( NS_TALK, 'Foo' ) );
+		$op->setDisplayTitleParts( 'Talk', ':', 'Bar' );
+
+		$po = new ParserOutput();
+		$po->setDisplayTitleParts( 'Help', ':', 'Message' );
+		$op->addParserOutputMetadata( $po );
+		$op->getMetadata()->setDisplayTitleParts( 'User', ':', 'Other' );
+
+		$this->assertSame( 'Talk:Bar', $op->getDisplayTitle() );
+		$this->assertSame(
+			[ 'Talk', ':', 'Bar' ],
+			array_map( HtmlArmor::getHtml( ... ), $op->getDisplayTitleParts() )
+		);
+	}
+
+	public static function provideUnprefixedDisplayTitle() {
+		return [
+			'No display title' => [ NS_TALK, null, 'Foo' ],
+			'Unsplit display title' => [ NS_TALK, 'Talk:Bar', 'Bar' ],
+			'Unsplit display title, different case' => [ NS_TALK, 'talk:Bar', 'Bar' ],
+			// The prefix isn't this page's namespace, so it isn't a prefix.
+			'Unsplittable display title' => [ NS_TALK, 'User:Bar', 'User:Bar' ],
+			'Colon in a main namespace display title' => [ NS_MAIN, 'Foo: The Bar', 'Foo: The Bar' ],
+			'Formatted display title' => [
+				NS_TALK, Parser::formatPageTitle( 'Talk', ':', 'Bar' ), 'Bar',
+			],
+			// In the main namespace there are no namespace/separator spans.
+			'Formatted main namespace display title' => [
+				NS_MAIN, Parser::formatPageTitle( '', ':', 'Bar' ), 'Bar',
+			],
+			// As produced by Parser::formatPageTitle() with a title language.
+			'Formatted display title with a language wrapper' => [
+				NS_TALK,
+				'<span lang="en" dir="ltr">' . Parser::formatPageTitle( 'Talk', ':', 'Bar' ) . '</span>',
+				'Bar',
+			],
+		];
+	}
+
 	public function testSetTitle() {
 		$op = $this->newInstance();
 
@@ -1027,16 +1163,6 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 			],
 			// @todo Anything else to test?
 		];
-	}
-
-	public function testPrintable() {
-		$op = $this->newInstance();
-
-		$this->assertFalse( $op->isPrintable() );
-
-		$op->setPrintable();
-
-		$this->assertTrue( $op->isPrintable() );
 	}
 
 	public function testDisable() {
@@ -1180,31 +1306,15 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 		);
 		$this->assertSame( [ 'pt:E' ], $op->getLanguageLinks() );
 
-		$pOut1 = $this->createParserOutputStub( [
-			'getLinkList' => static function ( $type ) {
-				if ( $type !== ParserOutputLinkTypes::LANGUAGE ) {
-					return [];
-				}
-				return [
-					[ 'link' => TitleValue::tryNew( NS_MAIN, 'F', '', 'he' ) ],
-					[ 'link' => TitleValue::tryNew( NS_MAIN, 'G', 'y', 'ar' ) ],
-				];
-			},
-		] );
+		$pOut1 = new ParserOutput( '' );
+		$pOut1->addLanguageLink( TitleValue::tryNew( NS_MAIN, 'F', '', 'he' ) );
+		$pOut1->addLanguageLink( TitleValue::tryNew( NS_MAIN, 'G', 'y', 'ar' ) );
 		$op->addParserOutputMetadata( $pOut1 );
 		$this->assertSame( [ 'ar:G#y', 'he:F', 'pt:E' ], $op->getLanguageLinks() );
 
 		# Duplicates are removed in OutputPage (T26502)
-		$pOut2 = $this->createParserOutputStub( [
-			'getLinkList' => static function ( $type ) {
-				if ( $type !== ParserOutputLinkTypes::LANGUAGE ) {
-					return [];
-				}
-				return [
-					[ 'link' => TitleValue::tryNew( NS_MAIN, 'H', '', 'pt' ) ],
-				];
-			},
-		] );
+		$pOut2 = new ParserOutput( '' );
+		$pOut2->addLanguageLink( TitleValue::tryNew( NS_MAIN, 'H', '', 'pt' ) );
 		$op->addParserOutput( $pOut2, ParserOptions::newFromAnon() );
 		$this->assertSame( [ 'ar:G#y', 'he:F', 'pt:E' ], $op->getLanguageLinks() );
 	}
@@ -1404,7 +1514,7 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 				->willReturnCallback( $variantLinkCallback );
 			$mockLanguageConverter
 				->method( 'convertHtml' )
-				->willReturnCallback( 'strrev' );
+				->willReturnCallback( strrev( ... ) );
 
 			$languageConverterFactory = $this
 				->createMock( LanguageConverterFactory::class );
@@ -1718,6 +1828,7 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 			'getExtraCSPDefaultSrcs',
 			'getExtraCSPStyleSrcs',
 			'getExtraCSPScriptSrcs',
+			'getLimitReportData',
 			'getLimitReportJSData',
 			'getAllFlags',
 		];
@@ -1741,51 +1852,38 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 		$op = $this->newInstance();
 		$this->assertSame( [], $op->getTemplateIds() );
 
-		// Test with no template id's
-		$stubPOEmpty = $this->createParserOutputStub();
-		$op->addParserOutputMetadata( $stubPOEmpty );
+		// Test with no template ids
+		$poEmpty = new ParserOutput( '' );
+		$op->addParserOutputMetadata( $poEmpty );
 		$this->assertSame( [], $op->getTemplateIds() );
 
-		// Test with some arbitrary template id's
-		$mkList = static function ( $ids, $pageid ) {
-			$list = [];
+		// Test with some arbitrary template ids
+		$mkParserOutput = static function ( $ids, $pageid ) {
+			$po = new ParserOutput( '' );
 			foreach ( $ids as $ns => $arr ) {
 				foreach ( $arr as $dbkey => $revid ) {
-					$list[] = [
-						'link' => new TitleValue( $ns, (string)$dbkey ),
-						'pageid' => $pageid,
-						'revid' => $revid,
-					];
+					$po->addTemplate( new TitleValue( $ns, (string)$dbkey ), $pageid, $revid );
 				}
 			}
-			return $list;
+			return $po;
 		};
-		$mkGetLinkList = static fn ( $ids, $pageid ) => static fn ( $lt ) =>
-			match ( $lt ) {
-			ParserOutputLinkTypes::TEMPLATE => $mkList( $ids, $pageid ),
-			default => [],
-			};
 
 		$ids = [
 			NS_MAIN => [ 'A' => 3, 'B' => 17 ],
 			NS_TALK => [ 'C' => 31 ],
 			NS_MEDIA => [ 'D' => -1 ],
 		];
-		$stubPO1 = $this->createParserOutputStub(
-			'getLinkList', $mkGetLinkList( $ids, 42 )
-		);
+		$po1 = $mkParserOutput( $ids, 42 );
 
-		$op->addParserOutputMetadata( $stubPO1 );
+		$op->addParserOutputMetadata( $po1 );
 		$this->assertSame( $ids, $op->getTemplateIds() );
 
-		// Test merging with a second set of id's
+		// Test merging with a second set of ids
 		$ids2 = [
 				NS_MAIN => [ 'E' => 1234 ],
 				NS_PROJECT => [ 'F' => 5678 ],
 		];
-		$stubPO2 = $this->createParserOutputStub(
-			'getLinkList', $mkGetLinkList( $ids2, 4242 )
-		);
+		$po2 = $mkParserOutput( $ids2, 4242 );
 
 		$finalIds = [
 			NS_MAIN => [ 'E' => 1234, 'A' => 3, 'B' => 17 ],
@@ -1794,11 +1892,11 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 			NS_PROJECT => [ 'F' => 5678 ],
 		];
 
-		$op->addParserOutput( $stubPO2, ParserOptions::newFromAnon() );
+		$op->addParserOutput( $po2, ParserOptions::newFromAnon() );
 		$this->assertEqualsCanonicalizing( $finalIds, $op->getTemplateIds() );
 
-		// Test merging with an empty set of id's
-		$op->addParserOutputMetadata( $stubPOEmpty );
+		// Test merging with an empty set of ids
+		$op->addParserOutputMetadata( $poEmpty );
 		$this->assertEqualsCanonicalizing( $finalIds, $op->getTemplateIds() );
 	}
 
@@ -1807,26 +1905,20 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( [], $op->getFileSearchOptions() );
 
 		// Test with no files
-		$stubPOEmpty = $this->createParserOutputStub();
+		$poEmpty = new ParserOutput( '' );
 
-		$op->addParserOutputMetadata( $stubPOEmpty );
+		$op->addParserOutputMetadata( $poEmpty );
 		$this->assertSame( [], $op->getFileSearchOptions() );
 
-		// Test with some arbitrary template id's
-		$mkList = static function ( $ids ) {
-			$list = [];
-			foreach ( $ids as $dbkey => $arr ) {
-				$list[] = [
-					'link' => new TitleValue( NS_FILE, (string)$dbkey ),
-				] + $arr;
+		$mkParserOutput = static function ( $files ) {
+			$po = new ParserOutput( '' );
+			foreach ( $files as $dbkey => $arr ) {
+				$po->addImage(
+					new TitleValue( NS_FILE, (string)$dbkey ), $arr['time'], $arr['sha1']
+				);
 			}
-			return $list;
+			return $po;
 		};
-		$mkGetLinkList = static fn ( $ids ) => static fn ( $lt ) =>
-			match ( $lt ) {
-			ParserOutputLinkTypes::MEDIA => $mkList( $ids ),
-			default => [],
-			};
 
 		// Test with some arbitrary files
 		$files1 = [
@@ -1837,11 +1929,9 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 			],
 		];
 
-		$stubPO1 = $this->createParserOutputStub(
-			'getLinkList', $mkGetLinkList( $files1 )
-		);
+		$po1 = $mkParserOutput( $files1 );
 
-		$op->addParserOutput( $stubPO1, ParserOptions::newFromAnon() );
+		$op->addParserOutput( $po1, ParserOptions::newFromAnon() );
 		$this->assertSame( $files1, $op->getFileSearchOptions() );
 
 		// Test merging with a second set of files
@@ -1850,15 +1940,13 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 			'B' => [ 'time' => null, 'sha1' => null ],
 		];
 
-		$stubPO2 = $this->createParserOutputStub(
-			'getLinkList', $mkGetLinkList( $files2 )
-		);
+		$po2 = $mkParserOutput( $files2 );
 
-		$op->addParserOutputMetadata( $stubPO2 );
+		$op->addParserOutputMetadata( $po2 );
 		$this->assertEqualsCanonicalizing( array_merge( $files2, $files1 ), $op->getFileSearchOptions() );
 
 		// Test merging with an empty set of files
-		$op->addParserOutput( $stubPOEmpty, ParserOptions::newFromAnon() );
+		$op->addParserOutput( $poEmpty, ParserOptions::newFromAnon() );
 		$this->assertEqualsCanonicalizing( array_merge( $files2, $files1 ), $op->getFileSearchOptions() );
 	}
 
@@ -2561,12 +2649,14 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 		$op->setPreventClickjacking( false );
 		$this->assertFalse( $op->getPreventClickjacking() );
 
-		$pOut1 = $this->createParserOutputStub( 'getPreventClickjacking', true );
+		$pOut1 = new ParserOutput( '' );
+		$pOut1->setPreventClickjacking( true );
 		$op->addParserOutputMetadata( $pOut1 );
 		$this->assertTrue( $op->getPreventClickjacking() );
 
 		// The ParserOutput can't allow, only prevent
-		$pOut2 = $this->createParserOutputStub( 'getPreventClickjacking', false );
+		$pOut2 = new ParserOutput( '' );
+		$pOut2->setPreventClickjacking( false );
 		$op->addParserOutputMetadata( $pOut2 );
 		$this->assertTrue( $op->getPreventClickjacking() );
 
@@ -2720,7 +2810,6 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 					. "});</script>"
 			],
 		];
-		// phpcs:enable
 	}
 
 	/**
@@ -2801,7 +2890,6 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 				'<link rel="stylesheet" href="/w/load.php?lang=en&amp;modules=user.styles&amp;only=styles&amp;version=94mvi">',
 			],
 		];
-		// phpcs:enable
 	}
 
 	/**
@@ -2893,70 +2981,6 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 		];
 	}
 
-	/** @dataProvider provideTransformCssMedia */
-	protected function testTransformCssMedia( $queryData, $media, $expectedReturn ) {
-		$fauxRequest = new FauxRequest( $queryData, false );
-
-		$actualReturn = OutputPage::transformCssMedia( $media, $fauxRequest );
-		$this->assertSame( $expectedReturn, $actualReturn );
-	}
-
-	public static function provideTransformCssMedia() {
-		yield 'On printable request, screen returns null' => [
-			'queryData' => [ 'printable' => '1' ],
-			'media' => 'screen',
-			'expectedReturn' => null,
-		];
-
-		yield 'On printable request, screen media query returns null' => [
-			'queryData' => [ 'printable' => '1' ],
-			'media' => self::SCREEN_MEDIA_QUERY,
-			'expectedReturn' => null,
-		];
-
-		yield 'On printable request, screen media query with only returns null' => [
-			'queryData' => [ 'printable' => '1' ],
-			'media' => self::SCREEN_ONLY_MEDIA_QUERY,
-			'expectedReturn' => null,
-		];
-
-		yield 'On printable request, media print returns empty string' => [
-			'queryData' => [ 'printable' => '1' ],
-			'media' => 'print',
-			'expectedReturn' => '',
-		];
-
-		yield 'On screen request, screen media type is preserved' => [
-			'queryData' => [],
-			'media' => 'screen',
-			'expectedReturn' => 'screen',
-		];
-
-		yield 'On screen request, handheld media type is preserved' => [
-			'queryData' => [],
-			'media' => 'handheld',
-			'expectedReturn' => 'handheld',
-		];
-
-		yield 'On screen request, screen media query is preserved.' => [
-			'queryData' => [],
-			'media' => self::SCREEN_MEDIA_QUERY,
-			'expectedReturn' => self::SCREEN_MEDIA_QUERY,
-		];
-
-		yield 'On screen request, screen media query with only is preserved.' => [
-			'queryData' => [],
-			'media' => self::SCREEN_ONLY_MEDIA_QUERY,
-			'expectedReturn' => self::SCREEN_ONLY_MEDIA_QUERY,
-		];
-
-		yield 'On screen request, print media type is preserved' => [
-			'queryData' => [],
-			'media' => 'print',
-			'expectedReturn' => 'print',
-		];
-	}
-
 	public function testIsTOCEnabled() {
 		$op = $this->newInstance();
 		$this->assertFalse( $op->isTOCEnabled() );
@@ -2978,6 +3002,109 @@ class OutputPageTest extends MediaWikiIntegrationTestCase {
 		$op->addParserOutputMetadata( $pOut1 );
 		$this->assertTrue( $op->isTOCEnabled() );
 		$this->assertTrue( $op->getOutputFlag( ParserOutputFlags::SHOW_TOC ) );
+	}
+
+	/**
+	 * @covers \MediaWiki\Output\OutputPage::addParserOutputMetadata
+	 */
+	public function testFlagsAreVisibleInOutputPageParserOutputHook() {
+		$op = $this->newInstance();
+		$po = new ParserOutput();
+		$po->setOutputFlag( ParserOutputFlags::NO_GALLERY );
+		$seen = null;
+		$this->setTemporaryHook( 'OutputPageParserOutput',
+			static function ( OutputPage $out ) use ( &$seen ) {
+				$seen = $out->getOutputFlag( ParserOutputFlags::NO_GALLERY );
+			}
+		);
+		$op->addParserOutputMetadata( $po );
+		// ::collectMetadata() copies the flags before the hook runs.
+		$this->assertTrue( $seen );
+		$this->assertTrue( $op->getOutputFlag( ParserOutputFlags::NO_GALLERY ) );
+	}
+
+	/**
+	 * @covers \MediaWiki\Output\OutputPage::addParserOutputMetadata
+	 */
+	public function testFlagChangeInOutputPageParserOutputHookIsDeprecated() {
+		$op = $this->newInstance();
+		$po = new ParserOutput();
+		$po->setOutputFlag( ParserOutputFlags::NO_GALLERY );
+		$this->setTemporaryHook( 'OutputPageParserOutput',
+			static function ( OutputPage $out, ParserOutput $po ) {
+				$po->setOutputFlag( ParserOutputFlags::NO_GALLERY, false );
+				$po->setOutputFlag( ParserOutputFlags::SHOW_TOC );
+			}
+		);
+		$this->expectDeprecationAndContinue(
+			'/Changing ParserOutput flags in the OutputPageParserOutput hook/'
+		);
+		$op->addParserOutputMetadata( $po );
+		// The flag was copied before the hook cleared it, thus it stays set.
+		$this->assertTrue( $op->getOutputFlag( ParserOutputFlags::NO_GALLERY ) );
+		// A flag that the hook sets is copied after the hook.
+		$this->assertTrue( $op->getOutputFlag( ParserOutputFlags::SHOW_TOC ) );
+		$this->assertTrue( $op->isTOCEnabled() );
+	}
+
+	/**
+	 * @covers \MediaWiki\Output\OutputPage::addParserOutputMetadata
+	 */
+	public function testRevisionTimestampKeepsMaximum() {
+		$op = $this->newInstance();
+		$this->assertNull( $op->getMetadata()->getRevisionTimestamp() );
+
+		// A ParserOutput without a timestamp does not change it
+		$op->addParserOutputMetadata( new ParserOutput() );
+		$this->assertNull( $op->getMetadata()->getRevisionTimestamp() );
+
+		$po = new ParserOutput();
+		$po->setRevisionTimestamp( '20200101000000' );
+		$op->addParserOutputMetadata( $po );
+		$this->assertSame( '20200101000000', $op->getMetadata()->getRevisionTimestamp() );
+
+		// An older timestamp does not change it
+		$po = new ParserOutput();
+		$po->setRevisionTimestamp( '20100101000000' );
+		$op->addParserOutputMetadata( $po );
+		$this->assertSame( '20200101000000', $op->getMetadata()->getRevisionTimestamp() );
+
+		// A newer timestamp replaces it
+		$po = new ParserOutput();
+		$po->setRevisionTimestamp( '20250101000000' );
+		$op->addParserOutputMetadata( $po );
+		$this->assertSame( '20250101000000', $op->getMetadata()->getRevisionTimestamp() );
+
+		// An explicit set still overrides it
+		$op->getMetadata()->setRevisionTimestamp( '20100101000000' );
+		$this->assertSame( '20100101000000', $op->getMetadata()->getRevisionTimestamp() );
+	}
+
+	/**
+	 * @covers \MediaWiki\Output\OutputPage::addParserOutputMetadata
+	 */
+	public function testLimitReportIsMergedByKey() {
+		$op = $this->newInstance();
+
+		$po1 = new ParserOutput();
+		$po1->setLimitReportData( 'limitreport-expensivefunctioncount', [ 1, 500 ] );
+		$po1->setLimitReportData( 'limitreport-cputime', '0.010' );
+		$op->addParserOutputMetadata( $po1 );
+
+		$po2 = new ParserOutput();
+		$po2->setLimitReportData( 'limitreport-cputime', '0.020' );
+		$po2->setLimitReportData( 'cachereport-origin', 'example' );
+		$op->addParserOutputMetadata( $po2 );
+
+		$this->assertSame( [
+			'limitreport' => [
+				'expensivefunctioncount' => [ 'value' => 1, 'limit' => 500 ],
+				'cputime' => '0.020',
+			],
+			'cachereport' => [
+				'origin' => 'example',
+			],
+		], $op->getMetadata()->getLimitReportJSData() );
 	}
 
 	public function testNoTOC() {

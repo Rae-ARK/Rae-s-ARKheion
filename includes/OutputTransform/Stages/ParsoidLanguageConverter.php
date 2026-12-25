@@ -21,6 +21,7 @@ use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleFactory;
 use MediaWiki\Utils\UrlUtils;
 use Psr\Log\LoggerInterface;
+use Wikimedia\HtmlArmor\HtmlArmor;
 use Wikimedia\Parsoid\DOM\DocumentFragment;
 use Wikimedia\Parsoid\DOM\Element;
 use Wikimedia\Parsoid\DOM\Node;
@@ -45,10 +46,9 @@ use Wikimedia\Parsoid\Utils\DOMUtils;
  */
 class ParsoidLanguageConverter extends OutputTransformStage {
 	/**
-	 * @var array<string,true> List of tags inside which content should
-	 * not be converted.
+	 * List of tags inside which content should not be converted.
 	 */
-	private static array $skipTags = [
+	private const array SKIP_TAGS = [
 		'script' => true,
 		'code' => true,
 		'pre' => true,
@@ -116,11 +116,6 @@ class ParsoidLanguageConverter extends OutputTransformStage {
 			( !$popts->getDisableContentConversion() ) &&
 			( !$popts->getInterfaceMessage() )
 		) {
-			// Converter::loadTables() is protected, so call ::translate()
-			// to load the converter tables. Otherwise trying to add a rule
-			// as the very first thing in the wikitext will fail/crash because
-			// the tables won't have been loaded yet.
-			$converter->translate( 'x', $toVariant->getCode() );
 			// 'nocontentconvert' actually means "treat everything as
 			// surrounded by -{ ... }-" not to skip processing LC markup
 			$isRaw = ( $po->getPageProperty( 'nocontentconvert' ) !== null );
@@ -202,18 +197,31 @@ class ParsoidLanguageConverter extends OutputTransformStage {
 					'noSideEffects' => true,
 				] );
 				$titleText = Sanitizer::removeSomeTags( $titleText );
+				// Split off localized namespace prefix from -{T|...}- result
+				// if we can (T314399); see CoreParserFunctions::displaytitle()
+				[ $nsText, $nsSeparator, $mainText ] =
+					Parser::splitPageTitle(
+						new HtmlArmor( $titleText ), $title, $converter
+					);
 			} else {
 				$titleLang = $this->languageFactory->getLanguage(
 					$po->getLanguage() ?? $targetLanguage
 				);
-				[ $nsText, $nsSeparator, $mainText ] = $converter->convertSplitTitle(
-					$title, $titleLang->getCode()
+				// The page language is not always a variant. For example,
+				// it is the base language when content conversion is
+				// disabled. Give convertSplitTitle() a valid variant (T444639).
+				$titleVariant = $toVariant?->getCode() ?? $converter->validateVariant(
+					$titleLang->getCode(),
+					fallbackToDefault: true,
 				);
-				// In the future, those three pieces could be stored separately rather than joined into $titleText,
-				// and OutputPage would format them and join them together, to resolve T314399.
+				[ $nsText, $nsSeparator, $mainText ] = $converter->convertSplitTitle(
+					$title, $titleVariant
+				);
 				$titleText = Parser::formatPageTitle( $nsText, $nsSeparator, $mainText, $titleLang );
 			}
-			$po->setTitleText( $titleText );
+			$po->setDisplayTitleParts(
+				$nsText, $nsSeparator, $mainText, new HtmlArmor( $titleText )
+			);
 		}
 		// Localize/convert TOC
 		// (even if conversion is disabled/$converter is null)
@@ -289,7 +297,7 @@ class ParsoidLanguageConverter extends OutputTransformStage {
 		// Handle skipped nodes
 		if ( DOMUtils::hasTypeOf( $el, 'mw:Nowiki' ) ) {
 			return $el->nextSibling;
-		} elseif ( self::$skipTags[DOMUtils::nodeName( $el )] ?? false ) {
+		} elseif ( self::SKIP_TAGS[DOMUtils::nodeName( $el )] ?? false ) {
 			// don't convert the contents of this node unless it contains
 			// -{ (this is emergent behavior inherited from the legacy
 			// implementation)
@@ -384,7 +392,10 @@ class ParsoidLanguageConverter extends OutputTransformStage {
 			}
 			// Make absolute URL, for compatibility with passes which use
 			// relative URLs here.
-			if ( str_starts_with( $href, $pageFragmentPrefix ) ) {
+			if (
+				str_starts_with( $href, $pageFragmentPrefix ) ||
+				DOMCompat::getClassList( $a )->contains( 'mw-selflink-fragment' )
+			) {
 				// relative URLs to current page should not be redlinks
 				continue;
 			} elseif ( str_starts_with( $href, './' ) ) {

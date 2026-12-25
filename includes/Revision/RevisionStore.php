@@ -23,7 +23,7 @@ use MediaWiki\DAO\WikiAwareEntity;
 use MediaWiki\Exception\MWException;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\HookContainer\HookRunner;
-use MediaWiki\Linker\LinkTarget;
+use MediaWiki\MediaWikiServices;
 use MediaWiki\Page\LegacyArticleIdAccess;
 use MediaWiki\Page\PageIdentity;
 use MediaWiki\Page\PageIdentityValue;
@@ -31,7 +31,6 @@ use MediaWiki\Page\PageReference;
 use MediaWiki\Page\PageStore;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\RecentChanges\RecentChange;
-use MediaWiki\RecentChanges\RecentChangeLookup;
 use MediaWiki\Storage\BadBlobException;
 use MediaWiki\Storage\BlobAccessException;
 use MediaWiki\Storage\BlobStore;
@@ -39,6 +38,7 @@ use MediaWiki\Storage\NameTableAccessException;
 use MediaWiki\Storage\NameTableStore;
 use MediaWiki\Storage\RevisionSlotsUpdate;
 use MediaWiki\Storage\SqlBlobStore;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleFactory;
 use MediaWiki\User\ActorStore;
@@ -57,7 +57,6 @@ use Wikimedia\Assert\PreconditionException;
 use Wikimedia\IPUtils;
 use Wikimedia\ObjectCache\BagOStuff;
 use Wikimedia\ObjectCache\WANObjectCache;
-use Wikimedia\Rdbms\Database;
 use Wikimedia\Rdbms\DBAccessObjectUtils;
 use Wikimedia\Rdbms\IDatabase;
 use Wikimedia\Rdbms\IDBAccessObject;
@@ -115,7 +114,6 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	private HookRunner $hookRunner;
 	private PageStore $pageStore;
 	private TitleFactory $titleFactory;
-	private RecentChangeLookup $recentChangeLookup;
 
 	/**
 	 * @param ILoadBalancer $loadBalancer
@@ -136,7 +134,6 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * @param PageStore $pageStore
 	 * @param TitleFactory $titleFactory
 	 * @param HookContainer $hookContainer
-	 * @param RecentChangeLookup $recentChangeLookup
 	 * @param false|string $wikiId Relevant wiki id or WikiAwareEntity::LOCAL for the current one
 	 *
 	 * @todo $blobStore should be allowed to be any BlobStore!
@@ -155,7 +152,6 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 		PageStore $pageStore,
 		TitleFactory $titleFactory,
 		HookContainer $hookContainer,
-		RecentChangeLookup $recentChangeLookup,
 		$wikiId = WikiAwareEntity::LOCAL
 	) {
 		Assert::parameterType( [ 'string', 'false' ], $wikiId, '$wikiId' );
@@ -175,7 +171,6 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 		$this->pageStore = $pageStore;
 		$this->titleFactory = $titleFactory;
 		$this->hookRunner = new HookRunner( $hookContainer );
-		$this->recentChangeLookup = $recentChangeLookup;
 	}
 
 	public function setLogger( LoggerInterface $logger ): void {
@@ -767,7 +762,9 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 					}
 					$fname = __METHOD__;
 					$dbw->onTransactionResolution(
-						static fn () => $dbw->unlock( 'fix-for-T202032', $fname ),
+						static function () use ( $dbw, $fname ): void {
+							$dbw->unlock( 'fix-for-T202032', $fname );
+						},
 						__METHOD__
 					);
 
@@ -1044,14 +1041,18 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	/**
 	 * MCR migration note: this replaced Revision::isUnpatrolled
 	 *
-	 * @todo This is overly specific, so move or kill this method.
+	 * @deprecated since 1.48, use RecentChangeLookup::getRecentChangeByRevision() and check rc_patrolled instead
 	 *
 	 * @param RevisionRecord $rev
 	 *
 	 * @return int Rcid of the unpatrolled row, zero if there isn't one
 	 */
 	public function getRcIdIfUnpatrolled( RevisionRecord $rev ) {
-		$rc = $this->getRecentChange( $rev );
+		if ( $this->wikiId !== RevisionRecord::LOCAL ) {
+			throw new PreconditionException( 'RecentChangeLookup is only available for the local wiki' );
+		}
+
+		$rc = MediaWikiServices::getInstance()->getRecentChangeLookup()->getRecentChangeByRevision( $rev );
 		if ( $rc && $rc->getAttribute( 'rc_patrolled' ) == RecentChange::PRC_UNPATROLLED ) {
 			return $rc->getAttribute( 'rc_id' );
 		} else {
@@ -1064,34 +1065,25 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 *
 	 * MCR migration note: this replaced Revision::getRecentChange
 	 *
-	 * @todo move this somewhere else?
+	 * @deprecated since 1.48, use RecentChangeLookup::getRecentChangeByRevision() instead
+	 * @todo This should be safe to remove in 1.49.
+	 *   MediaWikiServices::getInstance()->getRecentChangeLookup() is acceptable as a transitional compromise.
 	 *
 	 * @param RevisionRecord $rev
 	 * @param int $flags (optional) $flags include:
-	 *      IDBAccessObject::READ_LATEST: Select the data from the primary DB
+	 *  - IDBAccessObject::READ_LATEST: Select the data from the primary DB
 	 *
 	 * @return null|RecentChange
 	 */
 	public function getRecentChange( RevisionRecord $rev, $flags = 0 ) {
+		wfDeprecated( __METHOD__, '1.48' );
+
 		if ( $this->wikiId !== RevisionRecord::LOCAL ) {
 			throw new PreconditionException( 'RecentChangeLookup is only available for the local wiki' );
 		}
 
-		$rc = $this->recentChangeLookup->getRecentChangeByConds(
-			[
-				'rc_this_oldid' => $rev->getId( $this->wikiId ),
-				// rc_this_oldid does not have to be unique,
-				// in particular, it is shared with categorization
-				// changes. Prefer the original change because callers
-				// often expect a change for patrolling.
-				'rc_source' => [ RecentChange::SRC_EDIT, RecentChange::SRC_NEW, RecentChange::SRC_LOG ],
-			],
-			__METHOD__,
-			( $flags & IDBAccessObject::READ_LATEST ) == IDBAccessObject::READ_LATEST
-		);
-
-		// XXX: cache this locally? Glue it to the RevisionRecord?
-		return $rc;
+		return MediaWikiServices::getInstance()->getRecentChangeLookup()
+			->getRecentChangeByRevision( $rev, $flags );
 	}
 
 	/**
@@ -1187,23 +1179,95 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 
 	/**
 	 * Load a page revision from a given revision ID number.
-	 * Returns null if no such revision can be found.
 	 *
 	 * MCR migration note: this replaced Revision::newFromId
 	 *
-	 * $flags include:
-	 *      IDBAccessObject::READ_LATEST: Select the data from the primary DB
-	 *      IDBAccessObject::READ_LOCKING : Select & lock the data from the primary DB
-	 *
 	 * @param int $id
 	 * @param int $flags (optional)
+	 *  - IDBAccessObject::READ_LATEST: Select the data from the primary DB
+	 *  - IDBAccessObject::READ_LOCKING: Select & lock the data from the primary DB
 	 * @param PageIdentity|null $page The page the revision belongs to.
 	 *        Providing the page may improve performance.
-	 *
-	 * @return RevisionRecord|null
+	 * @return RevisionRecord|null Returns null if no such revision can be found.
 	 */
 	public function getRevisionById( $id, $flags = 0, ?PageIdentity $page = null ) {
 		return $this->newRevisionFromConds( [ 'rev_id' => intval( $id ) ], $flags, $page );
+	}
+
+	/**
+	 * Load page revisions by revision ID.
+	 *
+	 * Unless $flags has READ_LATEST set, this method will first try to find revisions
+	 * on a replica before looking up any missing revisions on the primary database.
+	 *
+	 * @since 1.48
+	 *
+	 * @param (int|string)[] $ids Revision IDs to load. Passing numbers as strings is allowed
+	 *        for convenient passing of results from DB queries.
+	 * @param int $flags Supports IDBAccessObject::READ_LATEST to use the primary DB.
+	 * @param PageIdentity|null $page The page all revisions belong to.
+	 *        Providing the page may improve performance.
+	 * @return array<int,RevisionRecord|null> Map keyed by revision ID.
+	 *         Missing or failed revisions have null values.
+	 */
+	public function getRevisionsByIds( array $ids, int $flags = 0, ?PageIdentity $page = null ): array {
+		$ids = array_values( array_unique( array_map( intval( ... ), $ids ) ) );
+		if ( !$ids ) {
+			return [];
+		}
+
+		$db = $this->getDBConnectionRefForQueryFlags( $flags );
+		$revisions = $this->loadRevisionsFromIds( $db, $ids, $flags, $page );
+		$missingIds = array_diff( $ids, array_keys( $revisions ) );
+
+		// Make sure new pending/committed revisions are visible later on within web
+		// requests, similar to newRevisionFromConds().
+		if ( $missingIds
+			&& !( $flags & IDBAccessObject::READ_LATEST )
+			&& $this->loadBalancer->hasStreamingReplicaServers()
+			&& $this->loadBalancer->hasOrMadeRecentPrimaryChanges()
+		) {
+			$primaryFlags = $flags | IDBAccessObject::READ_LATEST;
+			$dbw = $this->getPrimaryConnection();
+			$primaryRevisions = $this->loadRevisionsFromIds( $dbw, $missingIds, $primaryFlags, $page );
+			$revisions += $primaryRevisions;
+		}
+
+		return array_replace( array_fill_keys( $ids, null ), $revisions );
+	}
+
+	/**
+	 * @param IReadableDatabase $db
+	 * @param int[] $ids
+	 * @param int $flags Supports IDBAccessObject::READ_LATEST to use the primary DB. $db must match.
+	 * @param PageIdentity|null $page
+	 *
+	 * @return array<int,RevisionRecord|null>
+	 */
+	private function loadRevisionsFromIds(
+		IReadableDatabase $db,
+		array $ids,
+		int $flags,
+		?PageIdentity $page = null
+	): array {
+		$this->checkDatabaseDomain( $db );
+
+		$rows = $this->newSelectQueryBuilder( $db )
+			->joinComment()
+			->joinPage()
+			->joinUser()
+			->where( [ 'rev_id' => $ids ] )
+			->caller( __METHOD__ )
+			->fetchResultSet();
+
+		try {
+			$status = $this->newRevisionsFromBatch( $rows, [], $flags, $page );
+		} catch ( InvalidArgumentException ) {
+			// Keep behavior close to getRevisionById(): tolerate an incorrect page hint.
+			$status = $this->newRevisionsFromBatch( $rows, [], $flags );
+		}
+		$revisions = $status->isOK() ? $status->getValue() : [];
+		return is_array( $revisions ) ? $revisions : [];
 	}
 
 	/**
@@ -1214,8 +1278,8 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * MCR migration note: this replaced Revision::newFromTitle
 	 *
 	 * $flags include:
-	 *      IDBAccessObject::READ_LATEST: Select the data from the primary DB
-	 *      IDBAccessObject::READ_LOCKING : Select & lock the data from the primary DB
+	 * - IDBAccessObject::READ_LATEST: Select the data from the primary DB
+	 * - IDBAccessObject::READ_LOCKING: Select & lock the data from the primary DB
 	 *
 	 * @param LinkTarget|PageReference $page Calling with LinkTarget is deprecated since 1.36
 	 * @param int $revId (optional)
@@ -1262,8 +1326,8 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * MCR migration note: this replaced Revision::newFromPageId
 	 *
 	 * $flags include:
-	 *      IDBAccessObject::READ_LATEST: Select the data from the primary DB (since 1.20)
-	 *      IDBAccessObject::READ_LOCKING : Select & lock the data from the primary DB
+	 * - IDBAccessObject::READ_LATEST: Select the data from the primary DB (since 1.20)
+	 * - IDBAccessObject::READ_LOCKING: Select & lock the data from the primary DB
 	 *
 	 * @param int $pageId
 	 * @param int $revId (optional)
@@ -1304,9 +1368,9 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * @param LinkTarget|PageReference $page Calling with LinkTarget is deprecated since 1.36
 	 * @param string $timestamp
 	 * @param int $flags Bitfield (optional) include:
-	 *      IDBAccessObject::READ_LATEST: Select the data from the primary DB
-	 *      IDBAccessObject::READ_LOCKING: Select & lock the data from the primary DB
-	 *      Default: IDBAccessObject::READ_NORMAL
+	 *  - IDBAccessObject::READ_LATEST: Select the data from the primary DB
+	 *  - IDBAccessObject::READ_LOCKING: Select & lock the data from the primary DB
+	 *  - Default: IDBAccessObject::READ_NORMAL
 	 * @return RevisionRecord|null
 	 */
 	public function getRevisionByTimestamp(
@@ -1338,8 +1402,12 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * @return SlotRecord[]
 	 */
 	private function loadSlotRecords( $revId, $queryFlags, PageIdentity $page ) {
-		// TODO: Find a way to add NS_MODULE from Scribunto here
-		if ( $page->getNamespace() !== NS_TEMPLATE ) {
+		// Optimization: For the Parser, cache transcludes from NS_TEMPLATE and NS_MODULE
+		// to reduce DB queries. These are high access, low cardinality, and unbatched.
+		// See also LinkCache::usePersistentCache.
+		$useRevSlotCache = $page->getNamespace() === NS_TEMPLATE
+			|| ( defined( 'NS_MODULE' ) && $page->getNamespace() === NS_MODULE );
+		if ( !$useRevSlotCache ) {
 			$res = $this->loadSlotRecordsFromDb( $revId, $queryFlags, $page );
 			return $this->constructSlotRecords( $revId, $res, $queryFlags, $page );
 		}
@@ -1570,10 +1638,8 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * @since 1.35
 	 *
 	 * @param stdClass $row
-	 * @param null|stdClass[]|RevisionSlots $slots
-	 *  - Database rows generated from a query based on getSlotsQueryInfo
-	 *    with the 'content' flag set. Or
-	 *  - RevisionSlots instance
+	 * @param null|stdClass[]|RevisionSlots $slots Database rows generated from a query based on
+	 *   getSlotsQueryInfo with the 'content' flag set, or a RevisionSlots instance
 	 * @param int $queryFlags
 	 * @param PageIdentity|null $page
 	 * @param array $overrides associative array with fields of $row to override. This may be
@@ -1646,10 +1712,8 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * @see newFromRevisionRow()
 	 *
 	 * @param stdClass $row A database row generated from a query based on RevisionSelectQueryBuilder
-	 * @param null|stdClass[]|RevisionSlots $slots
-	 *  - Database rows generated from a query based on getSlotsQueryInfo
-	 *    with the 'content' flag set. Or
-	 *  - RevisionSlots instance
+	 * @param null|stdClass[]|RevisionSlots $slots Database rows generated from a query based on
+	 *   getSlotsQueryInfo with the 'content' flag set, or a RevisionSlots instance
 	 * @param int $queryFlags
 	 * @param PageIdentity|null $page
 	 * @param bool $fromCache if true, the returned RevisionRecord will ensure that no stale
@@ -1854,14 +1918,14 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 *
 	 * @param IResultWrapper|\stdClass[] $rows the rows to construct revision records from
 	 * @param array $options Supports the following options:
-	 *               'slots' - whether metadata about revision slots should be
-	 *               loaded immediately. Supports falsy or truthy value as well
-	 *               as an explicit list of slot role names. The main slot will
-	 *               always be loaded.
-	 *               'content' - whether the actual content of the slots should be
-	 *               preloaded.
-	 *               'archive' - whether the rows where generated using getArchiveQueryInfo(),
-	 *                           rather than getQueryInfo.
+	 *  - 'slots' - whether metadata about revision slots should be
+	 *    loaded immediately. Supports falsy or truthy value as well
+	 *    as an explicit list of slot role names. The main slot will
+	 *    always be loaded.
+	 *  - 'content' - whether the actual content of the slots should be
+	 *    preloaded.
+	 *  - 'archive' - whether the rows where generated using getArchiveQueryInfo(),
+	 *    rather than getQueryInfo.
 	 * @param int $queryFlags
 	 * @param PageIdentity|null $page The page to which all the revision rows belong, if there
 	 *        is such a page and the caller has it handy, so we don't have to look it up again.
@@ -2071,11 +2135,11 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * @param Traversable|array $rowsOrIds list of revision ids, or revision or archive rows
 	 *        from a db query.
 	 * @param array{slots?: string[], blobs?: bool} $options Supports the following options:
-	 *               'slots' - a list of slot role names to fetch. If omitted or true or null,
-	 *                         all slots are fetched
-	 *               'blobs' - whether the serialized content of each slot should be loaded.
-	 *                        If true, the serialized content will be present in the slot row
-	 *                        in the blob_data field.
+	 *  - 'slots' - a list of slot role names to fetch. If omitted or true or null,
+	 *    all slots are fetched
+	 *  - 'blobs' - whether the serialized content of each slot should be loaded.
+	 *    If true, the serialized content will be present in the slot row
+	 *    in the blob_data field.
 	 * @param int $queryFlags
 	 *
 	 * @return StatusValue<array<int,array<string,stdClass>>>
@@ -2242,17 +2306,18 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	/**
 	 * Given a set of conditions, fetch a revision
 	 *
-	 * This method should be used if we are pretty sure the revision exists.
-	 * Unless $flags has READ_LATEST set, this method will first try to find the revision
-	 * on a replica before hitting the primary database.
+	 * This method should only be called if we are pretty sure the revision exists,
+	 * because it includes a fallback to the primary DB if the replica DB doesn't
+	 * have the revision ID. Otherwise call loadRevisionFromConds instead.
 	 *
 	 * MCR migration note: this corresponded to Revision::newFromConds
 	 *
 	 * @param array $conditions
-	 * @param int $flags (optional)
+	 * @param int $flags (optional) By default this method will first try a
+	 *  a replica and fallback to a primary database. Set READ_LATEST to read
+	 *  directly from a primary database.
 	 * @param PageIdentity|null $page (optional)
 	 * @param array $options (optional) additional query options
-	 *
 	 * @return RevisionRecord|null
 	 */
 	private function newRevisionFromConds(
@@ -2280,8 +2345,7 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	}
 
 	/**
-	 * Given a set of conditions, fetch a revision from
-	 * the given database connection.
+	 * Given a set of conditions, fetch a revision from a given database connection.
 	 *
 	 * MCR migration note: this corresponded to Revision::loadFromConds
 	 *
@@ -2597,27 +2661,26 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * MCR migration note: this replaced Revision::getParentLengths
 	 *
 	 * @param int[] $revIds
-	 * @return int[] associative array mapping revision IDs from $revIds to the nominal size
+	 * @return array<int,int> Associative array mapping revision IDs from $revIds to the nominal size
 	 *         of the corresponding revision.
 	 */
-	public function getRevisionSizes( array $revIds ) {
-		$dbr = $this->getReplicaConnection();
-		$revLens = [];
+	public function getRevisionSizes( array $revIds ): array {
 		if ( !$revIds ) {
-			return $revLens; // empty
+			return [];
 		}
 
-		$res = $dbr->newSelectQueryBuilder()
+		$res = $this->getReplicaConnection()
+			->newSelectQueryBuilder()
 			->select( [ 'rev_id', 'rev_len' ] )
 			->from( 'revision' )
 			->where( [ 'rev_id' => $revIds ] )
 			->caller( __METHOD__ )->fetchResultSet();
 
+		$sizes = [];
 		foreach ( $res as $row ) {
-			$revLens[$row->rev_id] = intval( $row->rev_len );
+			$sizes[$row->rev_id] = (int)$row->rev_len;
 		}
-
-		return $revLens;
+		return $sizes;
 	}
 
 	/**
@@ -2692,7 +2755,7 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 *
 	 * @param RevisionRecord $rev
 	 * @param int $flags (optional) $flags include:
-	 *      IDBAccessObject::READ_LATEST: Select the data from the primary DB
+	 *  - IDBAccessObject::READ_LATEST: Select the data from the primary DB
 	 *
 	 * @return RevisionRecord|null
 	 */
@@ -2708,7 +2771,7 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 *
 	 * @param RevisionRecord $rev
 	 * @param int $flags (optional) $flags include:
-	 *      IDBAccessObject::READ_LATEST: Select the data from the primary DB
+	 *  - IDBAccessObject::READ_LATEST: Select the data from the primary DB
 	 * @return RevisionRecord|null
 	 */
 	public function getNextRevision( RevisionRecord $rev, $flags = IDBAccessObject::READ_NORMAL ) {
@@ -2803,15 +2866,11 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	public function countRevisionsByPageId( IReadableDatabase $db, $id ) {
 		$this->checkDatabaseDomain( $db );
 
-		$row = $db->newSelectQueryBuilder()
-			->select( [ 'revCount' => 'COUNT(*)' ] )
+		return $db->newSelectQueryBuilder()
 			->from( 'revision' )
 			->where( [ 'rev_page' => $id ] )
-			->caller( __METHOD__ )->fetchRow();
-		if ( $row ) {
-			return intval( $row->revCount );
-		}
-		return 0;
+			->caller( __METHOD__ )
+			->fetchRowCount();
 	}
 
 	/**
@@ -2923,10 +2982,7 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 			// Page/rev IDs passed in from DB to reflect history merges
 			$this->getRevisionRowCacheKey( $db, $pageId, $revId ),
 			WANObjectCache::TTL_WEEK,
-			function ( $curValue, &$ttl, array &$setOpts ) use (
-				$db, $revId, &$fromCache
-			) {
-				$setOpts += Database::getCacheSetOptions( $db );
+			function () use ( $db, $revId, &$fromCache ) {
 				$row = $this->fetchRevisionRowFromConds( $db, [ 'rev_id' => intval( $revId ) ] );
 				if ( $row ) {
 					$fromCache = false;
@@ -3066,9 +3122,9 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * @param RevisionRecord|null $new New revision.
 	 *  If null is provided, count until the last revision (inclusive).
 	 * @param string|array $options Single option, or an array of options:
-	 *     RevisionStore::INCLUDE_OLD Include $old in the range; $new is excluded.
-	 *     RevisionStore::INCLUDE_NEW Include $new in the range; $old is excluded.
-	 *     RevisionStore::INCLUDE_BOTH Include both $old and $new in the range.
+	 *  - RevisionStore::INCLUDE_OLD Include $old in the range; $new is excluded.
+	 *  - RevisionStore::INCLUDE_NEW Include $new in the range; $old is excluded.
+	 *  - RevisionStore::INCLUDE_BOTH Include both $old and $new in the range.
 	 * @return array
 	 */
 	private function getRevisionLimitConditions(
@@ -3118,14 +3174,17 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * @param int|null $max Limit of Revisions to count, will be incremented by
 	 *  one to detect truncations.
 	 * @param string|array $options Single option, or an array of options:
-	 *     RevisionStore::INCLUDE_OLD Include $old in the range; $new is excluded.
-	 *     RevisionStore::INCLUDE_NEW Include $new in the range; $old is excluded.
-	 *     RevisionStore::INCLUDE_BOTH Include both $old and $new in the range.
+	 *  - RevisionStore::INCLUDE_OLD Include $old in the range; $new is excluded.
+	 *  - RevisionStore::INCLUDE_NEW Include $new in the range; $old is excluded.
+	 *  - RevisionStore::INCLUDE_BOTH Include both $old and $new in the range.
+	 *  - RevisionStore::INCLUDE_DELETED_REVISIONS Include revisions that have been revision deleted.
+	 *  If no options are selected, the first revision, last revision, and revision
+	 *  deleted revisions will not be included.
 	 * @param string|null $order The direction in which the revisions should be sorted.
 	 *  Possible values:
-	 *   - RevisionStore::ORDER_OLDEST_TO_NEWEST
-	 *   - RevisionStore::ORDER_NEWEST_TO_OLDEST
-	 *   - null for no specific ordering (default value)
+	 *  - RevisionStore::ORDER_OLDEST_TO_NEWEST
+	 *  - RevisionStore::ORDER_NEWEST_TO_OLDEST
+	 *  - null for no specific ordering (default value)
 	 * @param int $flags
 	 * @throws InvalidArgumentException in case either revision is unsaved or
 	 *  the revisions do not belong to the same page or unknown option is passed.
@@ -3152,7 +3211,7 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 		// No DB query needed if old and new are the same revision.
 		// Can't check for consecutive revisions with 'getParentId' for a similar
 		// optimization as edge cases exist when there are revisions between
-		// a revision and it's parent. See T185167 for more details.
+		// a revision and its parent. See T185167 for more details.
 		if ( $old && $new && $new->getId( $this->wikiId ) === $old->getId( $this->wikiId ) ) {
 			return $includeOld || $includeNew ? [ $new->getId( $this->wikiId ) ] : [];
 		}
@@ -3161,11 +3220,12 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 		$queryBuilder = $db->newSelectQueryBuilder()
 			->select( 'rev_id' )
 			->from( 'revision' )
-			->where( [
-				'rev_page' => $pageId,
-				$db->bitAnd( 'rev_deleted', RevisionRecord::DELETED_TEXT ) . ' = 0'
-			] )
+			->where( [ 'rev_page' => $pageId ] )
 			->andWhere( $this->getRevisionLimitConditions( $db, $old, $new, $options ) );
+
+		if ( !in_array( self::INCLUDE_DELETED_REVISIONS, $options ) ) {
+			$queryBuilder->where( $db->bitAnd( 'rev_deleted', RevisionRecord::DELETED_TEXT ) . ' = 0' );
+		}
 
 		if ( $order !== null ) {
 			$queryBuilder->orderBy( [ 'rev_timestamp', 'rev_id' ], $order );
@@ -3176,7 +3236,7 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 		}
 
 		$values = $queryBuilder->caller( __METHOD__ )->fetchFieldValues();
-		return array_map( 'intval', $values );
+		return array_map( intval( ... ), $values );
 	}
 
 	/**
@@ -3193,9 +3253,9 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * @param Authority|null $performer the user whose access rights to apply
 	 * @param int|null $max Limit of Revisions to count, will be incremented to detect truncations.
 	 * @param string|array $options Single option, or an array of options:
-	 *     RevisionStore::INCLUDE_OLD Include $old in the range; $new is excluded.
-	 *     RevisionStore::INCLUDE_NEW Include $new in the range; $old is excluded.
-	 *     RevisionStore::INCLUDE_BOTH Include both $old and $new in the range.
+	 *  - RevisionStore::INCLUDE_OLD Include $old in the range; $new is excluded.
+	 *  - RevisionStore::INCLUDE_NEW Include $new in the range; $old is excluded.
+	 *  - RevisionStore::INCLUDE_BOTH Include both $old and $new in the range.
 	 * @throws InvalidArgumentException in case either revision is unsaved or
 	 *  the revisions do not belong to the same page or unknown option is passed.
 	 * @return UserIdentity[] Names of revision authors in the range
@@ -3215,7 +3275,7 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 		// No DB query needed if old and new are the same revision.
 		// Can't check for consecutive revisions with 'getParentId' for a similar
 		// optimization as edge cases exist when there are revisions between
-		//a revision and it's parent. See T185167 for more details.
+		// a revision and its parent. See T185167 for more details.
 		if ( $old && $new && $new->getId( $this->wikiId ) === $old->getId( $this->wikiId ) ) {
 			if ( !$options ) {
 				return [];
@@ -3272,9 +3332,9 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 * @param Authority|null $performer the user whose access rights to apply
 	 * @param int|null $max Limit of Revisions to count, will be incremented to detect truncations.
 	 * @param string|array $options Single option, or an array of options:
-	 *     RevisionStore::INCLUDE_OLD Include $old in the range; $new is excluded.
-	 *     RevisionStore::INCLUDE_NEW Include $new in the range; $old is excluded.
-	 *     RevisionStore::INCLUDE_BOTH Include both $old and $new in the range.
+	 *  - RevisionStore::INCLUDE_OLD Include $old in the range; $new is excluded.
+	 *  - RevisionStore::INCLUDE_NEW Include $new in the range; $old is excluded.
+	 *  - RevisionStore::INCLUDE_BOTH Include both $old and $new in the range.
 	 * @throws InvalidArgumentException in case either revision is unsaved or
 	 *  the revisions do not belong to the same page or unknown option is passed.
 	 * @return int Number of revisions authors in the range.
@@ -3305,14 +3365,12 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 	 *  If null is provided, count until the last revision (inclusive).
 	 * @param int|null $max Limit of Revisions to count, will be incremented to detect truncations.
 	 * @param string|array $options Single option, or an array of options:
-	 *     RevisionStore::INCLUDE_OLD Include $old in the range; $new is excluded.
-	 *     RevisionStore::INCLUDE_NEW Include $new in the range; $old is excluded.
-	 *     RevisionStore::INCLUDE_BOTH Include both $old and $new in the range.
-	 *     RevisionStore::INCLUDE_DELETED_REVISIONS Include revisions that have been
-	 *     revision deleted.
-	 *
-	 *     If no options are selected, the first revision, last revision, and revision
-	 *     deleted revisions will not be included.
+	 *  - RevisionStore::INCLUDE_OLD Include $old in the range; $new is excluded.
+	 *  - RevisionStore::INCLUDE_NEW Include $new in the range; $old is excluded.
+	 *  - RevisionStore::INCLUDE_BOTH Include both $old and $new in the range.
+	 *  - RevisionStore::INCLUDE_DELETED_REVISIONS Include revisions that have been revision deleted.
+	 *  If no options are selected, the first revision, last revision, and revision
+	 *  deleted revisions will not be included.
 	 * @throws InvalidArgumentException in case either revision is unsaved or
 	 *  the revisions do not belong to the same page.
 	 * @return int Number of revisions between these revisions.
@@ -3330,37 +3388,29 @@ class RevisionStore implements RevisionFactory, RevisionLookup, LoggerAwareInter
 		// No DB query needed if old and new are the same revision.
 		// Can't check for consecutive revisions with 'getParentId' for a similar
 		// optimization as edge cases exist when there are revisions between
-		//a revision and it's parent. See T185167 for more details.
+		// a revision and its parent. See T185167 for more details.
 		if ( $old && $new && $new->getId( $this->wikiId ) === $old->getId( $this->wikiId ) ) {
 			return 0;
 		}
 
-		$dbr = $this->getReplicaConnection();
-		$where = [ 'rev_page' => $pageId ];
-		// If $options is a string, convert it to an array
 		$options = (array)$options;
+		$dbr = $this->getReplicaConnection();
+		$queryBuilder = $dbr->newSelectQueryBuilder()
+			->from( 'revision' )
+			->where( [ 'rev_page' => $pageId ] )
+			->andWhere( $this->getRevisionLimitConditions( $dbr, $old, $new, $options ) )
+			->caller( __METHOD__ );
+
 		if ( !in_array( self::INCLUDE_DELETED_REVISIONS, $options ) ) {
-			$where[] = $dbr->bitAnd( 'rev_deleted', RevisionRecord::DELETED_TEXT ) . " = 0";
+			$queryBuilder->andWhere( $dbr->bitAnd( 'rev_deleted', RevisionRecord::DELETED_TEXT ) . ' = 0' );
 		}
-		$conds = array_merge(
-			$where,
-			$this->getRevisionLimitConditions( $dbr, $old, $new, $options )
-		);
+
 		if ( $max !== null ) {
-			return $dbr->newSelectQueryBuilder()
-				->select( '1' )
-				->from( 'revision' )
-				->where( $conds )
-				->caller( __METHOD__ )
-				->limit( $max + 1 ) // extra to detect truncation
-				->fetchRowCount();
-		} else {
-			return (int)$dbr->newSelectQueryBuilder()
-				->select( 'count(*)' )
-				->from( 'revision' )
-				->where( $conds )
-				->caller( __METHOD__ )->fetchField();
+			// extra to detect truncation
+			$queryBuilder->limit( $max + 1 );
 		}
+
+		return $queryBuilder->fetchRowCount();
 	}
 
 	/**

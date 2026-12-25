@@ -15,12 +15,12 @@ use MediaWiki\Context\RequestContext;
 use MediaWiki\FileRepo\File\File;
 use MediaWiki\FileRepo\File\LocalFile;
 use MediaWiki\FileRepo\File\UnregisteredLocalFile;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Page\PageIdentity;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Status\Status;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\Utils\MWFileProps;
 use MediaWiki\Utils\MWTimestamp;
@@ -64,9 +64,6 @@ class FileRepo {
 
 	/** @var int */
 	public $descriptionCacheExpiry;
-
-	/** @var bool */
-	protected $hasSha1Storage = false;
 
 	/** @var bool */
 	protected $supportsSha1URLs = false;
@@ -220,8 +217,7 @@ class FileRepo {
 		}
 
 		$this->url = $info['url'] ?? false; // a subclass may set the URL (e.g. ForeignAPIRepo)
-		$defaultThumbUrl = $this->url ? $this->url . '/thumb' : false;
-		$this->thumbUrl = $info['thumbUrl'] ?? $defaultThumbUrl;
+		$this->thumbUrl = $info['thumbUrl'] ?? ( $this->url ? $this->url . '/thumb' : false );
 		$this->hashLevels = $info['hashLevels'] ?? 2;
 		$this->deletedHashLevels = $info['deletedHashLevels'] ?? $this->hashLevels;
 		$this->transformVia404 = !empty( $info['transformVia404'] );
@@ -230,15 +226,9 @@ class FileRepo {
 		// Give defaults for the basic zones...
 		$this->zones = $info['zones'] ?? [];
 		foreach ( [ 'public', 'thumb', 'transcoded', 'temp', 'deleted' ] as $zone ) {
-			if ( !isset( $this->zones[$zone]['container'] ) ) {
-				$this->zones[$zone]['container'] = "{$this->name}-{$zone}";
-			}
-			if ( !isset( $this->zones[$zone]['directory'] ) ) {
-				$this->zones[$zone]['directory'] = '';
-			}
-			if ( !isset( $this->zones[$zone]['urlsByExt'] ) ) {
-				$this->zones[$zone]['urlsByExt'] = [];
-			}
+			$this->zones[$zone]['container'] ??= "{$this->name}-{$zone}";
+			$this->zones[$zone]['directory'] ??= '';
+			$this->zones[$zone]['urlsByExt'] ??= [];
 		}
 
 		$this->supportsSha1URLs = !empty( $info['supportsSha1URLs'] );
@@ -258,8 +248,8 @@ class FileRepo {
 	/**
 	 * FileRepo is responsible for locking since there can be both file objects and metadata
 	 *
-	 * @return array<string,mixed> Options for {@link FileBackend::doOperations()}
 	 * @since 1.47
+	 * @return array<string,mixed> Options for {@link FileBackend::doOperations()}
 	 */
 	protected function getBackendOperationOptions(): array {
 		return [];
@@ -267,8 +257,8 @@ class FileRepo {
 
 	/**
 	 * Get an explanatory message if this repo is read-only.
-	 * This checks if an administrator disabled writes to the backend.
 	 *
+	 * @see FileBackend::getReadOnlyReason
 	 * @return string|false Returns false if the repo is not read-only
 	 */
 	public function getReadOnlyReason() {
@@ -2009,14 +1999,6 @@ class FileRepo {
 		}
 
 		return $ret;
-	}
-
-	/**
-	 * Returns whether or not storage is SHA-1 based
-	 * @return bool
-	 */
-	public function hasSha1Storage() {
-		return $this->hasSha1Storage;
 	}
 
 	/**

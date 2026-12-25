@@ -27,7 +27,6 @@ use MediaWiki\JobQueue\Jobs\HTMLCacheUpdateJob;
 use MediaWiki\Language\ILanguageConverter;
 use MediaWiki\Language\Language;
 use MediaWiki\Language\MessageLocalizer;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Message\Message;
@@ -502,13 +501,8 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 		}
 	}
 
-	/**
-	 * @return MapCacheLRU
-	 */
-	private static function getTitleCache() {
-		if ( self::$titleCache === null ) {
-			self::$titleCache = new MapCacheLRU( self::CACHE_MAX );
-		}
+	private static function getTitleCache(): MapCacheLRU {
+		self::$titleCache ??= new MapCacheLRU( self::CACHE_MAX );
 		return self::$titleCache;
 	}
 
@@ -676,28 +670,25 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 	public static function newMainPage( ?MessageLocalizer $localizer = null ) {
 		static $recursionGuard = false;
 
-		$title = null;
-
-		if ( !$recursionGuard ) {
-			$msg = $localizer ? $localizer->msg( 'mainpage' ) : wfMessage( 'mainpage' );
-
-			$recursionGuard = true;
-			$title = self::newFromText( $msg->inContentLanguage()->text() );
-			$recursionGuard = false;
+		if ( $recursionGuard ) {
+			// Every page renders at least one link to the Main Page (e.g. sidebar).
+			// Don't produce fatal errors that would make the wiki inaccessible, and hard to fix the
+			// invalid message.
+			//
+			// Fallback scenarios:
+			// * Recursion guard
+			//   If the message contains a bare local interwiki (T297571), then
+			//   Title::newFromText via TitleParser::splitTitleString can get back here.
+			// * Invalid title
+			//   If the 'mainpage' message contains something that is invalid,  Title::newFromText
+			//   will return null.
+			return self::makeTitle( NS_MAIN, 'Main Page' );
 		}
 
-		// Every page renders at least one link to the Main Page (e.g. sidebar).
-		// Don't produce fatal errors that would make the wiki inaccessible, and hard to fix the
-		// invalid message.
-		//
-		// Fallback scenarios:
-		// * Recursion guard
-		//   If the message contains a bare local interwiki (T297571), then
-		//   Title::newFromText via TitleParser::splitTitleString can get back here.
-		// * Invalid title
-		//   If the 'mainpage' message contains something that is invalid,  Title::newFromText
-		//   will return null.
-
+		$msg = $localizer ? $localizer->msg( 'mainpage' ) : wfMessage( 'mainpage' );
+		$recursionGuard = true;
+		$title = self::newFromText( $msg->inContentLanguage()->text() );
+		$recursionGuard = false;
 		return $title ?? self::makeTitle( NS_MAIN, 'Main Page' );
 	}
 
@@ -1081,11 +1072,11 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 	/**
 	 * Convenience method for checking a title's content model name
 	 *
-	 * @param string $id The content model ID (use the CONTENT_MODEL_XXX constants).
-	 * @return bool True if $this->getContentModel() == $id
+	 * @param string ...$id Content model id, one ore more of the global CONTENT_MODEL_XXX constants
+	 * @return bool True if one of the content model ids matches
 	 */
-	public function hasContentModel( $id ) {
-		return $this->getContentModel() == $id;
+	public function hasContentModel( string ...$id ): bool {
+		return in_array( $this->getContentModel(), $id, true );
 	}
 
 	/**
@@ -1117,7 +1108,7 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 	/**
 	 * If the content model field is not frozen then update it with a retrieved value
 	 *
-	 * @param string|bool $model CONTENT_MODEL_XXX constant or false
+	 * @param string|false $model One of the global CONTENT_MODEL_XXX constants
 	 */
 	private function lazyFillContentModel( $model ) {
 		if ( !$this->mForcedContentModel ) {
@@ -1278,7 +1269,7 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 			if ( $canonicalName ) {
 				$localName = $spFactory->getLocalNameFor( $canonicalName, $par );
 				if ( $localName != $this->mDbkeyform ) {
-					return self::makeTitle( NS_SPECIAL, $localName );
+					return self::makeTitle( NS_SPECIAL, $localName, $this->mFragment );
 				}
 			}
 		}
@@ -1305,17 +1296,11 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 	 * @since 1.19
 	 */
 	public function inNamespaces( ...$namespaces ) {
-		if ( count( $namespaces ) > 0 && is_array( $namespaces[0] ) ) {
+		if ( count( $namespaces ) === 1 && is_array( $namespaces[0] ) ) {
 			$namespaces = $namespaces[0];
 		}
 
-		foreach ( $namespaces as $ns ) {
-			if ( $this->inNamespace( $ns ) ) {
-				return true;
-			}
-		}
-
-		return false;
+		return array_any( $namespaces, $this->inNamespace( ... ) );
 	}
 
 	/**
@@ -1693,7 +1678,7 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 			return true;
 		}
 
-		if ( $this->getInterwiki() !== '' ) {
+		if ( $this->isExternal() ) {
 			wfLogWarning(
 				$method . ': called on interwiki title ' . $this->getFullText() . ', returning '
 				. $title->getFullText()
@@ -1703,35 +1688,6 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 		}
 
 		return false;
-	}
-
-	/**
-	 * Get the other title for this page, if this is a subject page
-	 * get the talk page, if it is a subject page get the talk page
-	 *
-	 * @deprecated since 1.34, use NamespaceInfo::getAssociatedPage
-	 * @since 1.25
-	 * @throws MWException If the page doesn't have an other page
-	 * @return Title
-	 */
-	public function getOtherPage() {
-		// NOTE: Depend on the methods in this class instead of their equivalent in NamespaceInfo,
-		//       until their semantics has become exactly the same.
-		//       See the discussion on T227817.
-		if ( $this->isSpecialPage() ) {
-			throw new MWException( 'Special pages cannot have other pages' );
-		}
-		if ( $this->isTalkPage() ) {
-			return $this->getSubjectPage();
-		} else {
-			if ( !$this->canHaveTalkPage() ) {
-				throw new MWException( "{$this->getPrefixedText()} does not have an other page" );
-			}
-			return $this->getTalkPage();
-		}
-		// TODO: replace the above with the code below:
-		// return self::castFromLinkTarget(
-		// MediaWikiServices::getInstance()->getNamespaceInfo()->getAssociatedPage( $this ) );
 	}
 
 	/**
@@ -2286,6 +2242,13 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 					}
 					$url = "{$wgScript}?title={$dbkey}&{$query}";
 				}
+			}
+			// A title starting with "/" gives "//title" when a path template such as
+			// $wgArticlePath = '/$1' puts the title first. Browsers and UrlUtils::expand()
+			// read "//" as a protocol-relative URL, i.e. a different host, so encode the
+			// leading slash to keep the URL local (T432180).
+			if ( str_starts_with( $url, '//' ) ) {
+				$url = '/%2F' . substr( $url, 2 );
 			}
 			$hookRunner->onGetLocalURL__Internal( $this, $url, $query );
 		}
@@ -3040,7 +3003,6 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 		if ( $this->mIsBigDeletion === null ) {
 			$dbr = $this->getDbProvider()->getReplicaDatabase();
 			$revCount = $dbr->newSelectQueryBuilder()
-				->select( '1' )
 				->from( 'revision' )
 				->where( [ 'rev_page' => $this->getArticleID() ] )
 				->limit( $wgDeleteRevisionsLimit + 1 )
@@ -3050,29 +3012,6 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 		}
 
 		return $this->mIsBigDeletion;
-	}
-
-	/**
-	 * Get the approximate revision count of this page.
-	 *
-	 * @return int
-	 */
-	public function estimateRevisionCount() {
-		if ( !$this->exists() ) {
-			return 0;
-		}
-
-		if ( $this->mEstimateRevisions === null ) {
-			$dbr = $this->getDbProvider()->getReplicaDatabase();
-			$this->mEstimateRevisions = $dbr->newSelectQueryBuilder()
-				->select( '*' )
-				->from( 'revision' )
-				->where( [ 'rev_page' => $this->getArticleID() ] )
-				->caller( __METHOD__ )
-				->estimateRowCount();
-		}
-
-		return $this->mEstimateRevisions;
 	}
 
 	/**
@@ -3139,88 +3078,24 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 	}
 
 	/**
-	 * Should links to this title be shown as potentially viewable (i.e. as
-	 * "bluelinks"), even if there's no record by this title in the page
-	 * table?
-	 *
-	 * This function is semi-deprecated for public use, as well as somewhat
-	 * misleadingly named.  You probably just want to call isKnown(), which
-	 * calls this function internally.
-	 *
-	 * (ISSUE: Most of these checks are cheap, but the file existence check
-	 * can potentially be quite expensive.  Including it here fixes a lot of
-	 * existing code, but we might want to add an optional parameter to skip
-	 * it and any other expensive checks.)
-	 *
-	 * @return bool
-	 */
-	public function isAlwaysKnown() {
-		$services = MediaWikiServices::getInstance();
-		return $services->getLinkAlwaysKnownLookup()->isAlwaysKnown( $this );
-	}
-
-	/**
 	 * Does this title refer to a page that can (or might) be meaningfully
 	 * viewed?  In particular, this function may be used to determine if
 	 * links to the title should be rendered as "bluelinks" (as opposed to
 	 * "redlinks" to non-existent pages).
 	 * Adding something else to this function will cause inconsistency
-	 * since LinkHolderArray calls isAlwaysKnown() and does its own
-	 * page existence check.
+	 * since LinkHolderArray calls LinkAlwaysKnownLookup::isAlwaysKnown() and
+	 * does its own page existence check.
 	 *
 	 * @return bool
 	 */
 	public function isKnown() {
-		return $this->isAlwaysKnown() || $this->exists();
+		$services = MediaWikiServices::getInstance();
+		return $services->getLinkAlwaysKnownLookup()->isAlwaysKnown( $this ) || $this->exists();
 	}
 
 	/**
-	 * Does this page have source text?
+	 * Get the default system message for this MediaWiki namespace page, if any.
 	 *
-	 * @deprecated since 1.47 use ShadowPageLoader
-	 * @return bool
-	 */
-	public function hasSourceText() {
-		wfDeprecated( __METHOD__, '1.47' );
-		if ( $this->exists() ) {
-			return true;
-		}
-
-		if ( $this->mNamespace === NS_MEDIAWIKI ) {
-			$services = MediaWikiServices::getInstance();
-			// If the page doesn't exist but is a known system message, default
-			// message content will be displayed, same for language subpages-
-			// Use always content language to avoid loading hundreds of languages
-			// to get the link color.
-			$contLang = $services->getContentLanguage();
-			[ $name, ] = $services->getMessageCache()->figureMessage(
-				$contLang->lcfirst( $this->getText() )
-			);
-			$message = wfMessage( $name )->inLanguage( $contLang )->useDatabase( false );
-			return $message->exists();
-		}
-
-		return false;
-	}
-
-	/**
-	 * Get the default (plain) message contents for a page that overrides an
-	 * interface message key.
-	 *
-	 * @deprecated since 1.47 use ShadowPageLoader
-	 * @return string|false
-	 */
-	public function getDefaultMessageText() {
-		wfDeprecated( __METHOD__, '1.47' );
-		$message = $this->getDefaultSystemMessage();
-
-		return $message ? $message->plain() : false;
-	}
-
-	/**
-	 * Same as getDefaultMessageText, but returns a Message object.
-	 *
-	 * @see ::getDefaultMessageText
 	 * @deprecated since 1.47 use ShadowPageLoader
 	 *
 	 * @return ?Message
@@ -3536,54 +3411,6 @@ class Title implements Stringable, LinkTarget, PageIdentity {
 		}
 
 		return $langObj;
-	}
-
-	/**
-	 * Get the language in which the content of this page is written when
-	 * viewed by user. Defaults to content language, but in certain cases it can be
-	 * e.g. the user language (such as special pages).
-	 *
-	 * @deprecated since 1.42 Use ParserOutput::getLanguage instead. See also OutputPage::getContLangForJS.
-	 *   Hard-deprecated since 1.43.
-	 * @since 1.20
-	 * @return Language
-	 */
-	public function getPageViewLanguage() {
-		wfDeprecated( __METHOD__, '1.42' );
-		$services = MediaWikiServices::getInstance();
-
-		if ( $this->isSpecialPage() ) {
-			// If the user chooses a variant, the content is actually
-			// in a language whose code is the variant code.
-			$userLang = RequestContext::getMain()->getLanguage();
-			$variant = $this->getLanguageConverter( $userLang )->getPreferredVariant();
-			if ( $userLang->getCode() !== $variant ) {
-				return $services->getLanguageFactory()
-					->getLanguage( $variant );
-			}
-
-			return $userLang;
-		}
-
-		// Checking if DB language is set
-		$pageLang = $this->getDbPageLanguage();
-		if ( $pageLang ) {
-			$variant = $this->getLanguageConverter( $pageLang )->getPreferredVariant();
-			if ( $pageLang->getCode() !== $variant ) {
-				return $services->getLanguageFactory()
-					->getLanguage( $variant );
-			}
-
-			return $pageLang;
-		}
-
-		// @note Can't be cached persistently, depends on user settings.
-		// @note ContentHandler::getPageViewLanguage() may need to load the
-		//   content to determine the page language!
-		$contentHandler = $services->getContentHandlerFactory()
-			->getContentHandler( $this->getContentModel() );
-		$pageLang = $contentHandler->getPageViewLanguage( $this );
-		return $pageLang;
 	}
 
 	/**

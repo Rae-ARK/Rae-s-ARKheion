@@ -3,12 +3,9 @@
 namespace MediaWiki\PageEdit;
 
 use MediaWiki\Context\IContextSource;
-use MediaWiki\Linker\LinkTarget;
-use MediaWiki\Page\PageReference;
 use MediaWiki\Page\ProperPageIdentity;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\User\UserIdentity;
-use Wikimedia\Message\MessageSpecifier;
 
 /**
  * @internal
@@ -16,28 +13,23 @@ use Wikimedia\Message\MessageSpecifier;
  */
 class PageEditInputs {
 
-	private bool $allowBlankArticle = false;
-	private bool $allowBlankSummary = false;
-	private ?LinkTarget $allowedProblematicRedirectTarget = null;
+	private PageEditAttemptState $attemptState;
 	private string $autoSumm = '';
 	/** @var string[] */
 	private array $changeTags = [];
 	private ?string $contentFormat = null;
-	private ?PageReference $contextPage = null;
 	private ?string $edittime = null;
 	private ?int $editRevId = null;
 	private bool $enableApiEditOverride = false;
+	private bool $ignoreMissingSubject = false;
 	private bool $ignoreProblematicRedirects = false;
-	private bool $ignoreRevisionDeletedWarning = false;
 	private bool $markAsBot = false;
 	private bool $markAsMinor = false;
 	private int $oldid = 0;
 	private int $parentRevId = 0;
-	private bool $recreate = false;
 	private string $section = '';
 	private ?string $sectiontitle = null;
 	private ?string $starttime = null;
-	private ?MessageSpecifier $submitButtonLabel = null;
 	private int $undidRev = 0;
 	private int $undoAfter = 0;
 	private ?UserIdentity $userForPreview = null;
@@ -55,33 +47,20 @@ class PageEditInputs {
 		private string $summary,
 		private string $textbox1,
 	) {
+		$this->attemptState = new PageEditAttemptState();
 		$this->starttime = wfTimestampNow();
 	}
 
-	public function shouldAllowBlankArticle(): bool {
-		return $this->allowBlankArticle;
+	public function getAttemptState(): PageEditAttemptState {
+		return $this->attemptState;
 	}
 
-	public function setAllowBlankArticle( bool $allowBlankArticle ): self {
-		$this->allowBlankArticle = $allowBlankArticle;
-		return $this;
-	}
-
-	public function shouldAllowBlankSummary(): bool {
-		return $this->allowBlankSummary;
-	}
-
-	public function setAllowBlankSummary( bool $allowBlankSummary ): self {
-		$this->allowBlankSummary = $allowBlankSummary;
-		return $this;
-	}
-
-	public function getAllowedProblematicRedirectTarget(): ?LinkTarget {
-		return $this->allowedProblematicRedirectTarget;
-	}
-
-	public function setAllowedProblematicRedirectTarget( ?LinkTarget $allowedProblematicRedirectTarget ): self {
-		$this->allowedProblematicRedirectTarget = $allowedProblematicRedirectTarget;
+	/**
+	 * Sets the state from a previous edit attempt.
+	 * PageEdit modifies the object if a constraint fails, so it can be reused for the next edit attempt.
+	 */
+	public function setAttemptState( PageEditAttemptState $attemptState ): self {
+		$this->attemptState = $attemptState;
 		return $this;
 	}
 
@@ -130,15 +109,6 @@ class PageEditInputs {
 		return $this->context;
 	}
 
-	public function getContextPage(): PageReference {
-		return $this->contextPage ?? $this->getPage();
-	}
-
-	public function setContextPage( ?PageReference $contextPage ): self {
-		$this->contextPage = $contextPage;
-		return $this;
-	}
-
 	public function getEdittime(): ?string {
 		return $this->edittime;
 	}
@@ -166,21 +136,21 @@ class PageEditInputs {
 		return $this;
 	}
 
+	public function shouldIgnoreMissingSubject(): bool {
+		return $this->ignoreMissingSubject;
+	}
+
+	public function setIgnoreMissingSubject( bool $ignoreMissingSubject ): self {
+		$this->ignoreMissingSubject = $ignoreMissingSubject;
+		return $this;
+	}
+
 	public function shouldIgnoreProblematicRedirects(): bool {
 		return $this->ignoreProblematicRedirects;
 	}
 
 	public function setIgnoreProblematicRedirects( bool $ignoreProblematicRedirects ): self {
 		$this->ignoreProblematicRedirects = $ignoreProblematicRedirects;
-		return $this;
-	}
-
-	public function shouldIgnoreRevisionDeletedWarning(): bool {
-		return $this->ignoreRevisionDeletedWarning;
-	}
-
-	public function setIgnoreRevisionDeletedWarning( bool $ignoreRevisionDeletedWarning ): self {
-		$this->ignoreRevisionDeletedWarning = $ignoreRevisionDeletedWarning;
 		return $this;
 	}
 
@@ -234,15 +204,6 @@ class PageEditInputs {
 		return $this;
 	}
 
-	public function shouldRecreate(): bool {
-		return $this->recreate;
-	}
-
-	public function setRecreate( bool $recreate ): self {
-		$this->recreate = $recreate;
-		return $this;
-	}
-
 	public function getSection(): string {
 		return $this->section;
 	}
@@ -267,15 +228,6 @@ class PageEditInputs {
 
 	public function setStarttime( ?string $starttime ): self {
 		$this->starttime = $starttime;
-		return $this;
-	}
-
-	public function getSubmitButtonLabel(): ?MessageSpecifier {
-		return $this->submitButtonLabel;
-	}
-
-	public function setSubmitButtonLabel( ?MessageSpecifier $submitButtonLabel ): self {
-		$this->submitButtonLabel = $submitButtonLabel;
 		return $this;
 	}
 

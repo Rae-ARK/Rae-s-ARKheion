@@ -8,8 +8,8 @@
 use MediaWiki\Config\ServiceOptions;
 use MediaWiki\Exception\MWException;
 use MediaWiki\HookContainer\HookContainer;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\NamespaceInfo;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleValue;
@@ -774,7 +774,6 @@ class NamespaceInfoTest extends MediaWikiIntegrationTestCase {
 	 * @dataProvider provideSubjectTalk
 	 * @covers \MediaWiki\Title\NamespaceInfo::getAssociated
 	 * @covers \MediaWiki\Title\NamespaceInfo::getAssociatedPage
-	 * @covers \MediaWiki\Title\Title::getOtherPage
 	 *
 	 * @param int $subject
 	 * @param int $talk
@@ -789,11 +788,6 @@ class NamespaceInfoTest extends MediaWikiIntegrationTestCase {
 		// Object will not be the same
 		$this->assertEquals( $talkTitle, $obj->getAssociatedPage( $subjectTitle ) );
 		$this->assertEquals( $subjectTitle, $obj->getAssociatedPage( $talkTitle ) );
-
-		$subjectTitle = Title::makeTitle( $subject, 'A' );
-		$talkTitle = Title::makeTitle( $talk, 'A' );
-		$this->assertEquals( $talkTitle, $subjectTitle->getOtherPage() );
-		$this->assertEquals( $subjectTitle, $talkTitle->getOtherPage() );
 	}
 
 	public static function provideSubjectTalk() {
@@ -823,7 +817,7 @@ class NamespaceInfoTest extends MediaWikiIntegrationTestCase {
 	// Default canonical namespaces
 	// %{
 	private function getDefaultNamespaces() {
-		return [ NS_MAIN => '' ] + self::DEFAULT_OPTIONS['CanonicalNamespaceNames'];
+		return [ NS_MAIN => '' ] + self::DEFAULT_OPTIONS[MainConfigNames::CanonicalNamespaceNames];
 	}
 
 	/**

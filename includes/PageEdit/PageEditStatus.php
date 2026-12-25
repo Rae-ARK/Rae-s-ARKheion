@@ -18,8 +18,26 @@ use Throwable;
  */
 class PageEditStatus extends StatusValue {
 
+	private bool $canResubmit = false;
 	private ?Closure $errorFunction = null;
 	private ?EditConstraint $failedConstraint = null;
+
+	/**
+	 * @param bool $canResubmit Whether the warning or error can be bypassed by resubmitting the edit.
+	 */
+	public function setCanResubmit( bool $canResubmit ): self {
+		$this->canResubmit = $canResubmit;
+		return $this;
+	}
+
+	/**
+	 * @return bool Whether the warning or error can be bypassed by resubmitting the edit.
+	 * Note: This assumes that the caller stores the {@link PageEditAttemptState} and passes
+	 * it to the next edit attempt.
+	 */
+	public function canResubmit(): bool {
+		return $this->canResubmit;
+	}
 
 	/**
 	 * @param Closure|null $errorFunction A function that can be called to produce an error.
@@ -56,15 +74,12 @@ class PageEditStatus extends StatusValue {
 
 	/**
 	 * @throws Throwable If an error function is set.
-	 * @throws LogicException If no error function is set or the error function did not throw an error.
 	 */
-	public function throwError(): never {
+	public function throwErrorIfSet(): void {
 		if ( $this->errorFunction !== null ) {
 			( $this->errorFunction )();
-		} else {
-			throw new LogicException( __METHOD__ . ' called, but no error function was set!' );
+			throw new LogicException( 'Error function passed to ' . __CLASS__ . ' did not throw an error!' );
 		}
-		throw new LogicException( __METHOD__ . ' called, but error function did not throw an error!' );
 	}
 
 }

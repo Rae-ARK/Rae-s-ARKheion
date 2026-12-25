@@ -396,6 +396,12 @@ class SpecialSearch extends SpecialPage {
 			$engine->augmentSearchResults( $textMatches );
 		}
 
+		$searchId = $engine->getFeatureData( SearchEngine::SEARCH_ID );
+		if ( $searchId ) {
+			// if the search backend provides a search id propagate it via headers.
+			$this->getRequest()->response()->header( 'X-Search-ID: ' . $searchId );
+		}
+
 		$this->getHookRunner()->onSpecialSearchResults( $term, $titleMatches, $textMatches );
 
 		// Get number of results
@@ -489,6 +495,10 @@ class SpecialSearch extends SpecialPage {
 			$this->thumbnailProvider,
 			$this->userOptionsManager
 		);
+		$mainResultWidget->preloadThumbnails( array_merge(
+			$titleMatches ? $titleMatches->extractResults() : [],
+			$textMatches ? $textMatches->extractResults() : []
+		) );
 
 		$sidebarResultWidget = new InterwikiSearchResultWidget( $this, $linkRenderer );
 		$sidebarResultsWidget = new InterwikiSearchResultSetWidget(
@@ -768,14 +778,9 @@ class SpecialSearch extends SpecialPage {
 
 	/**
 	 * @since 1.18
-	 *
-	 * @return SearchEngine
 	 */
-	public function getSearchEngine() {
-		if ( $this->searchEngine === null ) {
-			$this->searchEngine = $this->searchEngineFactory->create( $this->searchEngineType );
-		}
-
+	public function getSearchEngine(): SearchEngine {
+		$this->searchEngine ??= $this->searchEngineFactory->create( $this->searchEngineType );
 		return $this->searchEngine;
 	}
 

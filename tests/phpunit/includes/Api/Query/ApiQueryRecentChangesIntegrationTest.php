@@ -2,12 +2,14 @@
 
 namespace MediaWiki\Tests\Api\Query;
 
+use MediaWiki\Api\ApiListRestHelper;
 use MediaWiki\Api\ApiMain;
 use MediaWiki\Api\ApiQueryRecentChanges;
+use MediaWiki\Api\ApiRestHelperContext;
 use MediaWiki\CommentStore\CommentStoreComment;
+use MediaWiki\Content\JsonContent;
 use MediaWiki\Content\WikitextContent;
 use MediaWiki\Context\RequestContext;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\RecentChanges\RecentChange;
 use MediaWiki\Request\FauxRequest;
@@ -16,6 +18,7 @@ use MediaWiki\Tests\Api\ApiTestCase;
 use MediaWiki\Tests\ChangeTags\RestrictedTagTestTrait;
 use MediaWiki\Tests\Unit\Permissions\MockAuthorityTrait;
 use MediaWiki\Tests\User\TempUser\TempUserTestTrait;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\TitleValue;
 use MediaWiki\User\User;
 use Wikimedia\Timestamp\ConvertibleTimestamp;
@@ -71,22 +74,22 @@ class ApiQueryRecentChangesIntegrationTest extends ApiTestCase {
 
 	private function doAnonPageEdit( LinkTarget $target, $summary ) {
 		$this->disableAutoCreateTempUser();
-		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromLinkTarget( $target );
-		$page->doUserEditContent(
-			$page->getContentHandler()->unserializeContent( __CLASS__ ),
-			$this->getServiceContainer()->getUserFactory()->newAnonymous(),
-			$summary
+		$this->editPage(
+			$target,
+			__CLASS__,
+			$summary,
+			performer: $this->getServiceContainer()->getUserFactory()->newAnonymous()
 		);
 	}
 
 	private function doTempPageEdit( LinkTarget $target, $summary ) {
 		// Set up temp user config
 		$this->enableAutoCreateTempUser();
-		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromLinkTarget( $target );
-		$page->doUserEditContent(
-			$page->getContentHandler()->unserializeContent( __CLASS__ ),
-			$this->mockTempUltimateAuthority(),
-			$summary
+		$this->editPage(
+			$target,
+			__CLASS__,
+			$summary,
+			performer: $this->mockTempUltimateAuthority()
 		);
 	}
 
@@ -456,10 +459,12 @@ class ApiQueryRecentChangesIntegrationTest extends ApiTestCase {
 	}
 
 	public function testSha1PropParameterWithMultipleSlots() {
-		// Ensure an auxiliary slot exists for the test
+		// Ensure an auxiliary slot exists for the test. Use JSON, not
+		// wikitext, since RevisionRenderer::combineSlotOutput() can only
+		// combine one Parsoid wikitext slot per revision.
 		$slotRoleRegistry = $this->getServiceContainer()->getSlotRoleRegistry();
 		if ( !$slotRoleRegistry->isDefinedRole( 'aux' ) ) {
-			$slotRoleRegistry->defineRoleWithModel( 'aux', CONTENT_MODEL_WIKITEXT );
+			$slotRoleRegistry->defineRoleWithModel( 'aux', CONTENT_MODEL_JSON );
 			$this->setService( 'SlotRoleRegistry', $slotRoleRegistry );
 		}
 
@@ -467,7 +472,7 @@ class ApiQueryRecentChangesIntegrationTest extends ApiTestCase {
 		$page = $this->getServiceContainer()->getWikiPageFactory()->newFromLinkTarget( $target );
 		$updater = $page->newPageUpdater( $this->getLoggedInTestUser() );
 		$updater->setContent( SlotRecord::MAIN, new WikitextContent( 'Main slot content' ) );
-		$updater->setContent( 'aux', new WikitextContent( 'Aux slot content' ) );
+		$updater->setContent( 'aux', new JsonContent( '"Aux slot content"' ) );
 		$updater->saveRevision( CommentStoreComment::newUnsavedComment( 'Create multi-slot revision' ) );
 
 		$result = $this->doListRecentChangesRequest( [ 'rcprop' => 'sha1', 'rctitle' => 'MultiSlotPage' ] );
@@ -477,7 +482,7 @@ class ApiQueryRecentChangesIntegrationTest extends ApiTestCase {
 		$item = $items[0];
 		$this->assertArrayHasKey( 'sha1', $item );
 		$this->assertIsString( $item['sha1'] );
-		$this->assertEquals( '2a80176c16d08b348d45687ef559028a1235780a', $item['sha1'] );
+		$this->assertEquals( 'da1bba8a55e4aef0246893215cb69e749653ec3b', $item['sha1'] );
 	}
 
 	public function testSha1PropParameterAbsentForLogs() {
@@ -1233,5 +1238,14 @@ class ApiQueryRecentChangesIntegrationTest extends ApiTestCase {
 			->getModule( 'query' )
 			->getModuleManager()
 			->getModule( 'recentchanges' );
+	}
+
+	public function testInitRestMode_returnsListHelperWithRecentChangeItemSchema() {
+		$helper = $this->newRecentChangesQueryModule( $this->getTestSysop()->getAuthority() )
+			->initRestMode( new ApiRestHelperContext( [], [] ) );
+
+		$this->assertInstanceOf( ApiListRestHelper::class, $helper );
+		// The essential assertion: the item schema describes recent changes.
+		$this->assertArrayHasKey( 'rcid', $helper->getResponseItemSchema()['properties'] );
 	}
 }

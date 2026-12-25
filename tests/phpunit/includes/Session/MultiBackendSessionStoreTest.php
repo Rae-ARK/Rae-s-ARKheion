@@ -81,6 +81,7 @@ class MultiBackendSessionStoreTest extends MediaWikiIntegrationTestCase {
 				$this->config,
 				$logger,
 				$this->getServiceContainer()->getCentralIdLookup(),
+				$this->getServiceContainer()->getCentralIdLookupFactory()->getLocalLookup(),
 				$hookContainer,
 				$this->getServiceContainer()->getObjectFactory(),
 				$this->getServiceContainer()->getProxyLookup(),
@@ -90,9 +91,7 @@ class MultiBackendSessionStoreTest extends MediaWikiIntegrationTestCase {
 			);
 		}
 
-		if ( !$this->provider ) {
-			$this->provider = new DummySessionProvider();
-		}
+		$this->provider ??= new DummySessionProvider();
 		$this->initProvider( $this->provider, null, $this->config, $this->manager, $hookContainer );
 
 		$info = new SessionInfo( SessionInfo::MIN_PRIORITY, [
@@ -109,7 +108,6 @@ class MultiBackendSessionStoreTest extends MediaWikiIntegrationTestCase {
 		$priv->persist = false;
 		$priv->requests = [ 100 => new FauxRequest() ];
 		$priv->requests[100]->setSessionId( $id );
-		$priv->usePhpSessionHandling = false;
 
 		$manager = TestingAccessWrapper::newFromObject( $this->manager );
 		$manager->allSessionBackends = [ $backend->getId() => $backend ] + $manager->allSessionBackends;

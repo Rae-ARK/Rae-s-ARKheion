@@ -192,9 +192,7 @@
 		"entry": "entrypoints.json"
 	},
 	"ResourceFileModulePaths": {
-		"localBasePath": "modules/",
-		"remoteExtPath": "Example/modules/",
-		"remoteSkinPath": "skins/Example/"
+		"localBasePath": "modules/"
 	},
 	"ResourceModules": {
 		"file.module": {
@@ -290,8 +288,6 @@
 	"OOUIThemePaths": {
 		"ExampleTheme": {
 			"localBasePath": "themes/",
-			"remoteExtPath": "themes/remote/",
-			"remoteSkinPath": "themes/skin/",
 			"scripts": "theme.js",
 			"styles": "theme.css",
 			"images": "theme-images.json"
@@ -488,7 +484,6 @@
 	"ActionFilteredLogs": {
 		"logtype1": { "action1": [ "filter1", "filter2" ] }
 	},
-	"DatabaseVirtualDomains": [ "virtual1", "virtual2" ],
 	"FeedClasses": { "feed1": "FeedClass" },
 	"RecentChangesFlags": { "flag1": "FlagClass" },
 	"SearchMappings": { "search1": "SearchClass" }

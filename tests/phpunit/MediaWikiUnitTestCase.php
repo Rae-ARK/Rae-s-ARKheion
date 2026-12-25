@@ -9,13 +9,13 @@ use MediaWiki\Config\HashConfig;
 use MediaWiki\Deferred\DeferredUpdates;
 use MediaWiki\Deferred\DeferredUpdatesScopeMediaWikiStack;
 use MediaWiki\Deferred\DeferredUpdatesScopeStack;
+use MediaWiki\Logger\LogCapturingSpi;
 use MediaWiki\Logger\LoggerFactory;
 use MediaWiki\Logger\NullSpi;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Registration\ExtensionRegistry;
 use MediaWiki\Settings\SettingsBuilder;
 use PHPUnit\Framework\TestCase;
-use Wikimedia\ObjectFactory\ObjectFactory;
 use Wikimedia\Services\NoSuchServiceException;
 
 /**
@@ -37,6 +37,8 @@ abstract class MediaWikiUnitTestCase extends TestCase {
 	private static $unitGlobals;
 	/** @var \MediaWiki\Logger\Spi */
 	private static $originalSpi;
+	/** @var \MediaWiki\Logger\Spi */
+	private static $originalInnerSpi;
 
 	private ?MediaWikiServices $serviceContainer = null;
 
@@ -67,6 +69,17 @@ abstract class MediaWikiUnitTestCase extends TestCase {
 	];
 
 	/**
+	 * @stable to call
+	 * @param string|null $name
+	 * @param array $data
+	 * @param string $dataName
+	 */
+	public function __construct( $name = null, array $data = [], $dataName = '' ) {
+		self::assertNotDataProviderInstance( $name );
+		parent::__construct( $name, $data, $dataName );
+	}
+
+	/**
 	 * The annotation causes this to be called immediately before setUpBeforeClass()
 	 * @beforeClass
 	 */
@@ -88,6 +101,11 @@ abstract class MediaWikiUnitTestCase extends TestCase {
 		// variable. Thus we have to modify it in place.
 		self::$originalGlobals = [];
 		foreach ( $GLOBALS as $key => $_ ) {
+			if ( $key !== 'IP' && !str_starts_with( $key, 'wg' ) && !array_key_exists( $key, self::$unitGlobals ) ) {
+				// Don't touch globals not defined by MediaWiki, even if they are not part of the initial snapshot (for
+				// example, PHPUnit declares some internal globals after bootstrap). See T440794.
+				self::$unitGlobals[$key] =& $GLOBALS[$key];
+			}
 			// Stash current values
 			self::$originalGlobals[$key] =& $GLOBALS[$key];
 
@@ -108,11 +126,18 @@ abstract class MediaWikiUnitTestCase extends TestCase {
 		ExtensionRegistry::disableForTest();
 		SettingsBuilder::disableAccessForUnitTests();
 
-		// Don't let LoggerFactory::getProvider() access globals or other things we don't want.
-		self::$originalSpi = LoggerFactory::getProvider();
-		LoggerFactory::registerProvider( ObjectFactory::getObjectFromSpec( [
-			'class' => NullSpi::class
-		] ) );
+		// Temporarily remove LegacySpi or other LoggerFactory::getProvider() objects that may
+		// use globals and services we don't allow during unit tests.
+		// T448625: Don't remove LogCapturingSpi from MediaWikiLoggerPHPUnitExtension.
+		$originalSpi = LoggerFactory::getProvider();
+		if ( $originalSpi instanceof LogCapturingSpi ) {
+			self::$originalSpi = $originalSpi;
+			self::$originalInnerSpi = $originalSpi->getInnerSpi();
+			$originalSpi->setInnerSpi( new NullSpi() );
+		} else {
+			self::$originalSpi = $originalSpi;
+			LoggerFactory::registerProvider( new NullSpi() );
+		}
 	}
 
 	/**
@@ -153,6 +178,10 @@ abstract class MediaWikiUnitTestCase extends TestCase {
 		ExtensionRegistry::enableForTest();
 		SettingsBuilder::enableAccessAfterUnitTests();
 		LoggerFactory::registerProvider( self::$originalSpi );
+		if ( self::$originalInnerSpi ) {
+			self::$originalSpi->setInnerSpi( self::$originalInnerSpi );
+			self::$originalInnerSpi = null;
+		}
 	}
 
 	/**

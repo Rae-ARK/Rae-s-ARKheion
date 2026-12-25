@@ -21,7 +21,6 @@ use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Parser\ParserOutput;
 use MediaWiki\Parser\Parsoid\HtmlTransformFactory;
 use MediaWiki\Parser\Parsoid\LanguageVariantConverter;
-use MediaWiki\Parser\Parsoid\PageBundleParserOutputConverter;
 use MediaWiki\Parser\Parsoid\ParsoidParser;
 use MediaWiki\Parser\Parsoid\ParsoidParserFactory;
 use MediaWiki\Parser\RevisionOutputCache;
@@ -161,18 +160,19 @@ class HtmlOutputRendererHelperTest extends MediaWikiIntegrationTestCase {
 			$rev = $rev->getId() ?? 0;
 		}
 
-		$pout = PageBundleParserOutputConverter::parserOutputFromPageBundle(
+		$pout = $this->getServiceContainer()->getPageBundleParserOutputConverter()->parserOutputFromPageBundle(
 			new HtmlPageBundle(
 				html: $html,
 				parsoid: [ 'ids' => [
 					't3s7' => [ 'dsr' => [ 0, 0, 0, 0 ] ],
 				] ],
 				mw:  [ 'ids' => [] ],
-				version: $version,
+				contentVersion: $version,
 				headers: [
 					'content-language' => $lang
 				]
-			)
+			),
+			isParsoidContent: true,
 		);
 		$pout->setCacheRevisionId( $rev ?? $page->getLatest() );
 		$pout->setCacheTime( wfTimestampNow() ); // will use fake time
@@ -249,6 +249,7 @@ class HtmlOutputRendererHelperTest extends MediaWikiIntegrationTestCase {
 			$options['HtmlTransformFactory'] ?? $services->getHtmlTransformFactory(),
 			$services->getContentHandlerFactory(),
 			$services->getLanguageFactory(),
+			$services->getPageBundleParserOutputConverter(),
 			$page, $parameters, $authority, $revision, $lenientRevHandling
 		);
 	}
@@ -638,13 +639,12 @@ class HtmlOutputRendererHelperTest extends MediaWikiIntegrationTestCase {
 				ParserOptions $parserOpts,
 				bool $linestart = true,
 				bool $clearState = true,
-				?int $revId = null
+				int|RevisionRecord|null $revision = null
 			) use ( $fakePage, $fakeRevision ) {
 				self::assertTrue( $page->isSamePageAs( $fakePage ), '$page and $fakePage should be the same' );
-				self::assertSame( $revId, $fakeRevision->getId(), '$rev and $fakeRevision should be the same' );
-
-				$html = $this->getMockHtml( $fakeRevision );
-				$pout = $this->makeParserOutput( $parserOpts, $html, $fakeRevision, $page );
+				self::assertSame( $revision, $fakeRevision, '$revision and $fakeRevision should be the same' );
+				$html = $this->getMockHtml( $revision );
+				$pout = $this->makeParserOutput( $parserOpts, $html, $revision, $page );
 				return $pout;
 			} );
 		$options['ParsoidParser'] = $pp;
@@ -841,6 +841,7 @@ class HtmlOutputRendererHelperTest extends MediaWikiIntegrationTestCase {
 				$services->getParsoidDataAccess(),
 				$services->getNamespaceInfo(),
 				$services->getTrackingCategories(),
+				$services->getPageBundleParserOutputConverter(),
 			);
 		}
 
@@ -870,9 +871,10 @@ class HtmlOutputRendererHelperTest extends MediaWikiIntegrationTestCase {
 		} else {
 			$parserCache = $this->createNoOpMock(
 				ParserCache::class,
-				[ 'get', 'save', 'makeParserOutputKey', 'getMetadata' ]
+				[ 'get', 'getDirty', 'save', 'makeParserOutputKey', 'getMetadata' ]
 			);
 			$parserCache->method( 'get' )->willReturn( false );
+			$parserCache->method( 'getDirty' )->willReturn( false );
 			$parserCache->method( 'save' )->willReturn( null );
 			$parserCache->method( 'getMetadata' )->willReturn( null );
 			$parserCache->method( 'makeParserOutputKey' )

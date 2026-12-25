@@ -3,9 +3,13 @@ namespace MediaWiki\Tests\Specials;
 
 use MediaWiki\Context\DerivativeContext;
 use MediaWiki\Context\RequestContext;
+use MediaWiki\Exception\UserBlockedError;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Request\FauxRequest;
 use MediaWiki\Request\WebResponse;
+use MediaWiki\Site\HashSiteStore;
+use MediaWiki\Site\MediaWikiSite;
+use MediaWiki\Tests\Integration\Block\DeferredBlockTestTrait;
 use MediaWiki\Tests\Unit\Permissions\MockAuthorityTrait;
 use MediaWiki\Tests\User\TempUser\TempUserTestTrait;
 use MediaWiki\User\User;
@@ -22,14 +26,16 @@ use Wikimedia\Timestamp\ConvertibleTimestamp;
 use Wikimedia\Timestamp\TimestampFormat as TS;
 
 /**
+ * @group Blocking
  * @group Database
  * @covers \MediaWiki\Specials\SpecialUserRights
  * @covers \MediaWiki\SpecialPage\UserGroupsSpecialPage
  */
 class SpecialUserRightsTest extends SpecialPageTestBase {
 
-	use TempUserTestTrait;
+	use DeferredBlockTestTrait;
 	use MockAuthorityTrait;
+	use TempUserTestTrait;
 
 	/**
 	 * @inheritDoc
@@ -625,20 +631,54 @@ class SpecialUserRightsTest extends SpecialPageTestBase {
 		];
 	}
 
-	public function testRedirectForInterwikiView() {
-		$externalDB = $this->getExternalDBname();
-		if ( $externalDB === null ) {
-			$this->markTestSkipped( 'There is no external DB' );
-		}
+	/** @dataProvider provideRedirectForInterwikiView */
+	public function testRedirectForInterwikiView( string $target, string $expectedTargetInRedirectUrl ) {
+		// CentralAuthUser::queryAttached needs the database name used for unit tests to be a registered
+		// wiki ID. Therefore, mock it using the SiteLookup service.
+		$currentSite = new MediaWikiSite();
+		$currentSite->setGlobalId( WikiMap::getCurrentWikiId() );
+		$currentSite->setPath( MediaWikiSite::PATH_PAGE, 'https://en.example.com/wiki/$1' );
+
+		$otherSite = new MediaWikiSite();
+		$otherSite->setGlobalId( 'otherwiki' );
+		$otherSite->setPath( MediaWikiSite::PATH_PAGE, 'https://de.example.com/wiki/$1' );
+
+		$this->setService( 'SiteLookup', new HashSiteStore( [ $currentSite, $otherSite ] ) );
 
 		$authority = $this->mockAnonNullAuthority();
 
 		[ $_, $response ] = $this->executeSpecialPage(
-			'User@' . $externalDB,
+			$target,
 			performer: $authority
 		);
+
 		/** @type $response WebResponse */
-		$this->assertNotNull( $response->getHeader( 'Location' ) );
+		$this->assertSame(
+			'https://de.example.com/wiki/Special:UserRights?user=' . urlencode( $expectedTargetInRedirectUrl ),
+			$response->getHeader( 'Location' )
+		);
+	}
+
+	public static function provideRedirectForInterwikiView(): array {
+		return [
+			'User on other wiki' => [ 'target' => 'User@otherwiki', 'expectedTargetInRedirectUrl' => 'User' ],
+			'User on other wiki with spaces in username' => [
+				'target' => 'User Name@otherwiki',
+				'expectedTargetInRedirectUrl' => 'User Name',
+			],
+			'User on other wiki trailing space after wiki ID' => [
+				'target' => 'User Name@otherwiki ',
+				'expectedTargetInRedirectUrl' => 'User Name',
+			],
+			'User on other wiki trailing space before wiki ID' => [
+				'target' => 'User Name@ otherwiki',
+				'expectedTargetInRedirectUrl' => 'User Name',
+			],
+			'User on other wiki trailing space after username' => [
+				'target' => 'User Name @otherwiki',
+				'expectedTargetInRedirectUrl' => 'User Name',
+			],
+		];
 	}
 
 	public function testNoRedirectForInterwikiEdit() {
@@ -654,5 +694,74 @@ class SpecialUserRightsTest extends SpecialPageTestBase {
 		);
 		/** @type $response WebResponse */
 		$this->assertNull( $response->getHeader( 'Location' ) );
+	}
+
+	public function testPerformsStrictCheckForAddRemoveGroups() {
+		// Clarification:
+		// $wgAddGroups['bureaucrat'] = true; is permitted by docs
+		// $wgAddGroups['bureaucrat'] = [ true ]; should act as if `true` was group name
+		$this->overrideConfigValue( 'AddGroups', [ '*' => [ true ] ] );
+		$this->overrideConfigValue( 'RemoveGroups', [ '*' => [ true ] ] );
+		$user = $this->getTestUser()->getUser();
+
+		[ $html ] = $this->executeSpecialPage(
+			$user->getName(),
+			null,
+			'qqx',
+			$user
+		);
+
+		$this->assertStringContainsString( '(userrights-viewusergroup: ' . $user->getName() . ')', $html );
+
+		// There should be no input for the groups, as we are in view mode
+		$input = DOMCompat::querySelector(
+			DOMUtils::parseHTML( $html ),
+			'#mw-userrights-form2 input'
+		);
+		$this->assertNull( $input,
+			'No input fields should be present in the view mode, apart from the user select form' );
+	}
+
+	/** @dataProvider provideSaveBotGroupAsBlockedUser */
+	public function testSaveBotGroupAsBlockedUser( bool $deferred ): void {
+		$this->enableDeferredBlocks();
+		// A user without the "userrights" right can change some groups
+		$this->overrideConfigValue( MainConfigNames::AddGroups, [ 'user' => [ 'bot' ] ] );
+		$target = $this->getMutableTestUser()->getUser();
+		$performer = $this->getTestUser()->getUser();
+		$block = $deferred
+			? $this->placeTestDeferredBlock( $performer, $this->getTestSysop()->getUser() )
+			: $this->placeTestBlock( $performer, $this->getTestSysop()->getUser() );
+		RequestContext::getMain()->setUser( $performer );
+		$request = new FauxRequest(
+			[
+				'saveusergroups' => true,
+				'conflictcheck-originalgroups' => '',
+				'wpGroup-bot' => true,
+				'wpExpiry-bot' => 'infinity',
+				'wpEditToken' => $performer->getEditToken( $target->getName() ),
+			],
+			true
+		);
+
+		try {
+			$this->executeSpecialPage( $target->getName(), $request, 'qqx', $performer );
+			$this->fail( 'Expected UserBlockedError' );
+		} catch ( UserBlockedError ) {
+		}
+		$this->assertSame(
+			[],
+			$this->getServiceContainer()->getUserGroupManager()->getUserGroups( $target )
+		);
+		if ( $deferred ) {
+			$this->assertFalse( $this->isDeferred( $block ) );
+		}
+	}
+
+	public static function provideSaveBotGroupAsBlockedUser(): array {
+		return [
+			'Deferred block' => [ true ],
+			'Ordinary block' => [ false ],
+		];
 	}
 }

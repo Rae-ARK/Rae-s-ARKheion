@@ -26,6 +26,7 @@ use UnhandledMatchError;
 use Wikimedia\Assert\Assert;
 use Wikimedia\Bcp47Code\Bcp47Code;
 use Wikimedia\Bcp47Code\Bcp47CodeValue;
+use Wikimedia\HtmlArmor\HtmlArmor;
 use Wikimedia\JsonCodec\Hint;
 use Wikimedia\Message\MessageSpecifier;
 use Wikimedia\Message\MessageValue;
@@ -141,6 +142,14 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 	 * @var string Title text of the chosen language variant, as HTML.
 	 */
 	private string $mTitleText;
+
+	/**
+	 * @var ?array{0:string,1:string,2:string} The same title text as
+	 * $mTitleText, split into its localized namespace, separator, and
+	 * main title portions (all HTML), or null if it was not set in
+	 * split form.
+	 */
+	private ?array $mDisplayTitleParts = null;
 
 	/**
 	 * @var array<int,array<string,int>> 2-D map of NS/DBK to ID for the links in the document.
@@ -572,14 +581,14 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 	 * Return the names of the categories on this page.
 	 * Unlike ::getCategories(), sort keys are *not* included in the
 	 * return value.
-	 * @return array<string> The names of the categories
+	 * @return list<string> The names of the categories
 	 * @since 1.38
 	 */
 	public function getCategoryNames(): array {
 		# Note that numeric category names get converted to 'int' when
 		# stored as array keys; stringify the keys to ensure they
 		# return to original string form so as not to confuse callers.
-		return array_map( 'strval', array_keys( $this->mCategories ) );
+		return array_map( strval( ... ), array_keys( $this->mCategories ) );
 	}
 
 	/**
@@ -632,6 +641,11 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 		return $result;
 	}
 
+	/**
+	 * This is a formatted HTML string; use ::getDisplayTitleParts() to
+	 * obtain the title split into namespace, separator, and title parts.
+	 * @return string
+	 */
 	public function getTitleText(): string {
 		return $this->mTitleText;
 	}
@@ -896,17 +910,21 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 	}
 
 	/**
-	 * @return array
+	 * @return list<string>
 	 */
 	public function getModules() {
-		return array_keys( $this->mModuleSet );
+		# In case any module names are numeric, ensure they are converted
+		# back to strings.
+		return array_map( strval( ... ), array_keys( $this->mModuleSet ) );
 	}
 
 	/**
-	 * @return array
+	 * @return list<string>
 	 */
 	public function getModuleStyles() {
-		return array_keys( $this->mModuleStyleSet );
+		# In case any module style names are numeric, ensure they are converted
+		# back to strings.
+		return array_map( strval( ... ), array_keys( $this->mModuleStyleSet ) );
 	}
 
 	/**
@@ -1017,8 +1035,10 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 	/**
 	 * @param string $t
 	 * @return ?string
+	 * @deprecated since 1.47; use ::setDisplayTitleParts() instead
 	 */
 	public function setTitleText( string $t ) {
+		$this->mDisplayTitleParts = null;
 		return wfSetVar( $this->mTitleText, $t );
 	}
 
@@ -1353,6 +1373,9 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 		if ( $name instanceof ParsoidLinkTarget ) {
 			$name = $name->getDBkey();
 		}
+		if ( $name === '' ) {
+			return;
+		}
 		$this->mImages[$name] = 1;
 		if ( $timestamp !== null && $sha1 !== null ) {
 			$this->mFileSearchOptions[$name] = [ 'time' => $timestamp, 'sha1' => $sha1 ];
@@ -1430,8 +1453,8 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 	 * @param string[] $modules
 	 */
 	public function addModules( array $modules ): void {
-		$modules = array_fill_keys( $modules, true );
-		$this->mModuleSet = array_merge( $this->mModuleSet, $modules );
+		# Do not use array_merge(), because it renumbers numeric keys.
+		$this->mModuleSet += array_fill_keys( $modules, true );
 	}
 
 	/**
@@ -1439,8 +1462,8 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 	 * @param string[] $modules
 	 */
 	public function addModuleStyles( array $modules ): void {
-		$modules = array_fill_keys( $modules, true );
-		$this->mModuleStyleSet = array_merge( $this->mModuleStyleSet, $modules );
+		# Do not use array_merge(), because it renumbers numeric keys.
+		$this->mModuleStyleSet += array_fill_keys( $modules, true );
 	}
 
 	/**
@@ -1576,10 +1599,100 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 	 * ready to be served to the client.
 	 *
 	 * @param string $text Desired title text
+	 * @deprecated since 1.47; use ::setDisplayTitleParts() and
+	 *   ::setUnsortedPageProperty('displaytitle',...) instead
 	 */
 	public function setDisplayTitle( string $text ): void {
 		$this->setTitleText( $text );
 		$this->setPageProperty( 'displaytitle', $text );
+	}
+
+	/**
+	 * Override the title to be used for display, specifying the namespace,
+	 * separator, and main title portions separately.
+	 *
+	 * @note the arguments are expected to be safe HTML, ready to be served
+	 * to the client.
+	 * @note unlike ::setDisplayTitle(), this does not update the
+	 * 'displaytitle' page property.
+	 *
+	 * @param string|HtmlArmor $nsText The namespace portion of the title, or
+	 *   the empty string if no namespace should be displayed (perhaps because
+	 *   the namespace could not be reliably split from a user-supplied title)
+	 * @param string|HtmlArmor $nsSeparator The localized separator to use
+	 *   between the namespace and the main title
+	 * @param string|HtmlArmor $mainText The main title
+	 * @param string|HtmlArmor|null $combinedText The combined display
+	 *   title HTML seen by legacy consumers of ::getTitleText() and
+	 *   ::getDisplayTitle(); defaults to the concatenation of the
+	 *   three parts above.
+	 * @since 1.47
+	 * @see Parser::splitDisplayTitle())
+	 */
+	public function setDisplayTitleParts(
+		string|HtmlArmor $nsText,
+		string|HtmlArmor $nsSeparator,
+		string|HtmlArmor $mainText,
+		string|HtmlArmor|null $combinedText = null
+	): void {
+		$parts = [
+			HtmlArmor::getHtml( $nsText ) ?? '',
+			HtmlArmor::getHtml( $nsSeparator ) ?? '',
+			HtmlArmor::getHtml( $mainText ) ?? '',
+		];
+		if ( $combinedText !== null ) {
+			$combinedText = HtmlArmor::getHtml( $combinedText );
+		}
+		$combinedText ??= $parts[0] ? implode( '', $parts ) : $parts[2];
+		$this->mDisplayTitleParts = $parts;
+		$this->mTitleText = $combinedText;
+	}
+
+	/**
+	 * Override the title to be used for display, specifying the namespace,
+	 * separator, and main title portions separately.
+	 *
+	 * This version of the setter assumes that all parts are (safe) HTML,
+	 * and is intended to be used by external libraries (like Parsoid) which
+	 * don't have access to the HtmlArmor interface.
+	 *
+	 * @see ::setDisplayTitleParts()
+	 */
+	public function setDisplayTitlePartsHtml(
+		string $nsTextHtml,
+		string $nsSeparatorHtml,
+		string $mainTextHtml,
+		?string $combinedTextHtml = null
+	): void {
+		$this->setDisplayTitleParts(
+			new HtmlArmor( $nsTextHtml ),
+			new HtmlArmor( $nsSeparatorHtml ),
+			new HtmlArmor( $mainTextHtml ),
+			// HtmlArmor can wrap `null`
+			new HtmlArmor( $combinedTextHtml ),
+		);
+	}
+
+	/**
+	 * Get the title to be used for display, split into namespace,
+	 * separator, and main title portions.
+	 *
+	 * @return null|array{0:HtmlArmor,1:HtmlArmor,2:HtmlArmor} Three
+	 *  elements: namespace text, namespace separator, and main part of
+	 *  title; all "safe HTML". Returns null if unset.
+	 * @see Parser::splitDisplayTitle()
+	 * @see Parser::formatPageTitle()
+	 * @since 1.47
+	 */
+	public function getDisplayTitleParts(): ?array {
+		if ( $this->mDisplayTitleParts === null ) {
+			return null;
+		}
+		return [
+			new HtmlArmor( $this->mDisplayTitleParts[0] ),
+			new HtmlArmor( $this->mDisplayTitleParts[1] ),
+			new HtmlArmor( $this->mDisplayTitleParts[2] ),
+		];
 	}
 
 	/**
@@ -1589,6 +1702,7 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 	 * ready to be served to the client.
 	 *
 	 * @return string|false HTML
+	 * @deprecated since 1.47; use ::getDisplayTitleParts() instead
 	 */
 	public function getDisplayTitle(): string|false {
 		$t = $this->getTitleText();
@@ -1743,7 +1857,7 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 		// Can be removed after parser cache contents have expired
 		$old = $this->getExtensionData( 'parsoid-render-id' );
 		if ( $old !== null ) {
-			return ParsoidRenderId::newFromKey( $old )->getUniqueID();
+			return ParsoidRenderID::newFromKey( $old )->getUniqueID();
 		}
 		return $this->getExtensionData( 'core:render-id' );
 	}
@@ -2533,11 +2647,6 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 			$this->addWrapperDivClass( $class );
 		}
 
-		// Record whether we should wrap sections for collapsing them
-		if ( $parserOptions->getCollapsibleSections() ) {
-			$this->setOutputFlag( ParserOutputFlags::COLLAPSIBLE_SECTIONS );
-		}
-
 		// Record whether this is a preview parse in the output (T341010)
 		if ( $parserOptions->getIsPreview() ) {
 			$this->setOutputFlag( ParserOutputFlags::IS_PREVIEW, true );
@@ -2597,7 +2706,7 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 			}
 		}
 		if ( $source->mCacheExpiry !== null ) {
-			$this->updateCacheExpiry( $source->mCacheExpiry );
+			$this->updateCacheExpiry( $source->mCacheExpiry, $source->getCacheExpirySource() );
 		}
 
 		foreach ( self::SPECULATIVE_FIELDS as $field ) {
@@ -2618,6 +2727,7 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 		);
 
 		$this->mFlags = self::mergeMap( $this->mFlags, $source->mFlags );
+		$this->setRevisionUsedSha1Base36( $source->revisionUsedSha1Base36 );
 		$this->mParseUsedOptions = self::mergeMap( $this->mParseUsedOptions, $source->mParseUsedOptions );
 
 		// TODO: maintain per-slot limit reports!
@@ -2701,6 +2811,7 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 		// We should use the first *modified* title text, but we don't have the original to check.
 		if ( $this->mTitleText === '' ) {
 			$this->mTitleText = $source->mTitleText;
+			$this->mDisplayTitleParts = $source->mDisplayTitleParts;
 		}
 
 		// class names are stored in array keys
@@ -2812,8 +2923,10 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 		foreach ( $this->mImages as $name => $ignore ) {
 			// Numeric titles come out of mImages as ints.
 			$lt = TitleValue::tryNew( NS_FILE, (string)$name );
-			$props = $this->mFileSearchOptions[$name] ?? [];
-			$metadata->addImage( $lt, $props['time'] ?? null, $props['sha1'] ?? null );
+			if ( $lt !== null ) {
+				$props = $this->mFileSearchOptions[$name] ?? [];
+				$metadata->addImage( $lt, $props['time'] ?? null, $props['sha1'] ?? null );
+			}
 		}
 
 		foreach ( $this->mLanguageLinkMap as $lang => $title ) {
@@ -2934,7 +3047,8 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 			// we don't have the original to check.
 			$otherTitle = $metadata->getTitleText();
 			if ( $otherTitle === '' ) {
-				$metadata->setTitleText( $this->getTitleText() );
+				$metadata->mTitleText = $this->mTitleText;
+				$metadata->mDisplayTitleParts = $this->mDisplayTitleParts;
 			}
 			// class names are stored in array keys
 			$metadata->mWrapperDivClasses = self::mergeMap(
@@ -2989,6 +3103,7 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 				}
 				$metadata->$field = self::useMaxValue( $this->$field, $metadata->$field );
 			}
+			$metadata->setRevisionUsedSha1Base36( $this->revisionUsedSha1Base36 );
 
 			$metadata->mParseStartTime = self::useEachMinValue(
 				$this->mParseStartTime,
@@ -3174,8 +3289,8 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 			'InterwikiLinks' => $this->mInterwikiLinks,
 			'ExistenceLinks' => $this->existenceLinks,
 			'HeadItems' => $this->mHeadItems,
-			'Modules' => array_keys( $this->mModuleSet ),
-			'ModuleStyles' => array_keys( $this->mModuleStyleSet ),
+			'Modules' => $this->getModules(),
+			'ModuleStyles' => $this->getModuleStyles(),
 			'JsConfigVars' => $this->mJsConfigVars,
 			'Warnings' => $this->mWarnings,
 			'WarningMsgs' => $this->mWarningMsgs,
@@ -3208,6 +3323,10 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 
 		// TODO: make more fields optional!
 
+		if ( $this->mDisplayTitleParts !== null ) {
+			$data['DisplayTitleParts'] = $this->mDisplayTitleParts;
+		}
+
 		if ( $this->mMaxAdaptiveExpiry !== null ) {
 			$data['MaxAdaptiveExpiry'] = $this->mMaxAdaptiveExpiry;
 		}
@@ -3227,6 +3346,9 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 			'TOCData' => Hint::build( TOCData::class, Hint::ONLY_FOR_DECODE ),
 			'WarningMsgs' => Hint::build( MessageValue::class, Hint::LIST, Hint::ONLY_FOR_DECODE ),
 			'ContentHolder' => Hint::build( ContentHolder::class ),
+			// Keyed by namespace ID, these would become a JSON list with only NS_MAIN (T441424)
+			// @phan-suppress-next-line PhanUndeclaredClassReference 'array' is handled by JsonCodec
+			'Links', 'Templates', 'TemplateIds', 'ExistenceLinks' => Hint::build( 'array', Hint::ALLOW_OBJECT ),
 			default => null,
 		};
 	}
@@ -3252,7 +3374,13 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 					$pageBundleData + [ 'html' => $jsonData['Text'] ?? '' ]
 				);
 				$siteConfig = MediaWikiServices::getInstance()->getParsoidSiteConfig();
-				$this->contentHolder = ContentHolder::createFromParsoidPageBundle( $pb, $siteConfig );
+				$this->contentHolder = ContentHolder::createFromPageBundle(
+					$pb,
+					// Before T429391, having a page bundle always implied
+					// Parsoid content
+					isParsoidContent: true,
+					siteConfig: $siteConfig,
+				);
 			} else {
 				$this->contentHolder = ContentHolder::createFromLegacyString( $jsonData['Text'] ?? '' );
 			}
@@ -3278,6 +3406,7 @@ class ParserOutput extends CacheTime implements ContentMetadataCollector {
 			$this->setIndicator( $id, $value );
 		}
 		$this->mTitleText = $jsonData['TitleText'] ?? '';
+		$this->mDisplayTitleParts = $jsonData['DisplayTitleParts'] ?? null;
 		$this->mLinks = $jsonData['Links'] ?? [];
 		$this->mLinksSpecial = $jsonData['LinksSpecial'] ?? [];
 		$this->mTemplates = $jsonData['Templates'] ?? [];

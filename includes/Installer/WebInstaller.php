@@ -29,6 +29,7 @@ use Wikimedia\HtmlArmor\HtmlArmor;
  *
  * @ingroup Installer
  * @since 1.17
+ * @stable to override
  */
 class WebInstaller extends Installer {
 
@@ -315,11 +316,9 @@ class WebInstaller extends Installer {
 		try {
 			session_name( 'mw_installer_session' );
 			session_start( $options );
-		} catch ( Exception $e ) {
+		} finally {
 			restore_error_handler();
-			throw $e;
 		}
-		restore_error_handler();
 
 		if ( $this->phpErrors ) {
 			return false;
@@ -361,7 +360,7 @@ class WebInstaller extends Installer {
 		if ( !( $msg instanceof Message ) ) {
 			$msg = wfMessage(
 				$msg,
-				array_map( 'htmlspecialchars', $params )
+				array_map( htmlspecialchars( ... ), $params )
 			);
 		}
 		$text = $msg->useDatabase( false )->parse();
@@ -624,7 +623,7 @@ class WebInstaller extends Installer {
 	 * @return-taint escaped
 	 */
 	public function getHelpBox( $msg, ...$params ) {
-		$params = array_map( 'htmlspecialchars', $params );
+		$params = array_map( htmlspecialchars( ... ), $params );
 		$text = wfMessage( $msg, $params )->useDatabase( false )->plain();
 		$html = $this->parse( $text, true );
 

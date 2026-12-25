@@ -4,11 +4,11 @@ namespace MediaWiki\Tests\Language;
 
 use MediaWiki\Context\RequestContext;
 use MediaWiki\Language\Language;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Page\PageReference;
 use MediaWiki\Page\PageReferenceValue;
 use MediaWiki\Tests\Mocks\Language\DummyConverter;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleValue;
 use MediaWiki\User\Options\UserOptionsLookup;
@@ -45,7 +45,7 @@ class LanguageConverterTest extends MediaWikiLangTestCase {
 
 		$this->lang = $this->createNoOpMock( Language::class, [ 'factory', 'getNsText', 'ucfirst' ] );
 		$this->lang->method( 'getNsText' )->with( NS_MEDIAWIKI )->willReturn( 'MediaWiki' );
-		$this->lang->method( 'ucfirst' )->willReturnCallback( 'ucfirst' );
+		$this->lang->method( 'ucfirst' )->willReturnCallback( ucfirst( ... ) );
 		$this->lc = new DummyConverter( $this->lang );
 	}
 

@@ -6,14 +6,13 @@ use MediaWiki\CommentFormatter\CommentFormatter;
 use MediaWiki\CommentFormatter\CommentItem;
 use MediaWiki\CommentFormatter\CommentParser;
 use MediaWiki\CommentStore\CommentStoreComment;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Page\PageIdentityValue;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Permissions\SimpleAuthority;
 use MediaWiki\Revision\MutableRevisionRecord;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Tests\Unit\CommentFormatter\CommentFormatterTestUtils;
-use MediaWiki\Tests\Unit\DummyServicesTrait;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\TitleValue;
 use MediaWiki\User\UserIdentityValue;
 use MediaWikiIntegrationTestCase;
@@ -25,7 +24,6 @@ use MediaWikiIntegrationTestCase;
  * @covers \MediaWiki\CommentFormatter\CommentFormatter
  */
 class CommentFormatterTest extends MediaWikiIntegrationTestCase {
-	use DummyServicesTrait;
 
 	private function getParser() {
 		return new class extends CommentParser {

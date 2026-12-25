@@ -5,12 +5,14 @@ namespace MediaWiki\Tests\Rest\Module;
 use GuzzleHttp\Psr7\Uri;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Rest\BasicAccess\StaticBasicAuthorizer;
+use MediaWiki\Rest\Handler\GenericActionHandler;
+use MediaWiki\Rest\Handler\GenericItemHandler;
+use MediaWiki\Rest\JsonLocalizer;
 use MediaWiki\Rest\Module\ModuleFormatException;
 use MediaWiki\Rest\Module\SpecBasedModule;
 use MediaWiki\Rest\Reporter\ErrorReporter;
 use MediaWiki\Rest\RequestData;
 use MediaWiki\Rest\RequestInterface;
-use MediaWiki\Rest\ResponseFactory;
 use MediaWiki\Rest\Validator\Validator;
 use MediaWiki\Tests\Rest\RestTestTrait;
 use MediaWiki\Tests\Unit\DummyServicesTrait;
@@ -18,6 +20,7 @@ use PHPUnit\Framework\MockObject\MockObject;
 use RuntimeException;
 use Throwable;
 use Wikimedia\Stats\StatsFactory;
+use Wikimedia\TestingAccessWrapper;
 use Wikimedia\Timestamp\ConvertibleTimestamp;
 
 /**
@@ -37,15 +40,18 @@ class SpecBasedModuleTest extends \MediaWikiUnitTestCase {
 	 * @param RequestInterface $request
 	 * @param string|null $authError
 	 * @param bool $deprecated
+	 * @param string|null $specFileName Module definition file, relative to this directory.
 	 *
 	 * @return SpecBasedModule
 	 */
 	private function createOpenApiModule(
 		RequestInterface $request,
 		$authError = null,
-		$deprecated = false
+		$deprecated = false,
+		?string $specFileName = null
 	) {
-		$specFile = __DIR__ . ( $deprecated ? '/deprecatedModuleTestRoutes.json' : '/moduleTestRoutes.json' );
+		$specFile = __DIR__ . ( $specFileName
+			?? ( $deprecated ? '/deprecatedModuleTestRoutes.json' : '/moduleTestRoutes.json' ) );
 
 		/** @var MockObject|ErrorReporter $mockErrorReporter */
 		$mockErrorReporter = $this->createNoOpMock( ErrorReporter::class, [ 'reportError' ] );
@@ -76,14 +82,12 @@ class SpecBasedModuleTest extends \MediaWikiUnitTestCase {
 		] );
 
 		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
-		$responseFactory->setShowExceptionDetails( true );
 
 		$module = new SpecBasedModule(
 			$specFile,
 			$router,
 			'test.v1',
-			$responseFactory,
+			new JsonLocalizer( $formatter ),
 			$auth,
 			$objectFactory,
 			$validator,
@@ -91,10 +95,30 @@ class SpecBasedModuleTest extends \MediaWikiUnitTestCase {
 			$this->createHookContainer()
 		);
 
+		$responseFactory = $this->newResponseFactory( [
+			'textFormatters' => [ $formatter ],
+			'showExceptionDetails' => true,
+		] );
+		$module->initForExecute( $responseFactory );
 		return $module;
 	}
 
 	public function testHandlerConfig() {
+		$request = new RequestData( [
+			'uri' => new Uri( '/rest/test.v1/ModuleTest/hello/you' ),
+		] );
+		$module = $this->createOpenApiModule( $request );
+		$handler = $module->getHandlerForPath( '/ModuleTest/hello/you', $request, false );
+
+		$config = $handler->getConfig();
+
+		$this->assertArrayHasKey( 'hello', $config );
+		$this->assertArrayHasKey( 'method', $config );
+		$this->assertArrayHasKey( 'path', $config );
+		$this->assertSame( 'get', $handler->getHttpMethod() );
+	}
+
+	public function testHandlerConfig_execute() {
 		$request = new RequestData( [
 			'uri' => new Uri( '/rest/test.v1/ModuleTest/hello/you' ),
 		] );
@@ -109,7 +133,7 @@ class SpecBasedModuleTest extends \MediaWikiUnitTestCase {
 		$this->assertSame( 200, $response->getStatusCode(), (string)$response->getBody() );
 
 		// "hi!" comes from the route definition, the default is 'Hello!'.
-		$data = json_decode( $response->getBody(), true );
+		$data = json_decode( (string)$response->getBody(), true );
 		$this->assertSame( 'hi!', $data['message'] );
 		$this->assertSame( [
 			'mediawiki.rest_api_latency_seconds:1|ms|#path:test_v1_ModuleTest_hello_name,method:GET,status:200',
@@ -248,7 +272,22 @@ class SpecBasedModuleTest extends \MediaWikiUnitTestCase {
 		$oas = $handler->getOpenApiSpec( 'GET' );
 
 		$this->assertSame( 'hello summary', $oas['summary'] );
-		$this->assertSame( '<message key="rest-endpoint-desc-mock-desc"></message>', $oas['description'] );
+		// The module does not localize the spec itself, the caller (ModuleSpecHandler)
+		// does. The i18n field from the route definition must survive until then.
+		$localized = $module->getJsonLocalizer()->localizeJson( $oas );
+		$this->assertSame( '<message key="rest-endpoint-desc-mock-desc"></message>', $localized['description'] );
+	}
+
+	public function testModuleDescriptionKeepsLocalizationPlaceholders() {
+		$request = new RequestData( [ 'uri' => new Uri( '/rest/test.v1/ModuleTest/hello/world' ) ] );
+		$module = $this->createOpenApiModule( $request, specFileName: '/moduleI18nInfoRoutes.json' );
+
+		$info = $module->getModuleDescription()['info'];
+
+		// Resolved later by the caller, together with the rest of the spec.
+		$this->assertSame( 'rest-test-module-title', $info['x-i18n-title'] );
+		$this->assertSame( 'rest-test-module-desc', $info['x-i18n-description'] );
+		$this->assertSame( '1.0', $info['version'] );
 	}
 
 	public function testOpenApiExternalDocs() {
@@ -258,6 +297,36 @@ class SpecBasedModuleTest extends \MediaWikiUnitTestCase {
 		$externalDocs = $module->getOpenApiExternalDocs();
 		$this->assertSame( 'Test docs', $externalDocs['description'] );
 		$this->assertSame( 'https://example.com/docs', $externalDocs['url'] );
+	}
+
+	public function testApiActionHandler() {
+		$request = new RequestData( [
+			'uri' => new Uri( '/rest/test.v1/ModuleTest/do-action' ),
+		] );
+		$module = $this->createOpenApiModule( $request );
+
+		$handler = $module->getHandlerForPath( '/ModuleTest/do-action', $request );
+
+		$this->assertInstanceOf( GenericActionHandler::class, $handler );
+		$this->assertSame(
+			'move',
+			TestingAccessWrapper::newFromObject( $handler )->actionName
+		);
+	}
+
+	public function testApiItemHandler() {
+		$request = new RequestData( [
+			'uri' => new Uri( '/rest/test.v1/ModuleTest/get-item/Foo' ),
+		] );
+		$module = $this->createOpenApiModule( $request );
+
+		$handler = $module->getHandlerForPath( '/ModuleTest/get-item/Foo', $request );
+
+		$this->assertInstanceOf( GenericItemHandler::class, $handler );
+		$this->assertSame(
+			'users',
+			TestingAccessWrapper::newFromObject( $handler )->moduleName
+		);
 	}
 
 	public function testOpenApiTags() {
@@ -328,10 +397,8 @@ class SpecBasedModuleTest extends \MediaWikiUnitTestCase {
 
 	public function testLoadModuleDefinition() {
 		$specFile = __DIR__ . '/moduleTestRoutes.json';
-		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
 
-		$moduleDef = SpecBasedModule::loadModuleDefinition( $specFile, $responseFactory );
+		$moduleDef = SpecBasedModule::loadModuleDefinition( $specFile );
 
 		$this->assertSame( 'test.v1', $moduleDef['moduleId'] );
 		$this->assertSame( 'test', $moduleDef['info']['title'] );
@@ -340,10 +407,8 @@ class SpecBasedModuleTest extends \MediaWikiUnitTestCase {
 
 	public function testLoadModuleDefinitionWithFlatRoutes() {
 		$specFile = __DIR__ . '/moduleFlatRoutes.json';
-		$formatter = $this->getDummyTextFormatter( true );
-		$responseFactory = new ResponseFactory( [ 'qqx' => $formatter ] );
 
 		$this->expectException( ModuleFormatException::class );
-		SpecBasedModule::loadModuleDefinition( $specFile, $responseFactory );
+		SpecBasedModule::loadModuleDefinition( $specFile );
 	}
 }

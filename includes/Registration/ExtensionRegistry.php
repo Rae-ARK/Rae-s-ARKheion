@@ -166,16 +166,12 @@ class ExtensionRegistry implements DomainEventSubscriber {
 
 	/**
 	 * @codeCoverageIgnore
-	 * @return ExtensionRegistry
 	 */
-	public static function getInstance() {
+	public static function getInstance(): self {
 		if ( self::$accessDisabledForUnitTests ) {
 			throw new RuntimeException( 'Access is disabled in unit tests' );
 		}
-		if ( self::$instance === null ) {
-			self::$instance = new self();
-		}
-
+		self::$instance ??= new self();
 		return self::$instance;
 	}
 
@@ -257,16 +253,9 @@ class ExtensionRegistry implements DomainEventSubscriber {
 
 	private function getCache(): BagOStuff {
 		if ( !$this->cache ) {
-			// NOTE: Copy of ObjectCacheFactory::getDefaultKeyspace
-			//
-			// Can't call MediaWikiServices here, as we must not cause services
-			// to be instantiated before extensions have loaded.
-			global $wgCachePrefix;
-			$keyspace = ( is_string( $wgCachePrefix ) && $wgCachePrefix !== '' )
-				? $wgCachePrefix
-				: WikiMap::getCurrentWikiDbDomain()->getId();
-
-			return ObjectCacheFactory::makeLocalServerCache( $keyspace );
+			// NOTE: Can't call MediaWikiServices here, as we must not cause
+			// services to be instantiated before extensions have loaded.
+			return ObjectCacheFactory::makeLocalServerCache( WikiMap::getCurrentWikiDbDomain()->getId() );
 		}
 
 		return $this->cache;
@@ -616,7 +605,7 @@ class ExtensionRegistry implements DomainEventSubscriber {
 	 *
 	 * @return array
 	 */
-	public function getAttribute( $name ) {
+	public function getAttribute( $name ): array {
 		if ( isset( $this->testAttributes[$name] ) ) {
 			return $this->testAttributes[$name];
 		}
@@ -717,23 +706,6 @@ class ExtensionRegistry implements DomainEventSubscriber {
 	}
 
 	/**
-	 * Fully expand autoloader paths
-	 *
-	 * @param string $dir
-	 * @param string[] $files
-	 *
-	 * @return array
-	 */
-	protected static function processAutoLoader( $dir, array $files ) {
-		// Make paths absolute, relative to the JSON file
-		foreach ( $files as &$file ) {
-			$file = "$dir/$file";
-		}
-
-		return $files;
-	}
-
-	/**
 	 * @internal for use by Setup. Hopefully in the future, we find a better way.
 	 *
 	 * @param SettingsBuilder $settingsBuilder
@@ -743,10 +715,7 @@ class ExtensionRegistry implements DomainEventSubscriber {
 	}
 
 	private function getSettingsBuilder(): SettingsBuilder {
-		if ( $this->settingsBuilder === null ) {
-			$this->settingsBuilder = SettingsBuilder::getInstance();
-		}
-
+		$this->settingsBuilder ??= SettingsBuilder::getInstance();
 		return $this->settingsBuilder;
 	}
 }

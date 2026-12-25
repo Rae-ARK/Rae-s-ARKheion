@@ -1,0 +1,34 @@
+{
+	"type": "object",
+	"properties": {
+		"pageid": { "type": "integer", "description": "ID of the member page. Only present if requested with the ids prop." },
+		"page": {
+			"type": "object",
+			"description": "The member page. Only present if requested with the title prop.",
+			"x-comment": "The PageReference of the shared vocabulary, https://schema.wikimedia.org/repositories/mediawiki/api/fragments/vocabulary-v1-beta.json#/$defs/PageReference. Inlined until that URL resolves.",
+			"required": [ "namespace", "title" ],
+			"properties": {
+				"namespace": { "type": "integer", "description": "Namespace ID" },
+				"title": { "type": "string", "description": "Title with the namespace prefix, with underscores" }
+			}
+		},
+		"sortkey": {
+			"type": "string",
+			"description": "Sort key of the member in the category, as a hexadecimal string. Only present if requested with the sortkey prop."
+		},
+		"sortkeyprefix": {
+			"type": "string",
+			"description": "Human-readable part of the sort key, as given in the category link. Only present if requested with the sortkeyprefix prop."
+		},
+		"type": {
+			"type": "string",
+			"enum": [ "page", "subcat", "file" ],
+			"description": "Kind of member: a page, a subcategory or a file. Only present if requested with the type prop."
+		},
+		"timestamp": {
+			"type": "string",
+			"format": "date-time",
+			"description": "Time the member was added to the category, in ISO 8601 format. Only present if requested with the timestamp prop."
+		}
+	}
+}

@@ -7,12 +7,14 @@
 namespace MediaWiki\Specials;
 
 use MediaWiki\Block\Block;
+use MediaWiki\Block\BlockPermissionCheckerFactory;
 use MediaWiki\Block\BlockTarget;
 use MediaWiki\Block\BlockTargetFactory;
 use MediaWiki\Block\BlockTargetWithUserPage;
 use MediaWiki\Block\DatabaseBlock;
 use MediaWiki\Block\DatabaseBlockStore;
 use MediaWiki\Block\UnblockUserFactory;
+use MediaWiki\Html\Html;
 use MediaWiki\HTMLForm\HTMLForm;
 use MediaWiki\Logging\LogEventsList;
 use MediaWiki\MainConfigNames;
@@ -44,6 +46,7 @@ class SpecialUnblock extends SpecialPage {
 		private readonly UserNameUtils $userNameUtils,
 		private readonly UserNamePrefixSearch $userNamePrefixSearch,
 		private readonly WatchlistManager $watchlistManager,
+		private readonly BlockPermissionCheckerFactory $blockPermissionCheckerFactory,
 	) {
 		parent::__construct( 'Unblock' );
 	}
@@ -80,7 +83,15 @@ class SpecialUnblock extends SpecialPage {
 			}
 		}
 
-		$this->block = $this->blockStore->newFromTarget( $this->target );
+		$blocks = $this->blockStore->newListFromTarget(
+			$this->target, null, false, DatabaseBlockStore::AUTO_ALL,
+			$this->getAuthority()->isAllowed( 'deferredblock' )
+		);
+		$permissionChecker = $this->blockPermissionCheckerFactory->newChecker( $this->getAuthority() );
+		$blocks = array_filter( $blocks, static fn ( $block ) => $permissionChecker->canSeeBlock( $block ) );
+		if ( count( $blocks ) > 0 ) {
+			$this->block = array_values( $blocks )[0];
+		}
 		if ( $this->target instanceof BlockTargetWithUserPage ) {
 			// Set the 'relevant user' in the skin, so it displays links like Contributions,
 			// User logs, UserRights, etc.
@@ -120,6 +131,14 @@ class SpecialUnblock extends SpecialPage {
 			->setSubmitTextMsg( 'ipusubmit' )
 			->addPreHtml( $this->msg( 'unblockiptext' )->parseAsBlock() );
 
+		if ( $this->block instanceof DatabaseBlock && $this->block->isDeferred() ) {
+			$out->addModuleStyles( 'mediawiki.codex.messagebox.styles' );
+			$form->addPreHtml( Html::noticeBox(
+				$this->msg( 'unblock-deferred-notice' )->parse(),
+				'mw-unblock-deferred'
+			) );
+		}
+
 		if ( $this->target ) {
 			$userPage = $this->target->getLogPage();
 			$targetName = (string)$this->target;
@@ -157,6 +176,29 @@ class SpecialUnblock extends SpecialPage {
 						'conds' => [ 'log_action' => [ 'block', 'reblock', 'unblock' ] ],
 						'msgKey' => [
 							'unblocklog-showsuppresslog',
+							$targetName,
+						],
+						'showIfEmpty' => false
+					],
+					$this->getContext()
+				);
+				if ( $logExtract !== '' ) {
+					$form->addPostHtml( $logExtract );
+				}
+			}
+
+			// Add deferred block entries if allowed
+			if ( $this->getAuthority()->isAllowed( 'deferredblock' ) ) {
+				$logExtract = '';
+				LogEventsList::showLogExtract(
+					$logExtract,
+					'deferredblock',
+					$userPage,
+					'',
+					[
+						'lim' => 10,
+						'msgKey' => [
+							'unblocklog-showdeferredblocklog',
 							$targetName,
 						],
 						'showIfEmpty' => false

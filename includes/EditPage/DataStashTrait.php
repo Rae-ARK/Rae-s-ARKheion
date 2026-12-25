@@ -7,6 +7,7 @@ use MediaWiki\Permissions\PermissionStatus;
 use MediaWiki\SpecialPage\SpecialPage;
 use MediaWiki\Title\Title;
 use MediaWiki\Utils\MWCryptRand;
+use OOUI\IconWidget;
 
 /**
  * Securely stash user-posted data in the session, modeled on
@@ -104,26 +105,75 @@ trait DataStashTrait {
 		$session->remove( $key );
 	}
 
-	protected function enableReauthPopup( string $jsPopupModule, ?string $operation ): void {
-		if ( $operation === null ) {
+	protected function enableReauthPopup(
+		string $jsPopupModule,
+		?string $operation,
+		bool $currentlyRequired = true
+	): void {
+		if ( $operation === null || $operation === '' ) {
 			return;
 		}
 		$out = $this->getContext()->getOutput();
 		$out->addModules( $jsPopupModule );
 		$out->addJsConfigVars( [
-			'wgReauthOperation' => $operation
+			'wgReauthOperation' => $operation,
+			'wgReauthCurrentlyRequired' => $currentlyRequired,
 		] );
 	}
 
-	protected function doReauthRedirect( PermissionStatus $status, array $queryParams ): void {
+	/**
+	 * Return [ 'icon' => 'lock' ] to merge into a hand-built OOUI
+	 * ButtonInputWidget's attribs. Loads the icons-moderation styles module.
+	 * Guard the call with your own reauth-required state.
+	 *
+	 * For an HTMLForm submit button, see HTMLForm::setSubmitLockIcon().
+	 * For a standalone icon not on a button, see getReauthLockOOUIIcon().
+	 *
+	 * @return array
+	 */
+	protected function getReauthLockButtonAttribs(): array {
+		$this->getContext()->getOutput()->addModuleStyles( 'oojs-ui.styles.icons-moderation' );
+		return [ 'icon' => 'lock' ];
+	}
+
+	/**
+	 * Return a standalone OOUI lock IconWidget (not attached to a button).
+	 * Loads the icons-moderation styles module. Guard the call with your own
+	 * reauth-required state.
+	 *
+	 * To attach a lock icon to a button instead, see getReauthLockButtonAttribs()
+	 * (hand-built OOUI button) or HTMLForm::setSubmitLockIcon() (HTMLForm submit).
+	 *
+	 * @return IconWidget
+	 */
+	protected function getReauthLockOOUIIcon(): IconWidget {
+		return new IconWidget( $this->getReauthLockButtonAttribs() );
+	}
+
+	/**
+	 * Redirect to the reauth flow on Special:UserLogin. Pass an optional
+	 * $subaction so the reauth banner can pick an action-specific message
+	 * (userlogin-reauth-banner-<operation>-<subaction>).
+	 */
+	protected function doReauthRedirect(
+		PermissionStatus $status,
+		array $queryParams,
+		?string $subaction = null
+	): void {
 		$context = $this->getContext();
-		$context->getOutput()->redirect( SpecialPage::getTitleFor( 'Userlogin' )->getFullURL( [
+		$loginQuery = [
 			'force' => $status->getReauthOperation(),
 			'returnto' => $this->getTitle()->getPrefixedDBkey(),
 			'returntoquery' => wfArrayToCgi( array_diff_key(
 				$queryParams,
 				[ 'title' => true, 'returnto' => true, 'returntoquery' => true ]
 			) ),
-		], false, PROTO_HTTPS ) );
+		];
+		if ( $subaction !== null ) {
+			$loginQuery['reauthSubaction'] = $subaction;
+		}
+		$context->getOutput()->redirect(
+			SpecialPage::getTitleFor( 'Userlogin' )->getFullURL( $loginQuery, false, PROTO_HTTPS )
+		);
 	}
 }

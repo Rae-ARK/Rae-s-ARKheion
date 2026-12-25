@@ -23,6 +23,7 @@ use Wikimedia\ScopedCallback;
 use Wikimedia\Telemetry\NoopTracer;
 use Wikimedia\Telemetry\SpanInterface;
 use Wikimedia\Telemetry\TracerInterface;
+use Wikimedia\Timestamp\ConvertibleTimestamp;
 use Wikimedia\Timestamp\TimestampFormat as TS;
 
 /**
@@ -769,7 +770,11 @@ abstract class Database implements Stringable, IDatabaseForOwner, IMaintainableD
 		$cStatement = $this->makeCommentedSql( $sql->getSQL(), $fname );
 		// Start profile section
 		$ps = $this->profiler ? ( $this->profiler )( $generalizedSql->stringify() ) : null;
-		$startTime = microtime( true );
+		// Wall clock, because it is handed to the transaction profiler, which
+		// compares it against its own clock and against other queries
+		$startTimestamp = microtime( true );
+		// Monotonic, because it only ever measures this query's duration
+		$queryTimer = ConvertibleTimestamp::hrtime();
 
 		// Clear any overrides from a prior "query method". Note that this does not affect
 		// any such methods that are currently invoking query() itself since those query
@@ -794,19 +799,22 @@ abstract class Database implements Stringable, IDatabaseForOwner, IMaintainableD
 				'db.system' => $this->getType(),
 				'server.address' => $this->getServerName(),
 				'db.collection.name' => $writeTableName, # nulls filtered out
+				'org.wikimedia.db.cluster' => $this->getLBInfo( self::LB_CLUSTER_NAME ),
+				'org.wikimedia.db.role' => $this->replicationReporter->getTopologyRole(),
 			] );
 		}
 
 		$status = $this->doSingleStatementQuery( $cStatement );
 
 		// End profile section
-		$endTime = microtime( true );
-		$queryRuntime = max( $endTime - $startTime, 0.0 );
+		// Wall clock, because it becomes lastPing and lastWriteTime
+		$endTimestamp = microtime( true );
+		$queryRuntime = ( ConvertibleTimestamp::hrtime() - $queryTimer ) / 1e9;
 		unset( $ps );
 		$span->end();
 
 		if ( $status->res !== false ) {
-			$this->lastPing = $endTime;
+			$this->lastPing = $endTimestamp;
 			$span->setSpanStatus( SpanInterface::SPAN_STATUS_OK );
 		} else {
 			$span->setSpanStatus( SpanInterface::SPAN_STATUS_ERROR )
@@ -833,7 +841,7 @@ abstract class Database implements Stringable, IDatabaseForOwner, IMaintainableD
 					$this->transactionManager->transactionWritingIn(
 						$this->getServerName(),
 						$this->getDomainID(),
-						$startTime
+						$startTimestamp
 					);
 					$this->transactionManager->updateTrxWriteQueryReport(
 						$sql->getSQL(),
@@ -842,14 +850,14 @@ abstract class Database implements Stringable, IDatabaseForOwner, IMaintainableD
 						$fname
 					);
 				} else {
-					$this->lastWriteTime = $endTime;
+					$this->lastWriteTime = $endTimestamp;
 				}
 			}
 		}
 
 		$this->transactionManager->recordQueryCompletion(
 			$generalizedSql,
-			$startTime,
+			$startTimestamp,
 			$isPermWrite,
 			$isPermWrite ? $affectedRowCount : $returnedRowCount,
 			$this->getServerName(),
@@ -2354,18 +2362,16 @@ abstract class Database implements Stringable, IDatabaseForOwner, IMaintainableD
 		$this->assertHasConnectionHandle();
 
 		$cs = $this->commenceCriticalSection( __METHOD__ );
-		$timeStart = microtime( true );
+		$beginTimer = ConvertibleTimestamp::hrtime();
 		try {
 			$this->doBegin( $fname );
 		} catch ( DBError $e ) {
 			$this->completeCriticalSection( __METHOD__, $cs );
 			throw $e;
 		}
-		$timeEnd = microtime( true );
 		// Treat "BEGIN" as a trivial query to gauge the RTT delay
-		$rtt = max( $timeEnd - $timeStart, 0.0 );
+		$rtt = ( ConvertibleTimestamp::hrtime() - $beginTimer ) / 1e9;
 		$this->transactionManager->onBeginInCriticalSection( $mode, $fname, $rtt );
-		$this->replicationReporter->resetReplicationLagStatus( $this );
 		$this->completeCriticalSection( __METHOD__, $cs );
 	}
 
@@ -2708,41 +2714,6 @@ abstract class Database implements Stringable, IDatabaseForOwner, IMaintainableD
 		return $ok;
 	}
 
-	/**
-	 * Merge the result of getSessionLagStatus() for several DBs
-	 * using the most pessimistic values to estimate the lag of
-	 * any data derived from them in combination
-	 *
-	 * This is information is useful for caching modules
-	 *
-	 * @see WANObjectCache::set()
-	 * @see WANObjectCache::getWithSetCallback()
-	 *
-	 * @param IReadableDatabase|null ...$dbs
-	 * Note: For backward compatibility, it is allowed for null values
-	 * to be passed among the parameters. This is deprecated since 1.36,
-	 * only IReadableDatabase objects should be passed.
-	 *
-	 * @return array Map of values:
-	 *   - lag: highest lag of any of the DBs or false on error (e.g. replication stopped)
-	 *   - since: oldest UNIX timestamp of any of the DB lag estimates
-	 *   - pending: whether any of the DBs have uncommitted changes
-	 * @throws DBError
-	 * @since 1.27
-	 * @deprecated since 1.47, has no effect and should be removed
-	 */
-	public static function getCacheSetOptions( ?IReadableDatabase ...$dbs ) {
-		$res = [ 'pending' => false ];
-
-		foreach ( $dbs as $db ) {
-			if ( $db instanceof IDatabaseForOwner ) {
-				$res['pending'] = $res['pending'] ?: $db->writesPending();
-			}
-		}
-
-		return $res;
-	}
-
 	/** @inheritDoc */
 	public function encodeBlob( $b ) {
 		return $b;
@@ -2976,6 +2947,7 @@ abstract class Database implements Stringable, IDatabaseForOwner, IMaintainableD
 	/** @inheritDoc */
 	#[\NoDiscard]
 	public function getScopedLockAndFlush( $lockKey, $fname, $timeout ): ?ScopedCallback {
+		wfDeprecated( __METHOD__, '1.47' );
 		$this->transactionManager->onGetScopedLockAndFlush( $this, $fname );
 
 		if ( !$this->lock( $lockKey, $fname, $timeout ) ) {
@@ -3231,7 +3203,7 @@ abstract class Database implements Stringable, IDatabaseForOwner, IMaintainableD
 	 * not restored on unserialize.
 	 * @return never
 	 */
-	public function __sleep(): never {
+	public function __serialize(): never {
 		throw new RuntimeException( 'Database serialization may cause problems, since ' .
 			'the connection is not restored on wakeup' );
 	}
@@ -3291,9 +3263,7 @@ abstract class Database implements Stringable, IDatabaseForOwner, IMaintainableD
 		// FIXME: A lot of tests disable constructor leading to trx manager being
 		// null and breaking, this is unacceptable but hopefully this should
 		// happen less by moving these functions to the transaction manager class.
-		if ( !$this->transactionManager ) {
-			$this->transactionManager = new TransactionManager( new NullLogger() );
-		}
+		$this->transactionManager ??= new TransactionManager( new NullLogger() );
 		return $this->transactionManager->trxLevel();
 	}
 
@@ -3577,11 +3547,6 @@ abstract class Database implements Stringable, IDatabaseForOwner, IMaintainableD
 	/** @inheritDoc */
 	public function getLag() {
 		return $this->replicationReporter->getLag( $this );
-	}
-
-	/** @inheritDoc */
-	public function getSessionLagStatus() {
-		return $this->replicationReporter->getSessionLagStatus( $this );
 	}
 
 	/* End of methods delegated to ReplicationReporter. */

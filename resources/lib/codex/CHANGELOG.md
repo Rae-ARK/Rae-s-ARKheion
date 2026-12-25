@@ -1,3 +1,134 @@
+# 2.9.0 / 2026-12-10
+
+## Features
+- Skeleton: Move component out of WIP (Volker E.)
+
+## Deprecating changes
+- [DEPRECATING CHANGE] icons: Deprecate cdxIconDraggable (Volker E.)
+- Popover, useGeneratedId: Add deprecation warnings (Volker E.)
+
+## Styles
+- styles: Wrap all Less math operations in parentheses (Volker E.)
+- Table, styles: Keep CSS-only sort button labels at start of the column (Hridyesh Gupta)
+- Toast, styles: Use the `size-full` token instead of `100%` in `calc()` (Volker E.)
+
+## Tokens
+- tokens, Dialog: Use dynamic viewport height on mobile (Amin Al Hazwani)
+
+## Icons
+- icons: Optimize various larger SVG icon files (Thiemo Kreuz)
+
+## Code
+- [Button] Add keyup guard so button doesn't trigger accidentally (lmora)
+- Field: handle ARIA attributes for error messages inside Field (bernardwang)
+- MenuButton, Button: Move focus into the menu to make options accessible (Volker E.)
+- MenuButton: Make the focus retry test independent of frame timing (Volker E.)
+- MenuButton: Close the menu on a pointerdown outside it (Volker E.)
+- MultiselectLookup: Let Home and End keys move the cursor in the input (Daphne Smit)
+- Popover: Keep focus-trap sentinels inside the panel (lmora)
+- Skeleton: Add snapshot tests and more unit tests (Daphne Smit)
+- Skeleton: Add the "Loading" text after the status region is on the page (Daphne Smit)
+- Skeleton: Add a `statusText` prop for the announcement text (Daphne Smit)
+- Toast: Move the action button below the text when it doesn't fit (Daphne Smit)
+
+## Build
+- build: Set Less to rely on 'strict' math config (Volker E.)
+- build: Update ESLint to v9 and use flat config (Volker E.)
+- build: Update Vue to 3.5.45 and 'vue-tsc' to 3.3.14 (Volker E.)
+- build: Convert .mjs files to .js in Codex packages (Rohit Pal)
+- build: bring ESLint to current Vue version (Volker E.)
+- build: Match whole words in changelog commit prefixes (Volker E.)
+- build: Show a summary of changed files in diff-release.sh (Volker E.)
+
+## Documentation
+- docs: Document how to use Codex from cdnjs (Daphne Smit)
+- docs: Make the mobile "On this page" arrow always point down (Daphne Smit)
+- docs: Clarify the Menu groups example with visually hidden titles (Daphne Smit)
+- docs: Update why to add the show-thumbnail class to CSS-only TypeaheadSearch (Daphne Smit)
+- docs, Button: Describe the keyboard behavior of fake buttons (Volker E.)
+- docs: Add demos, guidelines and a CSS-only version to the Skeleton page (Daphne Smit)
+- docs: Fix the lists of files in the Codex and icons packages (Daphne Smit)
+- Skeleton, docs: Remove `aria-busy` from the demos (Volker E.)
+- Skeleton, docs: Explain the limits of the `announce` prop (Volker E.)
+
+# 2.8.0 / 2026-11-12
+
+## Features
+- Skeleton: Add initial WIP component (Volker E.)
+
+## Styles
+- ChipInput, styles: Apply `box-sizing: border-box` to the input (Volker E.)
+- Dialog: Zero `padding` only on first and last text blocks in body (Rohit Pal)
+- Message, Popover, styles: Zero `padding` only on certain first & last blocks (Volker E.)
+- Popover: Use sharp bottom corners for the bottom sheet (aminalhazwani)
+- MenuItem: add progressive option to the action prop (bernardwang)
+- Message, InfoChip: Show the status icon for each type in Arabic (punit)
+- Components: Adjust icon alignment in inputs and with menu content (Derek Torsani)
+- styles, Dialog, Popover: Set the base text color (punit)
+
+## Icons
+- icons: Optimize 'suggestedInvestigations' (Thiemo Kreuz)
+- icons: Update 'suggestedInvestigations' icon (Marcin Szwarc)
+- Fix typo in new ellipsis.svg icon (Thiemo Kreuz)
+
+## Code
+- Card: Adjust placement of icon and add new slots (Derek Torsani)
+- InputChip: Set type="button" on the remove button (Akash Kumar)
+- MenuButton: Add public focus() method (Sergio Gimeno)
+- MenuButton: Add `update:expanded` event (Volker E.)
+- Popover: refine anchor prop missing warning (Sergio Gimeno)
+- Toast: Fix swipe dismissal when transitionend never fires (Giulio Bramanti)
+
+## Build
+- build: Use "bundler" module resolution in codex-docs (Daphne Smit)
+- build: Set "types" in the codex-design-tokens tsconfig.json (Daphne Smit)
+- build: Update to Node 26 and rebuild (Volker E.)
+- build: Make the type-check config the primary tsconfig.json file (Daphne Smit)
+- build: Replace Jest with Vitest (Volker E.)
+- tests, Dialog, Popover: Stub scrollIntoView in the unit tests (punit)
+- tests: Cleanup Jest configuration in tsconfig files (Volker E.)
+
+## Documentation
+- docs: Fix heading wrap in Codex Docs title (Volker E.)
+- docs: Load homepage post thumbnails from the docs base path (Sanskar Dubey)
+- docs: Load Breadcrumb demo links from the docs base path (Volker E.)
+
+# 2.7.0 / 2026-09-09
+
+## Deprecating changes
+- [DEPRECATING CHANGE] Popover: refine useBottomSheet prop (Anne Tomasevich)
+
+This patch changes the useBottomSheet prop to prefer one of three options: 'never' (default), 'responsive', and 'always'. This change deprecates the boolean usage so it can be removed later.
+
+## Features
+- MenuButton: Add load-more event (Anne Tomasevich)
+- Allow custom icon for progressive and subtle Message types (Les4353)
+- Popover: Add hide arrow prop (TheresNoTime)
+- Popover: Allow bottom sheet to can be available in desktop (Les4353)
+- Card: support larger images and various image positions (Derek Torsani)
+
+## Styles
+- MenuItem: Reset hover color for menu item links (Anushka10patel)
+- MenuItem: Let URL item be full-width (Les4353)
+- MenuItem: Small font size for supporting text (Sam Wilson)
+- Popover: keep the arrow attached when the popover shifts (aude)
+
+## Icons
+- icons: Update Arabic-language 'info' icon to new lightbulbOutline.svg (Bartosz Dziewoński)
+- icons: A few more micro-optimizations to various SVG icons (Thiemo Kreuz)
+- icons: Add `lightbulbDashed` icon (Caro Medelius)
+- icons: Update `ellipsis` and `verticalEllipsis` (Derek Torsani)
+- icons: Add `suggestedInvestigations` icon (Marcin Szwarc)
+
+## Code
+- MenuItem: Remove `rel="noopener noreferrer"` from links that open in a new tab (Timo Tijhof)
+
+## Documentation
+- docs: Add CompositionEvent to type-link ignore list (Neelimaa1)
+- docs, Popover: simplify docs and language around bottom sheet (Anne Tomasevich)
+- docs, Tooltip: Update font-families used (Derek Torsani)
+- docs, Popover: add missing PopoverBottomSheetOptions (Sergio Gimeno)
+
 # v2.6.2 / 2026-07-21
 
 ## Styles

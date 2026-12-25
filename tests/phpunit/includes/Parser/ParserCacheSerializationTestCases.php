@@ -3,7 +3,7 @@
 namespace MediaWiki\Tests\Parser;
 
 use MediaWiki\Debug\MWDebug;
-use MediaWiki\Json\JsonCodec;
+use MediaWiki\MediaWikiServices;
 use MediaWiki\Parser\CacheTime;
 use MediaWiki\Parser\ParserOutput;
 use MediaWiki\Parser\ParserOutputFlags;
@@ -36,7 +36,7 @@ use Wikimedia\Timestamp\TimestampFormat as TS;
  * failure of a deserialization test most likely indicates an error in the code.
  * However, since the serialization format may change, thus if proper compatibility
  * logic was added but a serialization test is still failing, you might want to
- * update stored serialized data using validateParserCacheSerializationTestData.php
+ * update stored serialized data using the validateSerializationTestData.php
  * script. The same script should be run when more acceptance tests are added
  * to generate and save serialized object, which would be used for acceptance
  * deserialization tests.
@@ -46,7 +46,7 @@ use Wikimedia\Timestamp\TimestampFormat as TS;
  *
  * @see SerializationTestTrait
  * @see SerializationTestUtils
- * @see ValidateParserCacheSerializationTestData
+ * @see ValidateSerializationTestData
  */
 abstract class ParserCacheSerializationTestCases {
 
@@ -323,6 +323,12 @@ abstract class ParserCacheSerializationTestCases {
 		$parserOutputWithMetadata->setNewSection( true );
 		$parserOutputWithMetadata->setOutputFlag( ParserOutputFlags::VARY_REVISION_ID );
 
+		// Maps keyed by namespace ID with only NS_MAIN, which json_encode() writes as a JSON list (T441424)
+		$parserOutputWithMainNamespaceLinks = new ParserOutput( '' );
+		$parserOutputWithMainNamespaceLinks->addLink( Title::makeTitle( NS_MAIN, 'Link1' ), 42 );
+		$parserOutputWithMainNamespaceLinks->addTemplate( Title::makeTitle( NS_MAIN, 'Template1' ), 43, 4343 );
+		$parserOutputWithMainNamespaceLinks->addExistenceDependency( Title::makeTitle( NS_MAIN, 'Link2' ) );
+
 		$parserOutputWithMetadataPost1_44 = clone $parserOutputWithMetadata;
 		// Non-standard output flags were deprecated in MW 1.45
 		$parserOutputWithMetadataPost1_44->setOutputFlag( ParserOutputFlags::VARY_REVISION_ID, false );
@@ -349,9 +355,11 @@ abstract class ParserCacheSerializationTestCases {
 		$parserOutputWithEmptyToC = new ParserOutput( '' );
 		$parserOutputWithEmptyToC->setSections( [] );
 
-		$parserOutputPageBundleOnly = PageBundleParserOutputConverter::parserOutputFromPageBundle(
-			new HtmlPageBundle( 'hello', null, null, null, "1.2.3" )
-		);
+		$parserOutputPageBundleOnly = self::getStubPageBundleParserOutputConverter()
+			->parserOutputFromPageBundle(
+				new HtmlPageBundle( html: 'hello', contentVersion: "1.2.3" ),
+				isParsoidContent: true,
+			);
 		$parserOutputPageBundleOnly->setContentHolderText( null );
 
 		MWDebug::clearDeprecationFilters();
@@ -732,7 +740,8 @@ abstract class ParserCacheSerializationTestCases {
 				},
 			],
 			'parsoidEmpty' => [
-				'instance' => PageBundleParserOutputConverter::parserOutputFromPageBundle( new HtmlPageBundle( '' ) ),
+				'instance' => self::getStubPageBundleParserOutputConverter()
+					->parserOutputFromPageBundle( new HtmlPageBundle( '' ), isParsoidContent: true ),
 				'assertions' => static function ( MediaWikiIntegrationTestCase $testCase, ParserOutput $object ) {
 					$testCase->assertTrue( $object->getContentHolder()->isParsoidContent() );
 					$testCase->assertEqualsCanonicalizing( $object->getContentHolder()->getBasePageBundle(), new BasePageBundle() );
@@ -747,7 +756,8 @@ abstract class ParserCacheSerializationTestCases {
 				}
 			],
 			'parsoidContent' => [
-				'instance' => PageBundleParserOutputConverter::parserOutputFromPageBundle(
+				'instance' => self::getStubPageBundleParserOutputConverter()
+					->parserOutputFromPageBundle(
 					HtmlPageBundle::fromDomPageBundle(
 						DomPageBundle::fromLoadedDocument(
 							ContentUtils::createAndLoadDocument(
@@ -756,18 +766,21 @@ abstract class ParserCacheSerializationTestCases {
 							),
 							$siteConfig
 						)
-					)
+					),
+					isParsoidContent: true,
 				),
 				'assertions' => static function ( MediaWikiIntegrationTestCase $testCase, ParserOutput $object ) {
 					$testCase->assertTrue( $object->getContentHolder()->isParsoidContent() );
-					$testCase->assertEqualsCanonicalizing(
-						$object->getContentHolder()->getBasePageBundle(),
-						new BasePageBundle(
-							parsoid: [ 'ids' => [ 'mwAA' => [ 'dsr' => [ 0, 5, 0, 0 ] ] ] ],
-							mw: [ 'ids' => [] ],
-							counters: [ 'nodedata' => 0, 'annotation' => 0, 'transclusion' => 1 ],
-						)
-					);
+					// The page bundle version ("v") depends on the version
+					// of Parsoid which wrote the page bundle; ignore it.
+					$expected = ( new BasePageBundle(
+						parsoid: [ 'ids' => [ 'mwAA' => [ 'dsr' => [ 0, 5, 0, 0 ] ] ] ],
+						mw: [ 'ids' => [] ],
+						counters: [ 'nodedata' => 0, 'annotation' => 0, 'transclusion' => 1 ],
+					) )->toJsonArray();
+					$actual = $object->getContentHolder()->getBasePageBundle()->toJsonArray();
+					unset( $expected['v'], $actual['v'] );
+					$testCase->assertEqualsCanonicalizing( $expected, $actual );
 					$testCase->assertEquals( "<p id=\"mwAA\">hello</p>", $object->getContentHolderText() );
 				}
 			],
@@ -775,9 +788,30 @@ abstract class ParserCacheSerializationTestCases {
 				'instance' => $parserOutputPageBundleOnly,
 				'assertions' => static function ( MediaWikiIntegrationTestCase $testCase, ParserOutput $object ) {
 					$testCase->assertNull( $object->getContentHolder()->getAsHtmlString() );
-					$testCase->assertEquals( '1.2.3', $object->getContentHolder()->getBasePageBundle()->version );
+					$testCase->assertEquals( '1.2.3', $object->getContentHolder()->getBasePageBundle()->getContentVersion() );
 				}
-			]
+			],
+			'withMainNamespaceLinks' => [
+				'instance' => $parserOutputWithMainNamespaceLinks,
+				'assertions' => static function ( MediaWikiIntegrationTestCase $testCase, ParserOutput $object ) {
+					$linkStrings = static fn ( array $list ) => array_map(
+						static fn ( $item ) => [ 'link' => strval( $item['link'] ) ] + $item,
+						$list
+					);
+					$testCase->assertSame(
+						[ [ 'link' => '0:Link1', 'pageid' => 42 ] ],
+						$linkStrings( $object->getLinkList( ParserOutputLinkTypes::LOCAL ) )
+					);
+					$testCase->assertSame(
+						[ [ 'link' => '0:Template1', 'pageid' => 43, 'revid' => 4343 ] ],
+						$linkStrings( $object->getLinkList( ParserOutputLinkTypes::TEMPLATE ) )
+					);
+					$testCase->assertSame(
+						[ [ 'link' => '0:Link2' ] ],
+						$linkStrings( $object->getLinkList( ParserOutputLinkTypes::EXISTENCE ) )
+					);
+				}
+			],
 		];
 		// We don't serialize or restore parseStartTime any more, so
 		// ensure that it is cleared in the instances we are going to
@@ -797,17 +831,31 @@ abstract class ParserCacheSerializationTestCases {
 	 *  'deserializer' => callable to deserialize objects
 	 */
 	public static function getSupportedSerializationFormats( string $class ): array {
-		$jsonCodec = new JsonCodec();
 		return [
 			[
 				'ext' => 'json',
-				'serializer' => $jsonCodec->serialize( ... ),
-				'deserializer' => static function ( $data ) use ( $jsonCodec ) {
+				'serializer' => static function ( $object, MediaWikiServices $services ) {
+					return $services->getJsonCodec()->serialize( $object );
+				},
+				'deserializer' => static function ( $data, MediaWikiServices $services ) {
 					MWDebug::filterDeprecationForTest( '/::setOutputFlag with non-standard flag/' );
 					MWDebug::filterDeprecationForTest( '/::initFromJson of flag/' );
-					return $jsonCodec->deserialize( $data );
+					return $services->getJsonCodec()->deserialize( $data );
 				},
 			],
 		];
+	}
+
+	// Return a stub PageBundleParserOutputConverter suitable for use within
+	// data providers and other static contexts
+	protected static function getStubPageBundleParserOutputConverter(): PageBundleParserOutputConverter {
+		// Without a RevisionLookup or a LanguageFactory we might be
+		// missing some content in the <head> for full-document form,
+		// but most functionality will be present.
+		return new PageBundleParserOutputConverter(
+			new MockSiteConfig( [] ),
+			null,
+			null,
+		);
 	}
 }

@@ -437,7 +437,6 @@ class ApiQuery extends ApiBase {
 				'CommentStore',
 				'RowCommentFormatter',
 				'SlotRoleRegistry',
-				'UserNameUtils',
 				'LogFormatterFactory',
 				'ChangesListQueryFactory',
 				'RecentChangeLookup',
@@ -722,7 +721,6 @@ class ApiQuery extends ApiBase {
 			$timer = $statsFactory->getTiming( 'api_query_executeTiming_seconds' )
 				->setLabel( 'module', $module->getModuleName() )
 				->start();
-			$t = microtime( true );
 
 			$params = $module->extractRequestParams();
 			$cacheMode = $this->mergeCacheMode(
@@ -914,7 +912,7 @@ class ApiQuery extends ApiBase {
 			if ( $this->mParams['indexpageids'] ) {
 				$pageIDs = array_keys( ApiResult::stripMetadataNonRecursive( $pages ) );
 				// json treats all map keys as strings - converting to match
-				$pageIDs = array_map( 'strval', $pageIDs );
+				$pageIDs = array_map( strval( ... ), $pageIDs );
 				ApiResult::setIndexedTagName( $pageIDs, 'id' );
 				$fit = $fit && $result->addValue( 'query', 'pageids', $pageIDs );
 			}

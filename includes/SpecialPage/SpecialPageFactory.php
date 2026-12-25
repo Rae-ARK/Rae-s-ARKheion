@@ -528,6 +528,7 @@ class SpecialPageFactory {
 				'UserNameUtils',
 				'UserNamePrefixSearch',
 				'WatchlistManager',
+				'BlockPermissionCheckerFactory',
 			]
 		],
 		'BlockList' => [
@@ -669,6 +670,7 @@ class SpecialPageFactory {
 				'UserGroupAssignmentService',
 				'MultiFormatUserIdentityLookup',
 				'FormatterFactory',
+				'DeferredBlockMaterializer',
 			]
 		],
 		'EditWatchlist' => [
@@ -834,6 +836,8 @@ class SpecialPageFactory {
 				'RepoGroup',
 				'UserOptionsLookup',
 				'NamespaceInfo',
+				'WatchlistManager',
+				'WikiPageFactory',
 			]
 		],
 		'UploadStash' => [
@@ -924,6 +928,7 @@ class SpecialPageFactory {
 			'class' => SpecialRandomInCategory::class,
 			'services' => [
 				'ConnectionProvider',
+				'SearchEngineFactory',
 			]
 		],
 		'Randomredirect' => [
@@ -1018,12 +1023,14 @@ class SpecialPageFactory {
 				'WikiExporterFactory',
 				'TitleFormatter',
 				'LinksMigration',
+				'SearchEngineFactory',
 			]
 		],
 		'Import' => [
 			'class' => SpecialImport::class,
 			'services' => [
 				'WikiImporterFactory',
+				'PermissionManager',
 			]
 		],
 		'Undelete' => [
@@ -1160,7 +1167,6 @@ class SpecialPageFactory {
 				'WatchlistManager',
 				'WatchedItemStore',
 				'RestrictionStore',
-				'TitleFactory',
 				'DeletePageFactory',
 				'RedirectLookup',
 				'TitleFormatter'
@@ -1176,7 +1182,8 @@ class SpecialPageFactory {
 			'class' => SpecialMyLanguage::class,
 			'services' => [
 				'LanguageNameUtils',
-				'RedirectLookup'
+				'RedirectLookup',
+				'SearchEngineFactory',
 			]
 		],
 		'Mylog' => [
@@ -1261,6 +1268,7 @@ class SpecialPageFactory {
 				'UserNamePrefixSearch',
 				'RenameUserFactory',
 				'FormatterFactory',
+				'DeferredBlockMaterializer',
 			]
 		],
 		'Revisiondelete' => [
@@ -1268,6 +1276,7 @@ class SpecialPageFactory {
 			'services' => [
 				'PermissionManager',
 				'RepoGroup',
+				'DeferredBlockMaterializer',
 			],
 		],
 		'RunJobs' => [
@@ -1290,6 +1299,7 @@ class SpecialPageFactory {
 			'class' => SpecialTalkPage::class,
 			'services' => [
 				'TitleParser',
+				'SearchEngineFactory',
 			],
 		],
 	];
@@ -1747,7 +1757,7 @@ class SpecialPageFactory {
 	public function capturePath(
 		PageReference $page, IContextSource $context, ?LinkRenderer $linkRenderer = null
 	) {
-		// phpcs:ignore MediaWiki.Usage.DeprecatedGlobalVariables.Deprecated$wgTitle
+		// phpcs:ignore MediaWiki.Usage.DeprecatedGlobalVariables.Deprecated$wgTitle, MediaWiki.Usage.DeprecatedGlobalVariables.Deprecated$wgLang
 		global $wgTitle, $wgOut, $wgRequest, $wgLang;
 		$main = RequestContext::getMain();
 

@@ -28,7 +28,7 @@ use Wikimedia\Timestamp\TimestampFormat as TS;
  * @stable to extend
  * @ingroup FileAbstraction
  */
-class ArchivedFile {
+class ArchivedFile implements FileMetadataSource {
 
 	// Audience options for ::getDescription() and ::getUploader()
 	public const FOR_PUBLIC = 1;
@@ -87,6 +87,9 @@ class ArchivedFile {
 
 	/** @var string[] Map of metadata item name to blob address */
 	protected $metadataBlobs = [];
+
+	/** @var array */
+	private $handlerState = [];
 
 	/**
 	 * Map of metadata item name to blob address for items that exist but
@@ -193,6 +196,16 @@ class ArchivedFile {
 
 		$this->repo = MediaWikiServices::getInstance()->getRepoGroup()->getLocalRepo();
 		$this->metadataStorageHelper = new MetadataStorageHelper( $this->repo );
+	}
+
+	/** @inheritDoc */
+	public function getHandlerState( string $key ) {
+		return $this->handlerState[$key] ?? null;
+	}
+
+	/** @inheritDoc */
+	public function setHandlerState( string $key, $value ) {
+		$this->handlerState[$key] = $value;
 	}
 
 	/**
@@ -314,16 +327,14 @@ class ArchivedFile {
 		$this->user = $services->getUserFactory()
 			->newFromAnyId( $row->fa_user, $row->fa_user_text, $row->fa_actor );
 		$this->timestamp = $row->fa_timestamp;
-		$this->deleted = $row->fa_deleted;
+		$this->deleted = (int)$row->fa_deleted;
 		if ( isset( $row->fa_sha1 ) ) {
 			$this->sha1 = $row->fa_sha1;
 		} else {
 			// old row, populate from key
 			$this->sha1 = LocalRepo::getHashFromKey( $this->key );
 		}
-		if ( !$this->title ) {
-			$this->title = Title::makeTitleSafe( NS_FILE, $row->fa_name );
-		}
+		$this->title ??= Title::makeTitleSafe( NS_FILE, $row->fa_name );
 		$this->exists = $row->fa_archive_name !== '';
 	}
 
@@ -361,9 +372,7 @@ class ArchivedFile {
 		return $this->id;
 	}
 
-	/**
-	 * @return bool
-	 */
+	/** @inheritDoc */
 	public function exists() {
 		$this->load();
 
@@ -435,12 +444,7 @@ class ArchivedFile {
 		}
 	}
 
-	/**
-	 * Get unserialized handler-specific metadata
-	 *
-	 * @since 1.39
-	 * @return array
-	 */
+	/** @inheritDoc */
 	public function getMetadataArray(): array {
 		$this->load();
 		if ( $this->unloadedMetadataBlobs ) {
@@ -454,6 +458,7 @@ class ArchivedFile {
 		return $this->metadataArray;
 	}
 
+	/** @inheritDoc */
 	public function getMetadataItems( array $itemNames ): array {
 		$this->load();
 		$result = [];
@@ -577,7 +582,7 @@ class ArchivedFile {
 			}
 		} else {
 			// phpcs:ignore Generic.PHP.NoSilencedErrors.Discouraged
-			$data = @unserialize( $metadataString );
+			$data = @unserialize( $metadataString, [ 'allowed_classes' => false ] );
 			if ( !is_array( $data ) ) {
 				// Legacy error encoding
 				$data = [ '_error' => $metadataString ];
@@ -589,10 +594,7 @@ class ArchivedFile {
 		}
 	}
 
-	/**
-	 * Return the size of the image file, in bytes
-	 * @return int
-	 */
+	/** @inheritDoc */
 	public function getSize() {
 		$this->load();
 
@@ -608,10 +610,7 @@ class ArchivedFile {
 		return $this->bits;
 	}
 
-	/**
-	 * Returns the MIME type of the file.
-	 * @return string
-	 */
+	/** @inheritDoc */
 	public function getMimeType() {
 		$this->load();
 
@@ -623,26 +622,15 @@ class ArchivedFile {
 	 * @return MediaHandler
 	 */
 	private function getHandler() {
-		if ( !$this->handler ) {
-			$this->handler = MediaHandler::getHandler( $this->getMimeType() );
-		}
-
+		$this->handler ??= MediaHandler::getHandler( $this->getMimeType() );
 		return $this->handler;
 	}
 
-	/**
-	 * Returns the number of pages of a multipage document, or false for
-	 * documents which aren't multipage documents
-	 * @stable to override
-	 * @return int|false
-	 */
+	/** @inheritDoc */
 	public function pageCount() {
 		if ( $this->pageCount === null ) {
-			// @FIXME: callers expect File objects
-			// @phan-suppress-next-line PhanTypeMismatchArgument
 			if ( $this->getHandler() && $this->handler->isMultiPage( $this ) ) {
-				// @phan-suppress-next-line PhanTypeMismatchArgument
-				$this->pageCount = $this->handler->pageCount( $this );
+				$this->pageCount = $this->handler->getPageCount( $this );
 			} else {
 				$this->pageCount = false;
 			}
@@ -651,11 +639,7 @@ class ArchivedFile {
 		return $this->pageCount;
 	}
 
-	/**
-	 * Return the type of the media in the file.
-	 * Use the value returned by this function with the MEDIATYPE_xxx constants.
-	 * @return string
-	 */
+	/** @inheritDoc */
 	public function getMediaType() {
 		$this->load();
 
@@ -673,12 +657,7 @@ class ArchivedFile {
 		return wfTimestamp( TS::MW, $this->timestamp );
 	}
 
-	/**
-	 * Get the SHA-1 base 36 hash of the file
-	 *
-	 * @return string
-	 * @since 1.21
-	 */
+	/** @inheritDoc */
 	public function getSha1() {
 		$this->load();
 
@@ -732,9 +711,8 @@ class ArchivedFile {
 
 	/**
 	 * Returns the deletion bitfield
-	 * @return int
 	 */
-	public function getVisibility() {
+	public function getVisibility(): int {
 		$this->load();
 
 		return $this->deleted;

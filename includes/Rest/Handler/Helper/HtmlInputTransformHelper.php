@@ -33,7 +33,6 @@ use MediaWiki\Status\Status;
 use Wikimedia\Bcp47Code\Bcp47Code;
 use Wikimedia\Message\MessageValue;
 use Wikimedia\ParamValidator\ParamValidator;
-use Wikimedia\Parsoid\Config\SiteConfig;
 use Wikimedia\Parsoid\Core\ClientError;
 use Wikimedia\Parsoid\Core\HtmlPageBundle;
 use Wikimedia\Parsoid\Core\ResourceLimitExceededException;
@@ -55,18 +54,9 @@ class HtmlInputTransformHelper {
 		MainConfigNames::ParsoidCacheConfig
 	];
 
-	/** @var PageIdentity|null */
-	private $page = null;
-
-	/**
-	 * @var HtmlToContentTransform
-	 */
-	private $transform;
-
-	/**
-	 * @var array
-	 */
-	private $envOptions;
+	private ?PageIdentity $page = null;
+	private ?HtmlToContentTransform $transform = null;
+	private array $envOptions;
 
 	/**
 	 * @param StatsFactory $statsFactory
@@ -75,7 +65,7 @@ class HtmlInputTransformHelper {
 	 * @param ParserOutputAccess $parserOutputAccess
 	 * @param PageLookup $pageLookup
 	 * @param RevisionLookup $revisionLookup
-	 * @param SiteConfig $siteConfig
+	 * @param PageBundleParserOutputConverter $pageBundleParserOutputConverter
 	 * @param array $envOptions
 	 * @param ?PageIdentity $page
 	 * @param array|string $body Body structure, or an HTML string
@@ -90,7 +80,7 @@ class HtmlInputTransformHelper {
 		private readonly ParserOutputAccess $parserOutputAccess,
 		private readonly PageLookup $pageLookup,
 		private readonly RevisionLookup $revisionLookup,
-		private readonly SiteConfig $siteConfig,
+		private readonly PageBundleParserOutputConverter $pageBundleParserOutputConverter,
 		array $envOptions = [],
 		?PageIdentity $page = null,
 		$body = '',
@@ -317,12 +307,11 @@ class HtmlInputTransformHelper {
 			throw new LocalizedHttpException( new MessageValue( "rest-missing-body-field", [ 'html' ] ) );
 		}
 
-		$html = is_array( $body['html'] ) ? $body['html']['body'] : $body['html'];
-
 		// TODO: validate $body against a proper schema.
 		$this->transform = $this->htmlTransformFactory->getHtmlToContentTransform(
-			$html,
-			$this->page
+			is_array( $body['html'] ) ? $body['html']['body'] : $body['html'],
+			$this->page,
+			$body['data-mw']['body'] ?? null
 		);
 
 		$this->transform->setMetrics( $this->statsFactory );
@@ -392,10 +381,6 @@ class HtmlInputTransformHelper {
 			}
 		}
 
-		if ( isset( $body['data-mw']['body'] ) ) {
-			$this->transform->setModifiedDataMW( $body['data-mw']['body'] );
-		}
-
 		if ( $pageLanguage ) {
 			$this->transform->setContentLanguage( $pageLanguage );
 		} elseif ( isset( $parameters['language'] ) && $parameters['language'] !== '' ) {
@@ -413,8 +398,12 @@ class HtmlInputTransformHelper {
 
 	/**
 	 * Return HTMLTransform object, so additional context can be provided by calling setters on it.
+	 * @throws \RuntimeException If initInternal() has not yet been called
 	 */
 	public function getTransform(): HtmlToContentTransform {
+		if ( !$this->transform ) {
+			throw new \RuntimeException( 'initInternal() must be called before getTransform()' );
+		}
 		return $this->transform;
 	}
 
@@ -462,7 +451,7 @@ class HtmlInputTransformHelper {
 			if ( !$selserContext ) {
 				// NOTE: When the client asked for a specific stash key (resp. etag),
 				//       we should fail with a 412 if we don't have the specific rendering.
-				//       On the other hand, of the client only provided a base revision ID,
+				//       On the other hand, if the client only provided a base revision ID,
 				//       we can re-parse and hope for the best.
 
 				throw new LocalizedHttpException(
@@ -490,6 +479,7 @@ class HtmlInputTransformHelper {
 			// Try to get a rendering for the given revision, and use it as the basis for selser.
 			// Chances are good that the resulting diff will be reasonably clean.
 			// NOTE: If we don't have a revision ID, we should not attempt selser!
+			// @phan-suppress-next-line PhanTypeMismatchArgumentNullable $this->page is not null
 			$originalRendering = $this->fetchParserOutputFromParsoid( $this->page, $rev, true );
 
 			if ( $originalRendering ) {
@@ -517,15 +507,17 @@ class HtmlInputTransformHelper {
 			// Selser expects a full document (head + body). Request
 			// it explicitly so this keeps working once the canonical
 			// ParserOutput is body-only (T393295)
-			$originalRendering = PageBundleParserOutputConverter::htmlPageBundleFromParserOutput(
-				$originalRendering, $this->siteConfig, bodyOnly: false,
+			$originalRendering = $this->pageBundleParserOutputConverter->htmlPageBundleFromParserOutput(
+				$originalRendering, bodyOnly: false,
 			);
 
 			// NOTE: Use the default if we got a ParserOutput object.
 			//       Don't apply the default if we got passed a HtmlPageBundle,
 			//       in that case, we want to require the version to be explicit.
-			if ( $originalRendering->version === null && !isset( $originalRendering->headers['content-type'] ) ) {
-				$originalRendering->version = Parsoid::defaultHTMLVersion();
+			if ( $originalRendering->getContentVersion() === null &&
+				!isset( $originalRendering->headers['content-type'] )
+			) {
+				$originalRendering->setContentVersion( Parsoid::defaultHTMLVersion() );
 			}
 		}
 
@@ -533,17 +525,12 @@ class HtmlInputTransformHelper {
 			return;
 		}
 
-		if ( $originalRendering->version !== null ) {
-			$this->transform->setOriginalSchemaVersion( $originalRendering->version );
-		} elseif ( !empty( $originalRendering->headers['content-type'] ) ) {
+		$vOriginal = $originalRendering->getContentVersion();
+		if ( $vOriginal === null && !empty( $originalRendering->headers['content-type'] ) ) {
 			$vOriginal = ParsoidFormatHelper::parseContentTypeHeader(
 				// @phan-suppress-next-line PhanTypeArraySuspiciousNullable Silly Phan, we just checked.
 				$originalRendering->headers['content-type']
 			);
-
-			if ( $vOriginal ) {
-				$this->transform->setOriginalSchemaVersion( $vOriginal );
-			}
 		}
 
 		if ( $rev instanceof RevisionRecord ) {
@@ -555,19 +542,12 @@ class HtmlInputTransformHelper {
 		// NOTE: We might have an incomplete HtmlPageBundle here, with no HTML.
 		//       HtmlPageBundle::$html is declared to not be nullable, so it would be set to the empty
 		//       string if not given.
-		if ( $originalRendering->html !== '' ) {
-			$this->transform->setOriginalHtml( $originalRendering->html );
-		}
-
-		$originalDataParsoid = $originalRendering->parsoid;
-		if ( $originalDataParsoid !== null ) {
-			$this->transform->setOriginalDataParsoid( $originalDataParsoid );
-		}
-
-		$originalDataMW = $originalRendering->mw;
-		if ( $originalDataMW !== null ) {
-			$this->transform->setOriginalDataMW( $originalDataMW );
-		}
+		$this->transform->setOriginalData( [
+			'schemaVersion' => $vOriginal,
+			'html' => $originalRendering->html,
+			'data-mw' => $originalRendering->mw,
+			'data-parsoid' => $originalRendering->parsoid
+		] );
 	}
 
 	/**
@@ -644,7 +624,9 @@ class HtmlInputTransformHelper {
 
 			if ( is_int( $revision ) ) {
 				$revId = $revision;
-				$revision = $this->revisionLookup->getRevisionById( $revId, 0, $page );
+				// Don't pass $page here: on a page mismatch RevisionStore would assert
+				// and fail hard (500). Let the explicit check below return a clean 404. (T433351)
+				$revision = $this->revisionLookup->getRevisionById( $revId );
 
 				if ( !$revision ) {
 					throw new RevisionAccessException( 'Revision {revId} not found',
@@ -712,6 +694,7 @@ class HtmlInputTransformHelper {
 			// Try to load it from the parser cache instead.
 			// On a wiki with low edit frequency, there is a good chance that it's still there.
 			try {
+				// @phan-suppress-next-line PhanTypeMismatchArgumentNullable $this->page is not null
 				$parserOutput = $this->fetchParserOutputFromParsoid( $this->page, $renderID->getRevisionID(), false );
 
 				if ( !$parserOutput ) {
@@ -734,8 +717,8 @@ class HtmlInputTransformHelper {
 					->increment();
 
 				// Full document (head + body) for selser; see the note above.
-				$pb = PageBundleParserOutputConverter::htmlPageBundleFromParserOutput(
-					$parserOutput, $this->siteConfig, bodyOnly: false,
+				$pb = $this->pageBundleParserOutputConverter->htmlPageBundleFromParserOutput(
+					$parserOutput, bodyOnly: false,
 				);
 				return new SelserContext( $pb, $renderID->getRevisionID() );
 			} catch ( HttpException ) {

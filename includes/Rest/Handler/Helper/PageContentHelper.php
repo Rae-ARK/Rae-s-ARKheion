@@ -9,6 +9,8 @@ use MediaWiki\MainConfigNames;
 use MediaWiki\Page\ExistingPageRecord;
 use MediaWiki\Page\PageIdentity;
 use MediaWiki\Page\PageLookup;
+use MediaWiki\ParamValidator\TypeDef\TitleDef;
+use MediaWiki\ParamValidator\TypeDef\TitleParam;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Rest\Handler;
 use MediaWiki\Rest\LocalizedHttpException;
@@ -57,7 +59,7 @@ class PageContentHelper {
 	/** @var Authority|null */
 	protected $authority = null;
 
-	/** @var string[] */
+	/** @var array */
 	protected $parameters = null;
 
 	/** @var RevisionRecord|false|null */
@@ -86,42 +88,70 @@ class PageContentHelper {
 
 	/**
 	 * @param Authority $authority
-	 * @param string[] $parameters validated parameters
+	 * @param array $parameters validated parameters
 	 */
 	public function init( Authority $authority, array $parameters ) {
 		$this->authority = $authority;
 		$this->parameters = $parameters;
 	}
 
-	/**
-	 * @return string|null title text or null if unable to retrieve title
-	 */
-	public function getTitleText(): ?string {
-		return $this->parameters['title'] ?? null;
+	private function getTitleParam(): ?TitleParam {
+		$title = $this->parameters['title'] ?? null;
+		// Callers may pass a raw title, e.g. WikimediaCustomizations' DiscordPreviewRestHandler
+		return is_string( $title ) ? new TitleParam( $title, $this->pageLookup->getPageByText( $title ) ) : $title;
 	}
 
+	/**
+	 * @return string|null title text or null if unable to retrieve title. For a page
+	 *   requested by ID ("#123"), this is the title of that page.
+	 */
+	public function getTitleText(): ?string {
+		$titleParam = $this->getTitleParam();
+		if ( $titleParam && $titleParam->getRequestedPageId() !== null ) {
+			$page = $titleParam->getPage();
+			return $page ? $this->titleFormatter->getPrefixedText( $page ) : null;
+		}
+		return $titleParam?->getText();
+	}
+
+	/**
+	 * Title as given in the request, for detecting normalization redirects.
+	 *
+	 * @return string|null null if the page was requested by ID ("#123")
+	 */
+	public function getTitleAsRequested(): ?string {
+		$titleParam = $this->getTitleParam();
+		return $titleParam && $titleParam->getRequestedPageId() === null ? $titleParam->getText() : null;
+	}
+
+	/**
+	 * @return string The title for error messages: as requested if it does not address a page
+	 */
+	private function getTitleTextForMessage(): string {
+		return $this->getTitleText() ?? $this->getTitleParam()?->getText() ?? '';
+	}
+
+	/**
+	 * @return ExistingPageRecord|null The page's PageRecord, or null if the page was not found.
+	 */
 	public function getPage(): ?ExistingPageRecord {
 		if ( $this->pageRecord === false ) {
-			$titleText = $this->getTitleText();
-			if ( $titleText === null ) {
-				return null;
-			}
-			$this->pageRecord = $this->pageLookup->getExistingPageByText( $titleText );
+			$page = $this->getPageIdentity();
+			// PageLookup already returns an ExistingPageRecord for pages that exist
+			$this->pageRecord = $page instanceof ExistingPageRecord ? $page : null;
 		}
 		return $this->pageRecord;
 	}
 
+	/**
+	 * @return PageIdentity|null The page from the title parameter, or null if the title
+	 *   is missing or does not address a page (e.g. invalid title, special page)
+	 */
 	public function getPageIdentity(): ?PageIdentity {
 		if ( $this->pageIdentity === false ) {
-			$this->pageIdentity = $this->getPage();
-		}
-
-		if ( $this->pageIdentity === null ) {
-			$titleText = $this->getTitleText();
-			if ( $titleText === null ) {
-				return null;
-			}
-			$this->pageIdentity = $this->pageLookup->getPageByText( $titleText );
+			$page = $this->getTitleParam()?->getPage();
+			// Prefer the ExistingPageRecord, getPage() relies on it
+			$this->pageIdentity = $page ? ( $this->pageLookup->getPageByReference( $page ) ?? $page ) : null;
 		}
 
 		return $this->pageIdentity;
@@ -157,7 +187,7 @@ class PageContentHelper {
 		$revision = $this->getTargetRevision();
 
 		if ( !$revision ) {
-			$titleText = $this->getTitleText() ?? '';
+			$titleText = $this->getTitleTextForMessage();
 			throw new LocalizedHttpException(
 				MessageValue::new( 'rest-no-revision' )->plaintextParams( $titleText ),
 				404
@@ -195,11 +225,14 @@ class PageContentHelper {
 
 	/**
 	 * Returns an ETag representing a page's source. The ETag assumes a page's source has changed if:
-	 * * The latest revision of a page has been made private or un-readable for another reason
-	 * * A newer revision exists
-	 * * The visible tags on the revision have changed
+	 * - The latest revision of a page has been made private or un-readable for another reason
+	 * - A newer revision exists
+	 * - The visible tags on the revision have changed
+	 *
+	 * @param string $suffix A suffix to attach to the etag.
+	 *        Must consist of characters that are legal in ETags.
 	 */
-	public function getETag(): ?string {
+	public function getETag( string $suffix = '' ): ?string {
 		$revision = $this->getTargetRevision();
 		$revId = $revision ? $revision->getId() : 'e0';
 
@@ -217,7 +250,13 @@ class PageContentHelper {
 		}
 
 		$revisionTag = $revId . $accessibleTag . implode( ', ', $tagsOnRevision );
-		return '"' . sha1( $revisionTag ) . '"';
+		$etag = sha1( $revisionTag );
+
+		if ( $suffix !== '' ) {
+			$etag .= '/' . $suffix;
+		}
+
+		return '"' . $etag . '"';
 	}
 
 	public function getLastModified(): ?string {
@@ -296,8 +335,8 @@ class PageContentHelper {
 			'tid' => 'DUMMY',
 
 			'namespace' => $page->getNamespace(),
-			'user_id' => $revision->getUser( RevisionRecord::RAW )->getId(),
-			'user_text' => $publicUser ? $publicUser->getName() : null,
+			'user_id' => $publicUser?->getId(),
+			'user_text' => $publicUser?->getName(),
 			'comment' => $publicComment ? $publicComment->text : null,
 			'timestamp' => wfTimestampOrNull( TS::ISO_8601, $revision->getTimestamp() ),
 			'tags' => $tags,
@@ -314,8 +353,10 @@ class PageContentHelper {
 		return [
 			'title' => [
 				Handler::PARAM_SOURCE => 'path',
-				ParamValidator::PARAM_TYPE => 'string',
+				ParamValidator::PARAM_TYPE => 'title',
 				ParamValidator::PARAM_REQUIRED => true,
+				TitleDef::PARAM_RETURN_OBJECT => TitleDef::TITLE_PARAM_VALUE,
+				TitleDef::PARAM_ALLOW_ID => true,
 				Handler::PARAM_DESCRIPTION => new MessageValue( 'rest-param-desc-page-content-title' ),
 				Handler::PARAM_EXAMPLE => 'Earth',
 			],
@@ -383,13 +424,25 @@ class PageContentHelper {
 	}
 
 	/**
-	 * @throws LocalizedHttpException if access is not allowed
+	 * @throws LocalizedHttpException 404 if the requested title does not address a
+	 *         page, 403 if that page may not be read
 	 */
 	public function checkAccessPermission() {
-		$titleText = $this->getTitleText() ?? '';
+		$titleText = $this->getTitleTextForMessage();
+		$page = $this->getPageIdentity();
 
-		// @phan-suppress-next-line PhanTypeMismatchArgumentNullable Validated by hasContent
-		if ( !$this->isAccessible() || !$this->authority->authorizeRead( 'read', $this->getPageIdentity() ) ) {
+		// A title that does not address a page at all (an unparseable title, or one
+		// of a special page) leaves nothing to authorize against, so report it as
+		// missing rather than as forbidden. Checked here and not just in
+		// checkHasContent(), so that callers may run the two checks in either order.
+		if ( !$page ) {
+			throw new LocalizedHttpException(
+				MessageValue::new( 'rest-invalid-title' )->plaintextParams( $titleText ),
+				404
+			);
+		}
+
+		if ( !$this->isAccessible() || !$this->authority->authorizeRead( 'read', $page ) ) {
 			throw new LocalizedHttpException(
 				MessageValue::new( 'rest-permission-denied-title' )->plaintextParams( $titleText ),
 				403
@@ -398,10 +451,15 @@ class PageContentHelper {
 	}
 
 	/**
+	 * @param bool $allowShadowContent Whether the content of a "shadow page" (a
+	 *        page that is known but has no stored content, such as a system
+	 *        message page) satisfies this check. Routes that do not serve shadow
+	 *        content treat such a page as missing.
+	 *
 	 * @throws LocalizedHttpException if no content is available
 	 */
-	public function checkHasContent() {
-		$titleText = $this->getTitleText() ?? '';
+	public function checkHasContent( bool $allowShadowContent = true ) {
+		$titleText = $this->getTitleTextForMessage();
 
 		$page = $this->getPageIdentity();
 		if ( !$page ) {
@@ -411,7 +469,9 @@ class PageContentHelper {
 			);
 		}
 
-		if ( !$this->hasContent() ) {
+		$useShadowContent = $allowShadowContent && $this->useShadowContent();
+
+		if ( !$useShadowContent && !$this->getPage() ) {
 			// needs to check if it's possibly a variant title
 			throw new LocalizedHttpException(
 				MessageValue::new( 'rest-nonexistent-title' )->plaintextParams( $titleText ),
@@ -420,7 +480,7 @@ class PageContentHelper {
 		}
 
 		$revision = $this->getTargetRevision();
-		if ( !$revision && !$this->useShadowContent() ) {
+		if ( !$revision && !$useShadowContent ) {
 			throw new LocalizedHttpException(
 				MessageValue::new( 'rest-no-revision' )->plaintextParams( $titleText ),
 				404

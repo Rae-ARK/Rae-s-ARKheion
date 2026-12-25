@@ -43,6 +43,14 @@ class FullSearchResultWidget implements SearchResultWidget {
 	/** @var string */
 	private $thumbnailPlaceholderHtml;
 
+	private ?bool $allowExtraThumbs = null;
+
+	/**
+	 * @var array<string,SearchResultThumbnail|null> Results of preloadThumbnails(), by
+	 *   prefixed DB key. Not by page ID: a page ID identifies a page only on one wiki.
+	 */
+	private array $preloadedThumbnails = [];
+
 	public function __construct(
 		SpecialSearch $specialPage,
 		LinkRenderer $linkRenderer,
@@ -179,6 +187,13 @@ class FullSearchResultWidget implements SearchResultWidget {
 		// clone to prevent hook from changing the title stored inside $result
 		$title = clone $result->getTitle();
 		$query = [];
+		if ( $title->isRedirect() ) {
+			// If the search engine is returning a redirect, send them directly to the redirect. If
+			// instead the engine wants to send the user via redirect to the destination page then
+			// $result->getTitle() must be the final destination, and $result->getRedirectTarget()
+			// must hold the redirect.
+			$query['redirect'] = 'no';
+		}
 
 		$attributes = [ 'data-serp-pos' => $position ];
 		$this->hookRunner->onShowSearchHitTitle( $title, $snippet, $result,
@@ -292,17 +307,11 @@ class FullSearchResultWidget implements SearchResultWidget {
 			);
 		}
 
-		$allowExtraThumbsFromRequest = $this->specialPage->getRequest()->getVal( 'search-thumbnail-extra-namespaces' );
-		$allowExtraThumbsFromPreference = $this->userOptionsManager->getOption(
-			$this->specialPage->getUser(),
-			'search-thumbnail-extra-namespaces'
-		);
-		$allowExtraThumbs = (bool)( $allowExtraThumbsFromRequest ?? $allowExtraThumbsFromPreference );
-		if ( !$allowExtraThumbs && $title->getNamespace() !== NS_FILE ) {
+		if ( !$this->wantsThumbnail( $title ) ) {
 			return [ $html, null, null ];
 		}
 
-		$thumbnail = $this->getThumbnail( $result, self::THUMBNAIL_SIZE );
+		$thumbnail = $this->getThumbnail( $title );
 		$thumbnailName = $thumbnail ? $thumbnail->getName() : null;
 		if ( !$thumbnailName ) {
 			return [ $html, null, $this->generateThumbnailHtml( $result ) ];
@@ -321,23 +330,70 @@ class FullSearchResultWidget implements SearchResultWidget {
 		return [
 			$html,
 			$this->specialPage->msg( 'parentheses' )->rawParams( $shortDesc )->escaped(),
-			$this->generateThumbnailHtml( $result, $thumbnail )
+			$this->generateThumbnailHtml( $result, $thumbnail, $img )
 		];
 	}
 
 	/**
-	 * @param SearchResult $result
-	 * @param int $size
-	 * @return SearchResultThumbnail|null
+	 * Get the thumbnails of many results with one provider call, before render().
+	 * Without this, each result calls the provider, and the
+	 * SearchResultProvideThumbnail hook handlers cannot batch their queries.
+	 *
+	 * @since 1.48 (also backported to 1.47.2)
+	 * @param SearchResult[] $results
 	 */
-	private function getThumbnail( SearchResult $result, int $size ): ?SearchResultThumbnail {
-		$title = $result->getTitle();
-		// don't assume that result is a valid title; e.g. could be an interwiki link target
-		if ( $title === null || !$title->canExist() ) {
-			return null;
+	public function preloadThumbnails( array $results ): void {
+		$titlesById = [];
+		foreach ( $results as $result ) {
+			$title = $result->getTitle();
+			if ( $title && $title->canExist() && $this->wantsThumbnail( $title ) && $title->getArticleID() ) {
+				$titlesById[$title->getArticleID()] = $title;
+			}
+		}
+		if ( !$titlesById ) {
+			return;
 		}
 
-		$thumbnails = $this->thumbnailProvider->getThumbnails( [ $title->getArticleID() => $title ], $size );
+		$thumbnails = $this->thumbnailProvider->getThumbnails( $titlesById, self::THUMBNAIL_SIZE );
+		foreach ( $titlesById as $pageId => $title ) {
+			$this->preloadedThumbnails[$title->getPrefixedDBkey()] = $thumbnails[$pageId] ?? null;
+		}
+	}
+
+	/**
+	 * @param Title $title Title of a result that can exist
+	 * @return bool
+	 */
+	private function wantsThumbnail( Title $title ): bool {
+		if ( $title->getNamespace() === NS_FILE ) {
+			return true;
+		}
+		if ( $this->allowExtraThumbs === null ) {
+			$allowExtraThumbsFromRequest = $this->specialPage->getRequest()
+				->getVal( 'search-thumbnail-extra-namespaces' );
+			$allowExtraThumbsFromPreference = $this->userOptionsManager->getOption(
+				$this->specialPage->getUser(),
+				'search-thumbnail-extra-namespaces'
+			);
+			$this->allowExtraThumbs = (bool)( $allowExtraThumbsFromRequest ?? $allowExtraThumbsFromPreference );
+		}
+		return $this->allowExtraThumbs;
+	}
+
+	/**
+	 * @param Title $title Title of a result that can exist
+	 * @return SearchResultThumbnail|null
+	 */
+	private function getThumbnail( Title $title ): ?SearchResultThumbnail {
+		$key = $title->getPrefixedDBkey();
+		if ( array_key_exists( $key, $this->preloadedThumbnails ) ) {
+			return $this->preloadedThumbnails[$key];
+		}
+
+		$thumbnails = $this->thumbnailProvider->getThumbnails(
+			[ $title->getArticleID() => $title ],
+			self::THUMBNAIL_SIZE
+		);
 
 		return $thumbnails[ $title->getArticleID() ] ?? null;
 	}
@@ -345,9 +401,14 @@ class FullSearchResultWidget implements SearchResultWidget {
 	/**
 	 * @param SearchResult $result
 	 * @param SearchResultThumbnail|null $thumbnail
+	 * @param File|null $img The file of $thumbnail
 	 * @return string|null
 	 */
-	private function generateThumbnailHtml( SearchResult $result, ?SearchResultThumbnail $thumbnail = null ): ?string {
+	private function generateThumbnailHtml(
+		SearchResult $result,
+		?SearchResultThumbnail $thumbnail = null,
+		?File $img = null
+	): ?string {
 		$title = $result->getTitle();
 		// don't assume that result is a valid title; e.g. could be an interwiki link target
 		if ( $title === null || !$title->canExist() ) {
@@ -359,13 +420,7 @@ class FullSearchResultWidget implements SearchResultWidget {
 			return null;
 		}
 
-		$thumbnailName = $thumbnail?->getName();
-		if ( $thumbnailName === null ) {
-			return $this->generateThumbnailPlaceholderHtml();
-		}
-
-		$img = $this->repoGroup->findFile( $thumbnailName );
-		if ( !$img ) {
+		if ( $thumbnail === null || $img === null ) {
 			return $this->generateThumbnailPlaceholderHtml();
 		}
 
@@ -373,7 +428,6 @@ class FullSearchResultWidget implements SearchResultWidget {
 		if ( $thumb ) {
 			if ( $title->getNamespace() === NS_FILE ) {
 				// don't use a custom link, just use traditional thumbnail HTML
-				// @phan-suppress-next-line SecurityCheck-DoubleEscaped
 				return $thumb->toHtml( [
 					'desc-link' => true,
 					'loading' => 'lazy',
@@ -382,7 +436,6 @@ class FullSearchResultWidget implements SearchResultWidget {
 			}
 
 			// thumbnails for non-file results should link to the relevant title
-			// @phan-suppress-next-line SecurityCheck-DoubleEscaped
 			return $thumb->toHtml( [
 				'desc-link' => true,
 				'custom-title-link' => $title,

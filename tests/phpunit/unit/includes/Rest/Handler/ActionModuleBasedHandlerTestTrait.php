@@ -8,19 +8,18 @@ use MediaWiki\Api\ApiMain;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\Language\Language;
 use MediaWiki\Request\FauxRequest;
-use PHPUnit\Framework\MockObject\MockBuilder;
+use MediaWikiTestCaseTrait;
 use PHPUnit\Framework\MockObject\MockObject;
 
 /**
  * A trait providing utility functions for testing Handler classes
  * derived from ActionModuleBasedHandler.
- * This trait is intended to be used on subclasses of MediaWikiUnitTestCase
- * or MediaWikiIntegrationTestCase.
  *
- * @method MockBuilder getMockBuilder(string $className)
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait ActionModuleBasedHandlerTestTrait {
 
+	use MediaWikiTestCaseTrait;
 	use HandlerTestTrait;
 
 	/**
@@ -57,7 +56,24 @@ trait ActionModuleBasedHandlerTestTrait {
 				}
 			);
 
+		$this->overrideActionModule( $main, $name, 'action', $module );
 		return $module;
+	}
+
+	/**
+	 * Overrides an action API module on the given ApiMain object.
+	 */
+	private function overrideActionModule( ApiMain $main, string $name, string $group, ApiBase $module ) {
+		$main->getModuleManager()->addModule(
+			$name,
+			$group,
+			[
+				'class' => get_class( $module ),
+				'factory' => static function () use ( $module ) {
+					return $module;
+				}
+			]
+		);
 	}
 
 	/**

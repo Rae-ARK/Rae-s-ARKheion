@@ -18,11 +18,11 @@ use MediaWiki\Interwiki\Interwiki;
 use MediaWiki\Interwiki\InterwikiLookup;
 use MediaWiki\Language\Language;
 use MediaWiki\Language\LanguageNameUtils;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigSchema;
 use MediaWiki\Page\CacheKeyHelper;
 use MediaWiki\Page\PageReference;
 use MediaWiki\Tests\MockDatabase;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\MalformedTitleException;
 use MediaWiki\Title\NamespaceInfo;
 use MediaWiki\Title\TitleFormatter;
@@ -32,6 +32,7 @@ use MediaWiki\User\UserIdentity;
 use MediaWiki\User\UserNameUtils;
 use MediaWiki\Watchlist\WatchedItem;
 use MediaWiki\Watchlist\WatchedItemStore;
+use MediaWikiTestCaseTrait;
 use PHPUnit\Framework\MockObject\MockObject;
 use Psr\Container\ContainerInterface;
 use Psr\Log\NullLogger;
@@ -58,8 +59,11 @@ use Wikimedia\Services\NoSuchServiceException;
  *
  * @internal
  * @author DannyS712
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait DummyServicesTrait {
+
+	use MediaWikiTestCaseTrait;
 
 	/**
 	 * @var array
@@ -72,7 +76,7 @@ trait DummyServicesTrait {
 	/**
 	 * @return array keys are the setting name, values are the default value.
 	 */
-	private static function getDefaultSettings(): array {
+	protected static function getDefaultSettings(): array {
 		static $defaultSettings = null;
 		if ( $defaultSettings !== null ) {
 			return $defaultSettings;
@@ -85,7 +89,7 @@ trait DummyServicesTrait {
 	 * @param CommentParser $parser to always return
 	 * @return CommentParserFactory
 	 */
-	private function getDummyCommentParserFactory(
+	protected function getDummyCommentParserFactory(
 		CommentParser $parser
 	): CommentParserFactory {
 		return new class( $parser ) extends CommentParserFactory {
@@ -106,7 +110,7 @@ trait DummyServicesTrait {
 	 *   by default none
 	 * @return IContentHandlerFactory
 	 */
-	private function getDummyContentHandlerFactory(
+	protected function getDummyContentHandlerFactory(
 		array $contentHandlers = [],
 		array $allContentFormats = []
 	): IContentHandlerFactory {
@@ -137,7 +141,7 @@ trait DummyServicesTrait {
 	 * @param array $dbOptions Options for the Database constructor
 	 * @return LBFactory
 	 */
-	private function getDummyDBLoadBalancerFactory( $dbOptions = [] ): LBFactory {
+	protected function getDummyDBLoadBalancerFactory( $dbOptions = [] ): LBFactory {
 		return LBFactorySingle::newFromConnection( new MockDatabase( $dbOptions ) );
 	}
 
@@ -150,7 +154,7 @@ trait DummyServicesTrait {
 	 *     InterwikiLookup interface, iw_url is also optional, defaulting to an empty string.
 	 * @return InterwikiLookup
 	 */
-	private function getDummyInterwikiLookup( array $interwikis = [] ): InterwikiLookup {
+	protected function getDummyInterwikiLookup( array $interwikis = [] ): InterwikiLookup {
 		// Normalize into full arrays, indexed by prefix
 		$allInterwikiRows = [];
 		$defaultInterwiki = [
@@ -253,7 +257,7 @@ trait DummyServicesTrait {
 	 *     container will be used
 	 * @return LanguageNameUtils
 	 */
-	private function getDummyLanguageNameUtils( array $options = [] ): LanguageNameUtils {
+	protected function getDummyLanguageNameUtils( array $options = [] ): LanguageNameUtils {
 		// configuration is based on the defaults in MainConfigSchema
 		$serviceOptions = new ServiceOptions(
 			LanguageNameUtils::CONSTRUCTOR_OPTIONS,
@@ -270,7 +274,7 @@ trait DummyServicesTrait {
 	 * @param array $options Options passed to getDummyNamespaceInfo()
 	 * @return TitleFormatter
 	 */
-	private function getDummyTitleFormatter( array $options = [] ): TitleFormatter {
+	protected function getDummyTitleFormatter( array $options = [] ): TitleFormatter {
 		$namespaceInfo = $this->getDummyNamespaceInfo( $options );
 
 		/** @var Language|MockObject $language */
@@ -314,7 +318,7 @@ trait DummyServicesTrait {
 	 *   - any of the options passed to getDummyNamespaceInfo (the same $options is passed on)
 	 * @return TitleParser
 	 */
-	private function getDummyTitleParser( array $options = [] ): TitleParser {
+	protected function getDummyTitleParser( array $options = [] ): TitleParser {
 		$baseConfig = [
 			'validInterwikis' => [],
 			'throwMockExceptions' => false,
@@ -325,7 +329,7 @@ trait DummyServicesTrait {
 
 		/** @var Language|MockObject $language */
 		$language = $this->createMock( Language::class );
-		$language->method( 'ucfirst' )->willReturnCallback( 'ucfirst' );
+		$language->method( 'ucfirst' )->willReturnCallback( ucfirst( ... ) );
 		$language->method( 'lc' )->willReturnCallback(
 			static function ( $str, $first ) {
 				return $first ? lcfirst( $str ) : strtolower( $str );
@@ -382,7 +386,7 @@ trait DummyServicesTrait {
 	 *   included in NamespaceInfo::CONSTRUCTOR_OPTIONS
 	 * @return NamespaceInfo
 	 */
-	private function getDummyNamespaceInfo( array $options = [] ): NamespaceInfo {
+	protected function getDummyNamespaceInfo( array $options = [] ): NamespaceInfo {
 		// configuration is based on the defaults in MainConfigSchema
 		$serviceOptions = new ServiceOptions(
 			NamespaceInfo::CONSTRUCTOR_OPTIONS,
@@ -402,7 +406,7 @@ trait DummyServicesTrait {
 	 *   values are the service to return. Any service not in this array does not exist.
 	 * @return ObjectFactory
 	 */
-	private function getDummyObjectFactory( array $services = [] ): ObjectFactory {
+	protected function getDummyObjectFactory( array $services = [] ): ObjectFactory {
 		$container = $this->createMock( ContainerInterface::class );
 		$container->method( 'has' )
 			->willReturnCallback( static function ( $serviceName ) use ( $services ) {
@@ -426,7 +430,7 @@ trait DummyServicesTrait {
 	 *    otherwise it is active and this is the reason (true maps to a fallback reason)
 	 * @return ReadOnlyMode
 	 */
-	private function getDummyReadOnlyMode( $startingReason ): ReadOnlyMode {
+	protected function getDummyReadOnlyMode( $startingReason ): ReadOnlyMode {
 		if ( $startingReason === true ) {
 			$startingReason = 'Random reason';
 		}
@@ -445,7 +449,7 @@ trait DummyServicesTrait {
 	 *   them rather than just returning the key
 	 * @return ITextFormatter
 	 */
-	private function getDummyTextFormatter( bool $dumpMessages = false ): ITextFormatter {
+	protected function getDummyTextFormatter( bool $dumpMessages = false ): ITextFormatter {
 		return new class( $dumpMessages ) implements ITextFormatter {
 			private bool $dumpMessages;
 
@@ -480,7 +484,7 @@ trait DummyServicesTrait {
 	 *     $this->createHookContainer()
 	 * @return UserNameUtils
 	 */
-	private function getDummyUserNameUtils( array $options = [] ) {
+	protected function getDummyUserNameUtils( array $options = [] ) {
 		$serviceOptions = new ServiceOptions(
 			UserNameUtils::CONSTRUCTOR_OPTIONS,
 			$options,
@@ -493,7 +497,9 @@ trait DummyServicesTrait {
 		// but since the tests are all in English the plain php `ucfirst` should be enough.
 		$contentLang = $this->createMock( Language::class );
 		$contentLang->method( 'ucfirst' )
-			->willReturnCallback( 'ucfirst' );
+			->willReturnCallback( ucfirst( ... ) );
+		// Incorrect type hint in PHPUnit 9, fixed in PHPUnit 10
+		// @phan-suppress-next-line PhanTypeMismatchArgument
 		$contentLang->method( 'getNsText' )->with( NS_USER )
 			->willReturn( 'User' );
 
@@ -537,14 +543,14 @@ trait DummyServicesTrait {
 	 * @param LinkTarget|PageReference $page
 	 * @return string
 	 */
-	private function getWatchedItemStoreKey( UserIdentity $user, $page ): string {
+	protected function getWatchedItemStoreKey( UserIdentity $user, $page ): string {
 		return 'u' . (string)$user->getId() . ':' . CacheKeyHelper::getKeyForPage( $page );
 	}
 
 	/**
 	 * @return WatchedItemStore|MockObject
 	 */
-	private function getDummyWatchedItemStore() {
+	protected function getDummyWatchedItemStore() {
 		// The WatchedItemStoreInterface has a lot of stuff, but most tests only depend
 		// on the basic getWatchedItem/addWatch/removeWatch/isWatched/isTempWatched
 		// We mock WatchedItemStore and support those 5 methods, and it even handles
@@ -576,7 +582,7 @@ trait DummyServicesTrait {
 				return false;
 			}
 			$dataKey = $this->getWatchedItemStoreKey( $user, $target );
-			$this->watchedItemStoreData[ $dataKey ] = ( $expiry === null ? true : $expiry );
+			$this->watchedItemStoreData[ $dataKey ] = $expiry ?? true;
 			return true;
 		} );
 		$mock->method( 'removeWatch' )->willReturnCallback( function ( $user, $target ) {
@@ -602,7 +608,7 @@ trait DummyServicesTrait {
 		return $mock;
 	}
 
-	private function getDummyCommentStore(): CommentStore {
+	protected function getDummyCommentStore(): CommentStore {
 		$mockLang = $this->createNoOpMock( Language::class,
 			[ 'truncateForVisual', 'truncateForDatabase' ] );
 		$mockLang

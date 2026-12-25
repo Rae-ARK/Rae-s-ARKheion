@@ -24,6 +24,7 @@ use MediaWiki\Auth\ResetPasswordSecondaryAuthenticationProvider;
 use MediaWiki\Auth\TemporaryPasswordAuthenticationRequest;
 use MediaWiki\Auth\TemporaryPasswordPrimaryAuthenticationProvider;
 use MediaWiki\Auth\ThrottlePreAuthenticationProvider;
+use MediaWiki\Block\MaterializeDeferredBlockJob;
 use MediaWiki\Config\ConfigException;
 use MediaWiki\Content\CssContentHandler;
 use MediaWiki\Content\FallbackContentHandler;
@@ -41,7 +42,6 @@ use MediaWiki\JobQueue\Jobs\CdnPurgeJob;
 use MediaWiki\JobQueue\Jobs\DoubleRedirectJob;
 use MediaWiki\JobQueue\Jobs\HTMLCacheUpdateJob;
 use MediaWiki\JobQueue\Jobs\NullJob;
-use MediaWiki\JobQueue\Jobs\ParsoidCachePrewarmJob;
 use MediaWiki\JobQueue\Jobs\PublishStashedFileJob;
 use MediaWiki\JobQueue\Jobs\RefreshLinksJob;
 use MediaWiki\JobQueue\Jobs\RevertedTagUpdateJob;
@@ -81,6 +81,8 @@ use MediaWiki\RecentChanges\RecentChangesUpdateJob;
 use MediaWiki\RenameUser\Job\RenameUserDerivedJob;
 use MediaWiki\RenameUser\Job\RenameUserTableJob;
 use MediaWiki\Request\WebRequest;
+use MediaWiki\Rest\Module\AudienceDesignation;
+use MediaWiki\Rest\Module\ModuleAvailability;
 use MediaWiki\Session\SessionManager;
 use MediaWiki\Settings\Source\JsonSchemaTrait;
 use MediaWiki\Site\MediaWikiSite;
@@ -432,6 +434,13 @@ class MainConfigSchema {
 	/**
 	 * The URL path of the skins directory.
 	 *
+	 * This exists primarily to support developer setups that clone skin repos
+	 * outside the MediaWiki install path. This requires:
+	 *
+	 * 1. set $wgStyleDirectory
+	 * 2. expose this on your webserver if not already
+	 * 3. set $wgStylePath
+	 *
 	 * Defaults to "{$wgResourceBasePath}/skins".
 	 *
 	 * @since 1.3
@@ -472,6 +481,13 @@ class MainConfigSchema {
 
 	/**
 	 * The URL path of the extensions directory.
+	 *
+	 * This exists primarily to support developer setups that clone the mediawiki/extensions.git
+	 * meta repository outside the MediaWiki install path. This requires:
+	 *
+	 * 1. set $wgExtensionDirectory
+	 * 2. expose this on your webserver if not already
+	 * 3. set $wgExtensionAssetsPath
 	 *
 	 * Defaults to "{$wgResourceBasePath}/extensions".
 	 *
@@ -706,6 +722,34 @@ class MainConfigSchema {
 	];
 
 	/**
+	 * The web app manifest, which browsers read to install the wiki as an app.
+	 *
+	 * Set to an array to serve the manifest at /rest.php/site/v1/manifest and link it from
+	 * every page. MediaWiki generates its name, lang, dir, start_url, scope and display
+	 * members, and its icons member from $wgAppleTouchIcon. Members in the array are added
+	 * to the manifest, replacing generated members of the same name, so [] serves the
+	 * generated manifest as is:
+	 *
+	 *   $wgWebAppManifest = [
+	 *       'theme_color' => '#36c',
+	 *       'icons' => [
+	 *           [ 'src' => '/images/app-192.png', 'sizes' => '192x192', 'type' => 'image/png' ],
+	 *           [ 'src' => '/images/app-512.png', 'sizes' => '512x512', 'type' => 'image/png' ],
+	 *       ],
+	 *   ];
+	 *
+	 * The default, false, serves no manifest.
+	 *
+	 * @see https://www.w3.org/TR/appmanifest/
+	 * @see \MediaWiki\Rest\Handler\WebAppManifestHandler
+	 * @since 1.48
+	 */
+	public const WebAppManifest = [
+		'default' => false,
+		'type' => 'map|false',
+	];
+
+	/**
 	 * Value for the referrer policy meta tag.
 	 *
 	 * One or more of the values defined in the Referrer Policy specification:
@@ -862,6 +906,22 @@ class MainConfigSchema {
 	];
 
 	/**
+	 * Enable chunked uploads on upload forms, at least Special:Upload.
+	 *
+	 * This is a JavaScript-only feature: when enabled, the file is uploaded in
+	 * chunks via the browser, allowing uploads larger than the PHP request size
+	 * limit (up to $wgMaxUploadSize). Clients without JavaScript fall back to
+	 * the regular non-chunked upload bound by the PHP request size limit.
+	 *
+	 * @since 1.47
+	 * @unstable Temporary feature flag, may be removed once chunked uploads
+	 *   are considered stable.
+	 */
+	public const EnableChunkedUploads = [
+		'default' => false,
+	];
+
+	/**
 	 * To disable file delete/restore temporarily
 	 */
 	public const UploadMaintenance = [
@@ -980,8 +1040,11 @@ class MainConfigSchema {
 	 *   - thumbScriptUrl   The URL for thumb.php (optional, not recommended)
 	 *   - transformVia404  Whether to skip media file transformation on parse and rely on a 404
 	 *                      handler instead.
-	 *   - thumbProxyUrl    Optional. URL of where to proxy thumb.php requests to. This is
-	 *                      also used internally for remote thumbnailing of upload stash files.
+	 *   - thumbProxyUrl    Optional. The URL of a server which we will proxy thumbnailing requests
+	 *                      to. It should end with a slash. This endpoint can be served by a file
+	 *                      server with MediaWiki's thumb_handler.php as its 404 handler, but that
+	 *                      MediaWiki would need thumbProxyUrl to be null to avoid a loop. WMF uses
+	 *                      Thumbor with a custom plugin.
 	 *                      Example: http://127.0.0.1:8888/wiki/dev/thumb/
 	 *   - thumbProxySecret Optional value of the X-Swift-Secret header to use in requests to
 	 *                      thumbProxyUrl
@@ -1045,7 +1108,7 @@ class MainConfigSchema {
 	 *                       Short thumbnail names only have the width, parameters, and the extension.
 	 *
 	 * ForeignDBRepo:
-	 *   - dbType, dbServer, dbUser, dbPassword, dbName, dbFlags
+	 *   - dbType, dbServer, dbUser, dbPassword, dbName, dbFlags, dbSchema
 	 *                       equivalent to the corresponding member of $wgDBservers
 	 *   - tablePrefix       Table prefix, the foreign wiki's $wgDBprefix
 	 *   - hasSharedCache    Set to true if the foreign wiki's $wgMainCacheType is identical to,
@@ -1229,6 +1292,18 @@ class MainConfigSchema {
 	public const SharedUploadDBprefix = [
 		'default' => '',
 		'type' => 'string',
+	];
+
+	/**
+	 * Shortcut for the ForeignDBRepo 'dbSchema' setting in $wgForeignFileRepos.
+	 *
+	 * Only used if $wgUseSharedUploads is enabled. Only relevant for PostgreSQL.
+	 *
+	 * @since 1.47
+	 */
+	public const SharedUploadDBschema = [
+		'default' => null,
+		'type' => '?string',
 	];
 
 	/**
@@ -1732,7 +1807,7 @@ class MainConfigSchema {
 	 * @since 1.34
 	 */
 	public const NativeImageLazyLoading = [
-		'default' => false,
+		'default' => true,
 		'type' => 'boolean',
 	];
 
@@ -1905,10 +1980,10 @@ class MainConfigSchema {
 	 */
 	public const SVGConverters = [
 		'default' => [
-			'ImageMagick' => '$path/convert -background "#ffffff00" -thumbnail $widthx$height\\! $input PNG:$output',
+			'ImageMagick' => '$path/convert -background "#ffffff00" $input -thumbnail $widthx$height\\! PNG:$output',
 			'inkscape' => '$path/inkscape -w $width -o $output $input',
 			'batik' => 'java -Djava.awt.headless=true -jar $path/batik-rasterizer.jar -w $width -d $output $input',
-			'rsvg' => '$path/rsvg-convert -w $width -h $height -o $output $input',
+			'rsvg' => '$path/rsvg-convert -w $width -h $height -l $lang -o $output $input',
 			'ImagickExt' => [ 'SvgHandler::rasterizeImagickExt', ],
 		],
 		'type' => 'map',
@@ -2014,6 +2089,16 @@ class MainConfigSchema {
 	 * It probably makes sense to keep this equal to $wgMaxImageArea.
 	 */
 	public const MaxAnimatedGifArea = [
+		'default' => 12_500_000,
+	];
+
+	/**
+	 * Force thumbnailing of animated WebPs above this size to a single
+	 * frame instead of an animated thumbnail.
+	 *
+	 * It probably makes sense to keep this equal to $wgMaxImageArea.
+	 */
+	public const MaxAnimatedWebPArea = [
 		'default' => 12_500_000,
 	];
 
@@ -2451,7 +2536,7 @@ class MainConfigSchema {
 	 * - captionLength:  Length to truncate filename to in caption when using "showfilename".
 	 *                   A value of 'true' will truncate the filename to one line using CSS
 	 *                   and will be the behaviour after deprecation.
-	 *                   @deprecated since 1.28
+	 *                   @deprecated since 1.28, hard-deprecated since 1.47
 	 * - showBytes:      Show the filesize in bytes in categories
 	 * - showDimensions: Show the dimensions (width x height) in categories
 	 * - mode:           Gallery mode
@@ -2606,6 +2691,8 @@ class MainConfigSchema {
 	 * Site admin email address.
 	 *
 	 * Defaults to "wikiadmin@$wgServerName" (in Setup.php).
+	 *
+	 * @see $wgHTTPUserAgentContact
 	 */
 	public const EmergencyContact = [
 		'default' => false,
@@ -3127,7 +3214,11 @@ class MainConfigSchema {
 	 *                  - DBO_PERSISTENT: Enables persistent database connections
 	 *
 	 *   - ssl:         (optional) Boolean, whether to use TLS encryption. Overrides DBO_SSL.
-	 *   - max lag:     (optional) Maximum replication lag before a replica DB goes out of rotation
+	 *   - max lag:     (optional) Maximum replication lag before a replica DB goes out of rotation.
+	 *                  This also controls when we reduce CDN caching of page views
+	 *                  ($wgCdnMaxageLagged), and display a message in the skin footer
+	 *                  (SkinComponentLastModified).
+	 *                  Default: Wikimedia\Rdbms\ServerInfo::MAX_LAG_DEFAULT
 	 *   - is static:   (optional) Set to true if the dataset is static and no replication is used.
 	 *   - cliMode:     (optional) Connection handles will not assume that requests are short-lived
 	 *                  nor that INSERT..SELECT can be rewritten into a buffered SELECT and INSERT.
@@ -3273,22 +3364,18 @@ class MainConfigSchema {
 	];
 
 	/**
-	 * If lag is higher than $wgDatabaseReplicaLagWarning, show a warning in some special
-	 * pages (like watchlist). If the lag is higher than $wgDatabaseReplicaLagCritical,
-	 * show a more obvious warning.
+	 * If lag is higher than this, show a warning on some special pages.
 	 *
+	 * Applies to SpecialRecentChanges, SpecialWatchlist, and SpecialContributions.
+	 *
+	 * This should be higher than the 'max lag' value in $wgLBFactoryConf,
+	 * defaulting to Wikimedia\Rdbms\ServerInfo::MAX_LAG_DEFAULT.
+	 *
+	 * @see OutputPage::showLagWarning
 	 * @since 1.36
 	 */
 	public const DatabaseReplicaLagWarning = [
 		'default' => 10,
-	];
-
-	/**
-	 * @see self::DatabaseReplicaLagWarning
-	 * @since 1.36
-	 */
-	public const DatabaseReplicaLagCritical = [
-		'default' => 30,
 	];
 
 	/**
@@ -3305,18 +3392,50 @@ class MainConfigSchema {
 	 * Mapping of virtual domain to external cluster db.
 	 *
 	 * If no entry is set, the code assumes local database.
-	 * For example, for routing queries of virtual domain 'vdomain'
+	 * For example, for routing queries of virtual domain 'virtual-example'
 	 * to 'wikishared' database in 'extension1' cluster. The config should be like this:
-	 *  [ 'vdomain' => [ 'cluster' => 'extension1', 'db' => 'wikishared' ] ]
+	 *  [ 'virtual-example' => [ 'cluster' => 'extension1', 'db' => 'wikishared' ] ]
 	 *
 	 * If the database needs to be the local domain, just set the 'db' to false.
 	 *
 	 * If you want to get another db in the main cluster, just omit 'cluster'. For example:
-	 *  [ 'centralauth' => [ 'db' => 'centralauth' ] ]
+	 *  [ 'virtual-centralauth' => [ 'db' => 'centralauth' ] ]
+	 *
+	 * The db key is mandatory, the cluster key is optional. See ILBFactory documentation.
 	 *
 	 * @since 1.41
 	 */
 	public const VirtualDomainsMapping = [
+		'default' => [],
+		'type' => 'map',
+	];
+
+	/**
+	 * Mapping of other wikis' virtual domains to external cluster databases.
+	 *
+	 * The structure is similar to VirtualDomainsMapping, but organized by wiki ID.
+	 *
+	 * For example, to route queries for the 'virtual-example' virtual domain on 'dewiki'
+	 * to the 'wikishared' database in the 'extension1' cluster:
+	 * [
+	 *   'dewiki' => [
+	 *     'virtual-example' => [ 'cluster' => 'extension1', 'db' => 'wikishared' ]
+	 *   ]
+	 * ]
+	 *
+	 * Unlike in VirtualDomainsMapping, 'db' should not be omitted or set to false here.
+	 * In VirtualDomainsMapping, false/omitted means "the local database domain", which
+	 * resolves to the current wiki because that mapping is only ever consulted while running
+	 * as that wiki. An entry here is consulted while running as some *other* wiki (whichever
+	 * one calls getRemotePrimaryDatabase()/getRemoteReplicaDatabase()), so false/omitted would
+	 * instead resolve to the domain of whichever wiki happens to be running the code, not to
+	 * the wiki ID this entry is keyed by. Always spell out the actual database name.
+	 *
+	 * @see self::VirtualDomainsMapping
+	 *
+	 * @since 1.47
+	 */
+	public const RemoteVirtualDomainsMapping = [
 		'default' => [],
 		'type' => 'map',
 	];
@@ -3335,6 +3454,28 @@ class MainConfigSchema {
 	 *   - 1.47: Added support for reading new schema
 	 */
 	public const FileSchemaMigrationStage = [
+		'default' => SCHEMA_COMPAT_OLD,
+		'type' => 'integer',
+	];
+
+	/**
+	 * Migration stage for the format of the log_params field in the logging table
+	 *
+	 * Controls which format new log entries are written in. Reading always
+	 * detects the format of each row, so both formats are read regardless
+	 * of this setting.
+	 *
+	 * Use the SCHEMA_COMPAT_XXX flags. Supported values:
+	 *
+	 *   - SCHEMA_COMPAT_OLD: write log parameters as serialized PHP
+	 *   - SCHEMA_COMPAT_NEW: write log parameters as JSON
+	 *
+	 * History:
+	 *   - 1.48: Added
+	 *
+	 * @since 1.48
+	 */
+	public const LogParamsMigrationStage = [
 		'default' => SCHEMA_COMPAT_OLD,
 		'type' => 'integer',
 	];
@@ -3721,7 +3862,7 @@ class MainConfigSchema {
 	 * raise PHP's memory limit if it's below this amount.
 	 */
 	public const MemoryLimit = [
-		'default' => '50M',
+		'default' => '150M',
 	];
 
 	/**
@@ -4180,9 +4321,6 @@ class MainConfigSchema {
 	 *       since losing an entry from the stash may mean that the user can't save their edit.
 	 *       This is set to one day by default.
 	 *
-	 * - WarmParsoidParserCache: Setting this to true will pre-populate the parsoid parser cache
-	 *       with parsoid outputs on page edits. This speeds up loading HTML into Visual Editor.
-	 *
 	 * @since 1.39
 	 * @unstable Per MediaWiki 1.39, the structure of this configuration is still subject to
 	 *           change.
@@ -4192,7 +4330,6 @@ class MainConfigSchema {
 		'properties' => [
 			'StashType' => [ 'type' => 'int|string|null', 'default' => null ],
 			'StashDuration' => [ 'type' => 'int', 'default' => 24 * 60 * 60 ],
-			'WarmParsoidParserCache' => [ 'type' => 'bool', 'default' => false ],
 		]
 	];
 
@@ -4208,6 +4345,17 @@ class MainConfigSchema {
 	public const ParsoidSelectiveUpdateSampleRate = [
 		'type' => 'integer',
 		'default' => 0,
+	];
+
+	/**
+	 * Split the parser cache between Parsoid and the legacy parser.
+	 *
+	 * @warning This is TEMPORARY to mitigate cache risk during
+	 * migration to Parsoid.
+	 */
+	public const SplitParsoidParserCache = [
+		'type' => 'boolean',
+		'default' => false,
 	];
 
 	/**
@@ -4331,25 +4479,6 @@ class MainConfigSchema {
 	 */
 	public const ObjectCacheSessionExpiry = [
 		'default' => 60 * 60,
-	];
-
-	/**
-	 * Whether to use PHP session handling ($_SESSION and session_*() functions)
-	 *
-	 * If the constant MW_NO_SESSION is defined, this is forced to 'disable'.
-	 *
-	 * If the constant MW_NO_SESSION_HANDLER is defined, this is ignored and PHP
-	 * session handling will function independently of SessionHandler.
-	 * SessionHandler and PHP's session handling may attempt to override each
-	 * others' cookies.
-	 *
-	 * @since 1.27
-	 * @deprecated since 1.45 Integration with PHP session handling will be removed in the future
-	 */
-	public const PHPSessionHandling = [
-		'default' => 'warn',
-		'type' => 'string',
-		'deprecated' => 'since 1.45 Integration with PHP session handling will be removed in the future',
 	];
 
 	/**
@@ -4684,6 +4813,9 @@ class MainConfigSchema {
 	/**
 	 * Cache timeout for the CDN when DB replica DB lag is high
 	 *
+	 * High replica lag is configured by the 'max lag' value in $wgLBFactoryConf,
+	 * defaulting to Wikimedia\Rdbms\ServerInfo::MAX_LAG_DEFAULT.
+	 *
 	 * @see self::CdnMaxAge
 	 * @since 1.27
 	 */
@@ -4728,15 +4860,6 @@ class MainConfigSchema {
 	 */
 	public const CdnMaxageSubstitute = [
 		'default' => 60,
-	];
-
-	/**
-	 * Default maximum age for raw CSS/JS accesses
-	 *
-	 * 300 seconds = 5 minutes.
-	 */
-	public const ForcedRawSMaxage = [
-		'default' => 300,
 	];
 
 	/**
@@ -5047,14 +5170,14 @@ class MainConfigSchema {
 	];
 
 	/**
-	 * Whether to enable language variant conversion.
+	 * Whether to disable language variant conversion.
 	 */
 	public const DisableLangConversion = [
 		'default' => false,
 	];
 
 	/**
-	 * Whether to enable language variant conversion for links.
+	 * Whether to disable language variant conversion for links.
 	 * Note that this option is slightly misnamed.
 	 */
 	public const DisableTitleConversion = [
@@ -5360,6 +5483,18 @@ class MainConfigSchema {
 	];
 
 	/**
+	 * Whether the page composition via dynamic fragments ( like ESI or SSI ) is enabled. When
+	 * enabled the MediaWiki response will wrap user specific HTML elements with selected
+	 * directives. At this moment we only support ESI.
+	 *
+	 * Accepted values are `null` and "esi"
+	 */
+	public const OutputUseFragments = [
+		'default' => null,
+		'type' => '?string',
+	];
+
+	/**
 	 * An array of open graph tags which should be added by all skins.
 	 *
 	 * Accepted values are "og:site_name", "og:title", "og:type" and "twitter:card".
@@ -5517,6 +5652,16 @@ class MainConfigSchema {
 	 */
 	public const EnableSectionShare = [
 		'default' => false,
+	];
+
+	/**
+	 * List of skins that show a link for sharing content pages, in the views menu.
+	 *
+	 * @unstable
+	 */
+	public const PageShareSkinsEnabled = [
+		'default' => [],
+		'type' => 'list',
 	];
 
 	/**
@@ -5687,23 +5832,6 @@ class MainConfigSchema {
 	 *
 	 *   Default: `$IP`
 	 *
-	 * - remoteBasePath `{string}`:
-	 *   Base URL path to prepend to relative file paths specified in other options.
-	 *   This is used to form URLs for files, such as when referencing images in
-	 *   stylesheets, or in debug mode to serve JavaScript files directly.
-	 *
-	 *   Default: @ref $wgResourceBasePath (which defaults to @ref $wgScriptPath)
-	 *
-	 * - remoteExtPath `{string}`:
-	 *   Shortcut for `remoteBasePath` that is relative to $wgExtensionAssetsPath.
-	 *   Use this when defining modules from an extension, so as to avoid hardcoding
-	 *   the script path of the %MediaWiki install or the location of the extensions
-	 *   directory.
-	 *
-	 *   This option is mutually exclusive with `remoteBasePath`.
-	 *
-	 * - remoteSkinPath `{string}`: Like `remoteExtPath`, but relative to $wgStylePath.
-	 *
 	 * - styles `{string[]|string|array<string,array>}`:
 	 *   Styles to always include in the module.
 	 *   %File path or list of file paths, relative to `localBasePath`.
@@ -5827,7 +5955,6 @@ class MainConfigSchema {
 	 * ```
 	 * "ext.myExtension": {
 	 *   "localBasePath": "modules/ext.MyExtension",
-	 *   "remoteExtPath": "MyExtension/modules/ext.MyExtension"
 	 * }
 	 * ```
 	 *
@@ -5836,7 +5963,6 @@ class MainConfigSchema {
 	 * ```
 	 * $wgResourceModules['mediawiki.example'] = [
 	 *   'localBasePath' => "$IP/resources/src/mediawiki.example",
-	 *   'remoteBasePath' => "$wgResourceBasePath/resources/src/mediawiki.example",
 	 * ];
 	 * ```
 	 *
@@ -5881,7 +6007,6 @@ class MainConfigSchema {
 	 * ```
 	 * "ext.myExtension": {
 	 *     "localBasePath": "modules/ext.MyExtension",
-	 *     "remoteExtPath": "MyExtension/modules/ext.MyExtension",
 	 *     "packageFiles": [
 	 *       "index.js",
 	 *       "utils.js",
@@ -6009,8 +6134,7 @@ class MainConfigSchema {
 	 * disabled by a skin. To provide default styles that may be extended or replaced,
 	 * use `skinStyles['default']`.
 	 *
-	 * As with $wgResourceModules, always set the localBasePath and remoteBasePath
-	 * keys (or one of remoteExtPath/remoteSkinPath).
+	 * As with $wgResourceModules, always set the localBasePath set.
 	 *
 	 * **Example:**
 	 *
@@ -6018,7 +6142,6 @@ class MainConfigSchema {
 	 * $wgResourceModuleSkinStyles['foo'] = [
 	 *   'bar' => 'bar.css',
 	 *   'quux' => 'quux.css',
-	 *   'remoteSkinPath' => 'Foo/styles',
 	 *   'localBasePath' => __DIR__ . '/styles',
 	 * ];
 	 * ```
@@ -6045,9 +6168,14 @@ class MainConfigSchema {
 	];
 
 	/**
-	 * The default 'remoteBasePath' value for instances of MediaWiki\ResourceLoader\FileModule.
+	 * The public URL to MW_INSTALL_PATH for serving static files.
+	 *
+	 * Used by ResourceLoader when referencing image, CSS, or JavaScript files.
 	 *
 	 * Defaults to $wgScriptPath.
+	 *
+	 * @see \MediaWiki\ResourceLoader\ResourceLoader::__construct
+	 * @since 1.18
 	 */
 	public const ResourceBasePath = [
 		'default' => null,
@@ -6072,6 +6200,7 @@ class MainConfigSchema {
 	 *   - unversioned
 	 *
 	 * @see \MediaWiki\ResourceLoader\ResourceLoader::__construct
+	 * @see \MediaWiki\Actions\RawAction
 	 * @since 1.35
 	 */
 	public const ResourceLoaderMaxage = [
@@ -7047,11 +7176,11 @@ class MainConfigSchema {
 	 */
 	public const CentralIdLookupProviders = [
 		'default' => [
-			'local' => [
+			LocalIdLookup::PROVIDER_ID => [
 				'class' => LocalIdLookup::class,
 				'services' => [
 					'MainConfig',
-					'DBLoadBalancerFactory',
+					'ConnectionProvider',
 					'HideUserUtils',
 				]
 			]
@@ -7245,7 +7374,7 @@ class MainConfigSchema {
 				TemporaryPasswordPrimaryAuthenticationProvider::class => [
 					'class' => TemporaryPasswordPrimaryAuthenticationProvider::class,
 					'services' => [
-						'DBLoadBalancerFactory',
+						'ConnectionProvider',
 						'UserOptionsLookup',
 					],
 					'args' => [ [
@@ -7257,7 +7386,7 @@ class MainConfigSchema {
 				LocalPasswordPrimaryAuthenticationProvider::class => [
 					'class' => LocalPasswordPrimaryAuthenticationProvider::class,
 					'services' => [
-						'DBLoadBalancerFactory',
+						'ConnectionProvider',
 					],
 					'args' => [ [
 						// Last one should be authoritative, or else the user will get
@@ -7286,7 +7415,7 @@ class MainConfigSchema {
 				EmailNotificationSecondaryAuthenticationProvider::class => [
 					'class' => EmailNotificationSecondaryAuthenticationProvider::class,
 					'services' => [
-						'DBLoadBalancerFactory',
+						'ConnectionProvider',
 					],
 					'sort' => 200,
 				],
@@ -7329,6 +7458,14 @@ class MainConfigSchema {
 	 * MediaWiki currently takes the second option. This setting configures the
 	 * "X seconds".
 	 *
+	 * A rolling window can also be configured, where each time the user takes an action, that
+	 * resets the clock for that action. Setting the reauthentication time for an action to an array
+	 * like `[ X, Y ]` will allow the action if the user either reauthenticated within the last
+	 * X seconds, or if they previously took the action within the last X seconds and
+	 * reauthenticated in the last Y seconds. In other words, it gives the user an initial window
+	 * of X seconds, and restarts the clock every time they take the action again, but doesn't allow
+	 * the total time between reauthentications to exceed Y seconds.
+	 *
 	 * This allows for configuring different time frames for different
 	 * "operations". The operations used in MediaWiki core include:
 	 * - LinkAccounts
@@ -7351,27 +7488,7 @@ class MainConfigSchema {
 	public const ReauthenticateTime = [
 		'default' => [ 'default' => 3600, ],
 		'type' => 'map',
-		'additionalProperties' => [ 'type' => 'integer', ],
-	];
-
-	/**
-	 * Whether to allow security-sensitive operations when re-authentication is not possible.
-	 *
-	 * If AuthManager::canAuthenticateNow() is false (e.g. the current
-	 * SessionProvider is not able to change users, such as when OAuth is in use),
-	 * AuthManager::securitySensitiveOperationStatus() cannot sensibly return
-	 * SEC_REAUTH. Setting an operation true here will have it return SEC_OK in
-	 * that case, while setting it false will have it return SEC_FAIL.
-	 *
-	 * The key 'default' is used if a requested operation isn't defined in the array.
-	 *
-	 * @since 1.27
-	 * @see self::ReauthenticateTime
-	 */
-	public const AllowSecuritySensitiveOperationIfCannotReauthenticate = [
-		'default' => [ 'default' => true, ],
-		'type' => 'map',
-		'additionalProperties' => [ 'type' => 'boolean', ],
+		'additionalProperties' => [ 'type' => 'integer|list', ],
 	];
 
 	/**
@@ -7483,12 +7600,12 @@ class MainConfigSchema {
 			],
 			'bcrypt' => [
 				'class' => BcryptPassword::class,
-				'cost' => 9,
+				'cost' => 12,
 			],
 			'pbkdf2' => [
 				'class' => Pbkdf2PasswordUsingOpenSSL::class,
 				'algo' => 'sha512',
-				'cost' => '30000',
+				'cost' => '220000',
 				'length' => '64',
 			],
 			'argon2' => [
@@ -8125,6 +8242,7 @@ class MainConfigSchema {
 				'editmywatchlist' => true,
 				'createwithcontentmodel' => true,
 				'logout' => true,
+				'userrights-limited' => true,
 			],
 			'autoconfirmed' => [
 				'autoconfirmed' => true,
@@ -8295,6 +8413,9 @@ class MainConfigSchema {
 	 *
 	 * This allows users in the '*' group (i.e. any user) to remove themselves from
 	 * any group that they happen to be in.
+	 *
+	 * The user also needs the 'userrights-limited' right for these settings to
+	 * have an effect.
 	 */
 	public const GroupsAddToSelf = [
 		'default' => [],
@@ -8629,6 +8750,10 @@ class MainConfigSchema {
 	 * ```
 	 * $wgRemoveGroups['sysop'] = [ 'sysop', 'bot' ];
 	 * ```
+	 *
+	 * The user making the change also needs the 'userrights-limited' right for
+	 * these settings to have an effect. Users with the 'userrights' right can
+	 * add and remove all groups.
 	 */
 	public const AddGroups = [
 		'default' => [],
@@ -8913,7 +9038,7 @@ class MainConfigSchema {
 	/**
 	 * IP ranges that should be considered soft-blocked (anon-only, account
 	 * creation allowed). The intent is to use this to prevent anonymous edits from
-	 * shared resources such as Wikimedia Labs.
+	 * shared resources such as Wikimedia Cloud Services.
 	 *
 	 * @since 1.29
 	 */
@@ -9297,6 +9422,7 @@ class MainConfigSchema {
 			'blockusers' => [
 				'block' => true,
 				'blockemail' => true,
+				'deferredblock' => true,
 			],
 			'viewdeleted' => [
 				'browsearchive' => true,
@@ -9305,6 +9431,7 @@ class MainConfigSchema {
 			],
 			'viewrestrictedlogs' => [
 				'suppressionlog' => true,
+				'deferredblock' => true,
 			],
 			'delete' => [
 				'edit' => true,
@@ -9393,7 +9520,7 @@ class MainConfigSchema {
 				'sendemail'           => 'email',
 
 				'viewmywatchlist'     => 'watchlist-interaction',
-				'editviewmywatchlist' => 'watchlist-interaction',
+				'editmywatchlist'     => 'watchlist-interaction',
 
 				'editmycssjs'         => 'customization',
 				'editmyoptions'       => 'customization',
@@ -9441,7 +9568,7 @@ class MainConfigSchema {
 			'uploadeditmovefile'  => GrantsInfo::RISK_LOW,
 			'sendemail'           => GrantsInfo::RISK_SECURITY,
 			'viewmywatchlist'     => GrantsInfo::RISK_LOW,
-			'editviewmywatchlist' => GrantsInfo::RISK_LOW,
+			'editmywatchlist'     => GrantsInfo::RISK_LOW,
 			'editmycssjs'         => GrantsInfo::RISK_SECURITY,
 			'editmyoptions'       => GrantsInfo::RISK_SECURITY,
 			'editinterface'       => GrantsInfo::RISK_VANDALISM,
@@ -9458,6 +9585,7 @@ class MainConfigSchema {
 			'import'              => GrantsInfo::RISK_SECURITY,
 			'highvolume'          => GrantsInfo::RISK_LOW,
 			'privateinfo'         => GrantsInfo::RISK_LOW,
+			'managesessions'      => GrantsInfo::RISK_LOW,
 		],
 		'type' => 'map',
 	];
@@ -9529,7 +9657,7 @@ class MainConfigSchema {
 	];
 
 	/**
-	 * RSA private key for verifying JWTs, as a PEM string.
+	 * RSA public key for verifying JWTs, as a PEM string.
 	 * Experimental, will probably be replaced by something more flexible.
 	 * @since 1.45
 	 * @see RsaJwtCodec
@@ -9899,6 +10027,91 @@ class MainConfigSchema {
 		'default' => true,
 	];
 
+	/**
+	 * Enable Device Bound Session Credentials (DBSC) support: the registration
+	 * and refresh REST endpoints under /dbsc/v0/.
+	 *
+	 * Experimental: the specification is a draft and this is not ready for
+	 * third-party use.
+	 *
+	 * @since 1.48
+	 */
+	public const DeviceBoundSessions = [
+		'default' => false,
+		'type' => 'boolean',
+	];
+
+	/**
+	 * Restrict DBSC to measurement: offer registration once per session, log
+	 * whether the browser could complete it, then refuse. No binding is
+	 * stored and the refresh endpoint stays disabled. Turn this off only when
+	 * enforcing device binding for real.
+	 *
+	 * @since 1.48
+	 */
+	public const DeviceBoundSessionsReportOnly = [
+		'default' => true,
+		'type' => 'boolean',
+	];
+
+	/**
+	 * Name of the device-bound credential cookie set alongside the session
+	 * cookie for DBSC-registered sessions.
+	 *
+	 * @since 1.48
+	 */
+	public const DeviceBoundSessionCookieName = [
+		'default' => '__Host-dbsc',
+		'type' => 'string',
+	];
+
+	/**
+	 * Max-Age of the device-bound credential cookie, in seconds. Must be less
+	 * than $wgDeviceBoundSessionChallengeTTL.
+	 *
+	 * @since 1.48
+	 */
+	public const DeviceBoundSessionCredentialTTL = [
+		'default' => 600,
+		'type' => 'integer',
+	];
+
+	/**
+	 * Lifetime of DBSC signing challenges, in seconds. Must exceed
+	 * $wgDeviceBoundSessionCredentialTTL so a challenge cached just before the
+	 * bound cookie expires is still redeemable (enforced by the protocol
+	 * library).
+	 *
+	 * @since 1.48
+	 */
+	public const DeviceBoundSessionChallengeTTL = [
+		'default' => 900,
+		'type' => 'integer',
+	];
+
+	/**
+	 * Hard lifetime of a device binding, in seconds. After this the user agent
+	 * must register again.
+	 *
+	 * @since 1.48
+	 */
+	public const DeviceBoundSessionBindingTTL = [
+		'default' => 2592000,
+		'type' => 'integer',
+	];
+
+	/**
+	 * Extra path prefixes excluded from the DBSC session scope, in addition to
+	 * the script and resource paths, which are excluded automatically.
+	 * Requests in scope are suspended while a credential is refreshed.
+	 *
+	 * @since 1.48
+	 */
+	public const DeviceBoundSessionScopeExcludes = [
+		'default' => [],
+		'type' => 'list',
+	];
+
 	// endregion -- end of cookie settings
 
 	/***************************************************************************/
@@ -10252,31 +10465,6 @@ class MainConfigSchema {
 	];
 
 	/**
-	 * Destination of statsd metrics.
-	 *
-	 * A host or host:port of a statsd server. Port defaults to 8125.
-	 *
-	 * If not set, statsd metrics will not be collected.
-	 *
-	 * @see MediaWiki::emitBufferedStats()
-	 * @since 1.25
-	 */
-	public const StatsdServer = [
-		'default' => false,
-	];
-
-	/**
-	 * Prefix for metric names sent to $wgStatsdServer.
-	 *
-	 * @see \MediaWiki\MediaWikiServices::getInstance()->getStatsdDataFactory
-	 * @see \Wikimedia\Stats\BufferingStatsdDataFactory
-	 * @since 1.25
-	 */
-	public const StatsdMetricPrefix = [
-		'default' => 'MediaWiki',
-	];
-
-	/**
 	 * Stats output target URI e.g. udp://127.0.0.1:8125
 	 *
 	 * If null, metrics will not be sent.
@@ -10355,15 +10543,6 @@ class MainConfigSchema {
 	 * Allow running of QUnit tests via [[Special:JavaScriptTest]].
 	 */
 	public const EnableJavaScriptTest = [
-		'default' => false,
-	];
-
-	/**
-	 * Overwrite the caching key prefix with custom value.
-	 *
-	 * @since 1.19
-	 */
-	public const CachePrefix = [
 		'default' => false,
 	];
 
@@ -10572,6 +10751,8 @@ class MainConfigSchema {
 	 *    Default: 10,000.
 	 *  - expiry: The cache expiry time in seconds.
 	 *    Default: 3600 (1 hour).
+	 *  - skipRedirects: If true, do not include redirects in the sitemap.
+	 *    Default: false.
 	 *
 	 * @see https://www.sitemaps.org/protocol.html
 	 * @see \MediaWiki\Rest\Handler\SitemapHandlerBase
@@ -10585,6 +10766,7 @@ class MainConfigSchema {
 			'sitemapsPerIndex' => [ 'type' => 'int' ],
 			'pagesPerSitemap' => [ 'type' => 'int' ],
 			'expiry' => [ 'type' => 'int' ],
+			'skipRedirects' => [ 'type' => 'bool' ],
 		]
 	];
 
@@ -11280,7 +11462,7 @@ class MainConfigSchema {
 	 * @since 1.46
 	 */
 	public const EnableWatchlistLabels = [
-		'default' => false,
+		'default' => true,
 		'type' => 'boolean',
 	];
 
@@ -11938,7 +12120,19 @@ class MainConfigSchema {
 				],
 			],
 			'clearUserWatchlist' => ClearUserWatchlistJob::class,
-			'watchlistExpiry' => WatchlistExpiryJob::class,
+			'materializeDeferredBlock' => [
+				'class' => MaterializeDeferredBlockJob::class,
+				'services' => [
+					'DatabaseBlockStore',
+					'DeferredBlockMaterializer',
+				],
+				'needsPage' => false,
+			],
+			'watchlistExpiry' => [
+				'class' => WatchlistExpiryJob::class,
+				// tell the JobFactory not to include the $page parameter in the constructor call
+				'needsPage' => false
+			],
 			'cdnPurge' => CdnPurgeJob::class,
 			'userGroupExpiry' => UserGroupExpiryJob::class,
 			'clearWatchlistNotifications' => ClearWatchlistNotificationsJob::class,
@@ -11946,17 +12140,6 @@ class MainConfigSchema {
 			'revertedTagUpdate' => RevertedTagUpdateJob::class,
 			'null' => NullJob::class,
 			'userEditCountInit' => UserEditCountInitJob::class,
-			'parsoidCachePrewarm' => [
-				'class' => ParsoidCachePrewarmJob::class,
-				'services' => [
-					'ParserOutputAccess',
-					'PageStore',
-					'RevisionLookup',
-					'ParsoidSiteConfig',
-				],
-				// tell the JobFactory not to include the $page parameter in the constructor call
-				'needsPage' => false
-			],
 			'renameUserTable' => [
 				'class' => RenameUserTableJob::class,
 				'services' => [
@@ -12202,6 +12385,7 @@ class MainConfigSchema {
 		'default' => [
 			'',
 			'block',
+			'deferredblock',
 			'protect',
 			'rights',
 			'delete',
@@ -12228,7 +12412,10 @@ class MainConfigSchema {
 	 * Format: logtype => permissiontype
 	 */
 	public const LogRestrictions = [
-		'default' => [ 'suppress' => 'suppressionlog', ],
+		'default' => [
+			'suppress' => 'suppressionlog',
+			'deferredblock' => 'deferredblock',
+		],
 		'type' => 'map',
 	];
 
@@ -12327,7 +12514,7 @@ class MainConfigSchema {
 	 * The same as above, but here values are class names or ObjectFactory specifications,
 	 * not messages. The specification must resolve to a LogFormatter subclass,
 	 * and will receive the LogEntry object as its first constructor argument.
-	 * The type can be specified as '*' (e.g. 'block/*') to handle all types.
+	 * The type can be specified as '*' (e.g. `block/*`) to handle all types.
 	 *
 	 * @see \MediaWiki\Logging\LogPage::actionText
 	 * @see \MediaWiki\Logging\LogFormatter
@@ -12357,6 +12544,34 @@ class MainConfigSchema {
 			],
 			'contentmodel/change' => ContentModelLogFormatter::class,
 			'contentmodel/new' => ContentModelLogFormatter::class,
+			'deferredblock/block' => [
+				'class' => BlockLogFormatter::class,
+				'services' => [
+					'TitleParser',
+					'NamespaceInfo',
+				]
+			],
+			'deferredblock/materialize' => [
+				'class' => BlockLogFormatter::class,
+				'services' => [
+					'TitleParser',
+					'NamespaceInfo',
+				]
+			],
+			'deferredblock/reblock' => [
+				'class' => BlockLogFormatter::class,
+				'services' => [
+					'TitleParser',
+					'NamespaceInfo',
+				]
+			],
+			'deferredblock/unblock' => [
+				'class' => BlockLogFormatter::class,
+				'services' => [
+					'TitleParser',
+					'NamespaceInfo',
+				]
+			],
 			'delete/delete' => DeleteLogFormatter::class,
 			'delete/delete_redir' => DeleteLogFormatter::class,
 			'delete/delete_redir2' => DeleteLogFormatter::class,
@@ -12439,6 +12654,13 @@ class MainConfigSchema {
 			],
 			'suppress/delete' => DeleteLogFormatter::class,
 			'suppress/event' => DeleteLogFormatter::class,
+			'suppress/materialize' => [
+				'class' => BlockLogFormatter::class,
+				'services' => [
+					'TitleParser',
+					'NamespaceInfo',
+				]
+			],
 			'suppress/reblock' => [
 				'class' => BlockLogFormatter::class,
 				'services' => [
@@ -12447,6 +12669,13 @@ class MainConfigSchema {
 				]
 			],
 			'suppress/revision' => DeleteLogFormatter::class,
+			'suppress/unblock' => [
+				'class' => BlockLogFormatter::class,
+				'services' => [
+					'TitleParser',
+					'NamespaceInfo',
+				]
+			],
 			'tag/update' => TagLogFormatter::class,
 			'upload/overwrite' => UploadLogFormatter::class,
 			'upload/revert' => UploadLogFormatter::class,
@@ -12474,6 +12703,12 @@ class MainConfigSchema {
 			'contentmodel' => [
 				'change' => [ 'change' ],
 				'new' => [ 'new' ],
+			],
+			'deferredblock' => [
+				'block' => [ 'block' ],
+				'reblock' => [ 'reblock' ],
+				'unblock' => [ 'unblock' ],
+				'materialize' => [ 'materialize' ],
 			],
 			'delete' => [
 				'delete' => [ 'delete' ],
@@ -12518,6 +12753,8 @@ class MainConfigSchema {
 				'delete' => [ 'delete' ],
 				'block' => [ 'block' ],
 				'reblock' => [ 'reblock' ],
+				'unblock' => [ 'unblock' ],
+				'materialize' => [ 'materialize' ],
 			],
 			'upload' => [
 				'upload' => [ 'upload' ],
@@ -12533,6 +12770,20 @@ class MainConfigSchema {
 	 */
 	public const NewUserLog = [
 		'default' => true,
+	];
+
+	/**
+	 * Whether newly created accounts should watch their own user page and
+	 * user talk page.
+	 *
+	 * This applies to both regular and automatic account creation.
+	 * Temporary accounts never watch their user page.
+	 *
+	 * @since 1.48
+	 */
+	public const WatchUserPageOnAccountCreation = [
+		'default' => true,
+		'type' => 'boolean',
 	];
 
 	/**
@@ -12844,11 +13095,15 @@ class MainConfigSchema {
 
 	/**
 	 * Maximum amount of DB lag on a majority of DB replica DBs to tolerate
-	 * before forcing bots to retry any write requests via API errors.
+	 * before forcing bots to retry their write requests later, via an API error.
 	 *
 	 * This should be lower than the 'max lag' value in $wgLBFactoryConf.
+	 *
+	 * @see MediaWiki\Api\ApiMain::checkBotReadOnly
+	 * @see Wikimedia\Rdbms\ServerInfo::getServerMaxLag
 	 */
 	public const APIMaxLagThreshold = [
+		// FIXME: This is not lower than the default 'max lag', which is 6.
 		'default' => 7,
 	];
 
@@ -12952,58 +13207,96 @@ class MainConfigSchema {
 	];
 
 	/**
-	 * A list of OpenAPI specs to be made available for exploration on the REST sandbox.
+	 * The absolute base URL of the local REST API entry point on the test server.
 	 *
-	 * This is an associative array, arbitrary spec IDs to spec descriptions.
-	 * Each spec description is an array with the following keys:
-	 * - url: the URL that will return the OpenAPI spec.
-	 * - name: the name of the API, to be shown on the REST sandbox.
-	 *   Ignored if msg is given.
-	 * - msg: a message key for the name of the API, to be shown on the REST sandbox.
-	 * - file: optional module definition file name. If supplied, information therein is used for
-	 *   name and/or url. Info supplied directly in config (via url/name/msg) takes precedence.
+	 * When set (e.g., 'https://test.wikipedia.org/w/rest.php'), the REST Sandbox
+	 * will display this sandbox server as an option for testing calls.
 	 *
-	 * @unstable Introduced in 1.43. We may want to rename or change this to
-	 * accommodate the need to list external APIs in a central discovery
-	 * document.
+	 * @since 1.47
 	 */
-	public const RestSandboxSpecs = [
-		'default' => [],
-		'type' => 'map',
-		'additionalProperties' => [
-			'type' => 'object',
-			'properties' => [
-				'url' => [ 'type' => 'string', 'format' => 'url' ],
-				'name' => [ 'type' => 'string' ],
-				'file' => [ 'type' => 'string' ],
-				'msg' => [ 'type' => 'string', 'description' => 'a message key' ]
-			],
-		]
+	public const RestLocalModuleTestBaseUrl = [
+		'default' => null,
+		'type' => '?string',
 	];
 
 	/**
-	 * A list of REST modules, by module id, and the desired behavior mode for each.
+	 * Reusable schema for structures that represent a module override.
 	 *
-	 * By default, behavior modes are determined by a module's audience designation (ex. "beta").
-	 * This variable allows assigning a different behavior mode.
+	 * See RestModuleOverrides for possible overrides. That information needs to
+	 * be on a public constant, so it gets reproduced in the JSON schema.
+	 */
+	private const REST_MODULE_OVERRIDE_TYPE = [
+		'type' => 'object',
+		'properties' => [
+			'availability' => [
+				'type' => 'string',
+				'enum' => ModuleAvailability::VALUES,
+			],
+			'groups' => [
+				'type' => 'list',
+				'items' => [ 'type' => 'string' ]
+			],
+		],
+	];
+
+	/**
+	 * Overrides by REST modules.
+	 * See RestAudienceOverrides for details of what can be overwritten.
+	 * Note that RestModuleOverrides takes precedence over RestAudienceOverrides.
 	 *
-	 * Each override is an array with a "mode" key indicating the desired behavior, as well as
-	 * any additional information used in applying that mode. For example, the "published" mode
-	 * allows an optional "group" key, indicating the group the module should belong to.
-	 *
+	 * @see RestAudienceOverrides
 	 * @unstable Introduced in 1.47. We may adjust this as we refine the available overrides.
 	 */
 	public const RestModuleOverrides = [
 		'default' => [],
 		'type' => 'map',
 		'mergeStrategy' => 'array_replace_recursive',
-		'additionalProperties' => [
-			'type' => 'object',
-			'properties' => [
-				'mode' => [ 'type' => 'string' ],
-			],
-			'required' => [ 'mode' ],
-		]
+		'additionalProperties' => self::REST_MODULE_OVERRIDE_TYPE,
+	];
+
+	/**
+	 * Overrides by REST audience designation.
+	 * Note that RestModuleOverrides takes precedence over RestAudienceOverrides.
+	 *
+	 * The proeprties that can be overwritten are "availability" and "groups".
+	 *
+	 * availability: determines if the module is disabled, hidden,
+	 * discoverable, or published (see ModuleAvailability).
+	 * Invalid availability values are ignored, falling back to
+	 * RestAudienceOverrides and then the defaults defined per
+	 * audience designation in ModuleAvailability::getModuleAvailability()
+	 *
+	 * If not overwritten here or in RestModuleOverrides, a module's
+	 * availability is based on its audience designation, see
+	 * ModuleAvailability::getModuleAvailability().
+	 * The default mapping of audience to availability is:
+	 *   - "public" => "published"
+	 *   - "internal" => "hidden"
+	 *   - "beta" => "disabled"
+	 *   - "" => "published"
+	 *
+	 * groups: a list of groups (strings) associated with the module in the
+	 * discovery document.  Well-known groups are "preferred", "internal", "beta",
+	 * "default", and "deprecated" (see AudienceDesignation::getDefaultGroups).
+	 * A module's default groups, if not overitten here or in
+	 * RestModuleOverrides, are based on the modules's audience:
+	 *   - "public" => [ 'preferred' ],
+	 *   - "internal" => [ 'internal' ],
+	 *   - "beta" => [ 'beta' ],
+	 *   - "" => [ 'default' ],
+	 *
+	 * However, disabled and hidden modules have no groups assigned,
+	 * and deprecated modules get the 'deprecated' group added.
+	 *
+	 * @see RestModuleOverrides
+	 * @unstable Introduced in 1.48. We may adjust this as we refine the available overrides.
+	 */
+	public const RestAudienceOverrides = [
+		'default' => [],
+		'type' => 'map',
+		'mergeStrategy' => 'array_replace_recursive',
+		'additionalProperties' => self::REST_MODULE_OVERRIDE_TYPE,
+		'propertyNames' => [ 'enum' => AudienceDesignation::VALUES ],
 	];
 
 	/**
@@ -13011,6 +13304,7 @@ class MainConfigSchema {
 	 *
 	 * "External" modules are implemented outside MediaWiki and its extensions.
 	 * Listing them here allows them to appear in /discovery and the REST Sandbox.
+	 * As for local modules, the audience designation is taken from the module id.
 	 *
 	 * @unstable Introduced in 1.47. We may adjust this as we refine this functionality.
 	 */
@@ -13037,6 +13331,19 @@ class MainConfigSchema {
 			],
 			'required' => [ 'info', 'base', 'spec' ],
 		]
+	];
+
+	/**
+	 * URL to use for the OpenAPI termsOfService field in the REST API.
+	 *
+	 * Defaults to null, which means the termsOfService field is omitted.
+	 *
+	 * @see \MediaWiki\Rest\Handler\DiscoveryHandler
+	 * @since 1.47
+	 */
+	public const RestTermsOfServiceUrl = [
+		'default' => null,
+		'type' => '?string',
 	];
 
 	// endregion -- End AJAX and API
@@ -13234,6 +13541,26 @@ class MainConfigSchema {
 	];
 
 	/**
+	 * Contact URL and/or email address in the User-Agent header of outgoing HTTP requests
+	 *
+	 * This defaults to $wgCanonicalServer and is placed in parentheses after
+	 * `MediaWiki/{MW_VERSION}` in the default user agent string for all outgoing HTTP
+	 * requests, including via HttpRequestFactory, ForeignAPIRepo, and MultiHttpClient.
+	 *
+	 * If you operate an intranet wiki, or a wiki farm with many different domain, it is
+	 * recommended to override this and set a fixed public homepage or email address instead.
+	 *
+	 * @since 1.47 (also backported to 1.43.10, 1.45.5, 1.46.1)
+	 * @see $wgEmergencyContact
+	 * @see MediaWiki\Http\HttpRequestFactory::getUserAgent
+	 * @see https://www.mediawiki.org/wiki/InstantCommons#User-Agent_Policy
+	 */
+	public const HTTPUserAgentContact = [
+		'default' => false,
+		'type' => 'string|false',
+	];
+
+	/**
 	 * Timeout for Asynchronous (background) HTTP requests, in seconds.
 	 */
 	public const AsyncHTTPTimeout = [
@@ -13361,58 +13688,6 @@ class MainConfigSchema {
 	 */
 	public const RedirectOnLogin = [
 		'default' => null,
-	];
-
-	/**
-	 * Global configuration variable for Virtual REST Services.
-	 *
-	 * Use the 'path' key to define automatically mounted services. The value for this
-	 * key is a map of path prefixes to service configuration. The latter is an array of:
-	 *   - class : the fully qualified class name
-	 *   - options : map of arguments to the class constructor
-	 * Such services will be available to handle queries under their path from the VRS
-	 * singleton, e.g. MediaWikiServices::getInstance()->getVirtualRESTServiceClient();
-	 *
-	 * Auto-mounting example for Parsoid:
-	 *
-	 * $wgVirtualRestConfig['paths']['/parsoid/'] = [
-	 *     'class' => ParsoidVirtualRESTService::class,
-	 *     'options' => [
-	 *         'url' => 'http://localhost:8000',
-	 *         'prefix' => 'enwiki',
-	 *         'domain' => 'en.wikipedia.org'
-	 *     ]
-	 * ];
-	 *
-	 * Parameters for different services can also be declared inside the 'modules' value,
-	 * which is to be treated as an associative array. The parameters in 'global' will be
-	 * merged with service-specific ones. The result will then be passed to
-	 * VirtualRESTService::__construct() in the module.
-	 *
-	 * Example config for Parsoid:
-	 *
-	 *   $wgVirtualRestConfig['modules']['parsoid'] = [
-	 *     'url' => 'http://localhost:8000',
-	 *     'prefix' => 'enwiki',
-	 *     'domain' => 'en.wikipedia.org',
-	 *   ];
-	 *
-	 * @since 1.25
-	 */
-	public const VirtualRestConfig = [
-		'default' => [
-			'paths' => [],
-			'modules' => [],
-			'global' => [
-				# Timeout in seconds
-				'timeout' => 360,
-				# 'domain' is set to $wgCanonicalServer in Setup.php
-				'forwardCookies' => false,
-				'HTTPProxy' => null
-			]
-		],
-		'mergeStrategy' => 'array_plus_2d',
-		'type' => 'map',
 	];
 
 	/**
@@ -13625,24 +13900,13 @@ class MainConfigSchema {
 	 *     ],
 	 *   ],
 	 * ];
-	 * @encdode
+	 * @endcode
 	 *
 	 * @since 1.44
 	 */
 	public const FeatureShutdown = [
 		'default' => [],
 		'type' => 'list',
-	];
-
-	/**
-	 * Whether Article should clone the ParserOutput before postprocessing.
-	 *
-	 * @unstable Temporary feature flag, T410923
-	 * @since 1.45
-	 */
-	public const CloneArticleParserOutput = [
-		'default' => true,
-		'type' => 'boolean',
 	];
 
 	/**
@@ -13703,6 +13967,73 @@ class MainConfigSchema {
 	public const ReturnExperimentalPFragmentTypes = [
 		'default' => [],
 		'type' => 'list'
+	];
+
+	/**
+	 * Force Parsoid/legacy parser use for links updates
+	 *
+	 * This covers every parse whose output updates the links tables and
+	 * other derived page metadata (page properties, categories, search
+	 * index): the canonical rendering done on edit, null edit, purge with
+	 * forcelinkupdate and other secondary data updates, RefreshLinksJob,
+	 * CategoryMembershipChangeJob, and ContentHandler::getParserOutputForIndexing().
+	 *
+	 * When null, this follows the default canonical ParserOptions.
+	 * If set to true, will force Parsoid use for these parses, and
+	 * if set to false will force legacy parser use for these parses,
+	 * independent of the default canonical ParserOptions used elsewhere
+	 * in MediaWiki.
+	 *
+	 * A separate config will allow overriding the default parser for messages
+	 * and articles.
+	 *
+	 * @unstable Temporary flag, likely to be replaced by a single config in ParserOptions
+	 * @since 1.47
+	 */
+	public const UseParsoidLinksUpdate = [
+		'default' => null,
+		'type' => '?boolean'
+	];
+
+	/**
+	 * Force Parsoid/legacy parser use for message wikitext
+	 *
+	 * When null, this follows the default canonical ParserOptions.
+	 * If set to true, will force Parsoid use for message wikitext, and
+	 * if set to false will force legacy parser use for message wikitext,
+	 * independent of the default canonical ParserOptions used elsewhere
+	 * in MediaWiki.
+	 *
+	 * A separate config will control Parsoid use for articles and link updates
+	 *
+	 * @unstable Temporary flag, likely to be replaced by a single config in ParserOptions
+	 * @experimental Using Parsoid for messages still very much experimental and untested
+	 * @since 1.47
+	 */
+	public const UseParsoidMessages = [
+		'default' => false,
+		'type' => '?boolean'
+	];
+
+	/**
+	 * Set Parsoid as the default wikitext parser
+	 *
+	 * A separate config controls Parsoid use for messages and link updates
+	 *
+	 * @since 1.47
+	 */
+	public const UseParsoidParser = [
+		'default' => true,
+		'type' => 'boolean'
+	];
+
+	/**
+	 * Configuration setting on which sitelookup to use.
+	 * @since 1.47
+	 */
+	public const SiteLookup = [
+		'default' => [],
+		'type' => 'map'
 	];
 
 	// endregion -- End Miscellaneous

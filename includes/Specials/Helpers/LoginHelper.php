@@ -129,9 +129,7 @@ class LoginHelper extends ContextSource {
 	 * @return string 'page' or 'popup'
 	 */
 	public function getDisplayMode(): string {
-		if ( $this->displayMode === null ) {
-			$this->displayMode = $this->computeDisplayMode();
-		}
+		$this->displayMode ??= $this->computeDisplayMode();
 		return $this->displayMode;
 	}
 
@@ -186,6 +184,7 @@ class LoginHelper extends ContextSource {
 	public function getPreservedParams( array $options ): array {
 		$request = $options['request'] ?? $this->getRequest();
 		$params = ( $options['params'] ?? [] ) + [
+			'showlogin' => $request->getVal( 'showlogin' ),
 			'uselang' => $request->getVal( 'uselang' ),
 			'variant' => $request->getVal( 'variant' ),
 			'display' => $request->getVal( 'display' ),

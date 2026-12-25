@@ -11,9 +11,9 @@ namespace MediaWiki\Tests\Api;
  * @author Neil Kandalgaonkar <neilk@wikimedia.org>
  */
 
-use Exception;
 use Imagick;
 use ImagickPixel;
+use LogicException;
 use MediaWiki\Shell\Shell;
 use SimpleXMLElement;
 use UnexpectedValueException;
@@ -65,8 +65,6 @@ class RandomImageGenerator {
 	 * Figure out how we write images. This is a factor of both format and the local system
 	 *
 	 * @param string $format (a typical extension like 'svg', 'jpg', etc.)
-	 *
-	 * @throws Exception
 	 */
 	private function getImageWriteMethod( string $format ): callable {
 		global $wgUseImageMagick, $wgImageMagickConvertCommand;
@@ -84,7 +82,7 @@ class RandomImageGenerator {
 				return $this->writeImageWithCommandLine( ... );
 			}
 		}
-		throw new Exception( "RandomImageGenerator: could not find a suitable "
+		throw new LogicException( "RandomImageGenerator: could not find a suitable "
 			. "method to write images in '$format' format" );
 	}
 
@@ -124,7 +122,9 @@ class RandomImageGenerator {
 	 * Based on image specification, write a very simple SVG file to disk.
 	 * Ignores the background spec because transparency is cool. :)
 	 *
-	 * @throws Exception
+	 * @param array $spec
+	 * @param string $format @phan-unused-param Used in fixed callback signature
+	 * @param string $filename
 	 */
 	private function writeSvg( array $spec, string $format, string $filename ): void {
 		$svg = new SimpleXmlElement( '<svg/>' );
@@ -144,6 +144,10 @@ class RandomImageGenerator {
 
 	/**
 	 * Based on an image specification, write such an image to disk, using Imagick PHP extension
+	 *
+	 * @param array $spec
+	 * @param string $format
+	 * @param string $filename
 	 */
 	private function writeImageWithApi( array $spec, string $format, string $filename ): void {
 		$image = new Imagick();
@@ -161,6 +165,10 @@ class RandomImageGenerator {
 	 *      -draw 'fill rgb(12,34,56)   polygon 41,39 44,57 50,57 41,39' \
 	 *   -draw 'fill rgb(99,123,231) circle 59,39 56,57' \
 	 *   -draw 'fill rgb(240,12,32)  circle 50,21 50,3'  filename.png
+	 *
+	 * @param array $spec
+	 * @param string $format @phan-unused-param Used in fixed callback signature
+	 * @param string $filename
 	 */
 	private function writeImageWithCommandLine( array $spec, string $format, string $filename ): void {
 		global $wgImageMagickConvertCommand;

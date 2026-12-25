@@ -94,6 +94,20 @@ class OldChangesListTest extends MediaWikiLangTestCase {
 		);
 	}
 
+	public function testRecentChangesLine_CategorizationDiffHistLinks() {
+		$pageId = $this->insertPage( 'Help:Testpage' )['id'];
+		$recentChange = $this->testRecentChangesHelper->makeCategorizationRecentChange(
+			$this->getMutableTestUser()->getUser(), 'Category:Foo', $pageId, 5, 191, '20131103212153'
+		);
+
+		$line = $this->getOldChangesList()->recentChangesLine( $recentChange, false, 1 );
+
+		// The links are about the page added to the category, not the category (T420216)
+		$this->assertStringContainsString( "title=Help:Testpage&amp;curid=$pageId&amp;diff=5&amp;oldid=191", $line );
+		$this->assertStringContainsString( "title=Help:Testpage&amp;curid=$pageId&amp;action=history", $line );
+		$this->assertStringNotContainsString( 'title=Category:Foo&amp;curid', $line );
+	}
+
 	public function testRecentChangesLine_Flags() {
 		$oldChangesList = $this->getOldChangesList();
 		$recentChange = $this->getNewBotEditChange();
@@ -148,6 +162,11 @@ class OldChangesListTest extends MediaWikiLangTestCase {
 
 		$line = $oldChangesList->recentChangesLine( $recentChange, false, 1 );
 		$this->assertMatchesRegularExpression( "/(number-of-watching-users-for-recent-changes: 100)/", $line );
+		$this->assertStringContainsString(
+			'<abbr class="mw-changeslist-watching-users" title="(rc-watching-users-tooltip: 100)">' .
+				'(number-of-watching-users-for-recent-changes: 100)</abbr>',
+			$line
+		);
 	}
 
 	public function testRecentChangesLine_watchlistCssClass() {

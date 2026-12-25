@@ -7,6 +7,7 @@ use MediaWiki\HookContainer\StaticHookRegistry;
 use MediaWiki\Language\Language;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Message\Message;
+use MediaWiki\Message\TextFormatter;
 use MediaWiki\ParamValidator\TypeDef\ArrayDef;
 use MediaWiki\Permissions\SimpleAuthority;
 use MediaWiki\Registration\ExtensionRegistry;
@@ -14,18 +15,17 @@ use MediaWiki\Request\WebRequest;
 use MediaWiki\Rest\CorsUtils;
 use MediaWiki\Rest\EntryPoint;
 use MediaWiki\Rest\Handler;
+use MediaWiki\Rest\JsonLocalizer;
 use MediaWiki\Rest\Module\AudienceDesignation;
 use MediaWiki\Rest\Module\ModuleManager;
 use MediaWiki\Rest\PathTemplateMatcher\PathMatcher;
 use MediaWiki\Rest\RequestData;
-use MediaWiki\Rest\ResponseFactory;
 use MediaWiki\Rest\Router;
 use MediaWiki\Rest\Validator\Validator;
 use MediaWiki\Session\Session;
-use MediaWiki\Tests\Unit\DummyServicesTrait;
 use MediaWiki\Title\Title;
 use MediaWiki\User\UserIdentityValue;
-use Wikimedia\Message\MessageValue;
+use Wikimedia\Message\MessageSpecifier;
 use Wikimedia\ObjectCache\EmptyBagOStuff;
 use Wikimedia\ParamValidator\ParamValidator;
 use Wikimedia\Stats\StatsFactory;
@@ -41,7 +41,6 @@ use Wikimedia\TestingAccessWrapper;
  * @group Database
  */
 class RestStructureTest extends MediaWikiIntegrationTestCase {
-	use DummyServicesTrait;
 	use JsonSchemaAssertionTrait;
 
 	private const SPEC_FILES = [
@@ -59,8 +58,14 @@ class RestStructureTest extends MediaWikiIntegrationTestCase {
 		'https://www.mediawiki.org/schema/mwapi-1.1#' =>
 			MW_INSTALL_PATH . '/docs/rest/mwapi-1.1.json',
 
+		'https://www.mediawiki.org/schema/mwapi-1.2#' =>
+			MW_INSTALL_PATH . '/docs/rest/mwapi-1.2.json',
+
 		'https://www.mediawiki.org/schema/discovery-1.0#' =>
 			MW_INSTALL_PATH . '/docs/rest/discovery-1.0.json',
+
+		'https://www.mediawiki.org/schema/discovery-1.1#' =>
+			MW_INSTALL_PATH . '/docs/rest/discovery-1.1.json',
 	];
 
 	/** @var ?Router */
@@ -122,14 +127,16 @@ class RestStructureTest extends MediaWikiIntegrationTestCase {
 			$context->method( 'getAuthority' )->willReturn( $authority );
 			$context->method( 'getRequest' )->willReturn( $request );
 
-			$responseFactory = $this->createNoOpMock( ResponseFactory::class, [ 'getFormattedMessage', 'getLangCodes' ] );
-			$responseFactory->method( 'getFormattedMessage' )->willReturn( '' );
-			$responseFactory->method( 'getLangCodes' )->willReturn( [ 'en' ] );
-
 			$cors = $this->createNoOpMock( CorsUtils::class );
 
+			$formatters = [ $this->getDummyTextFormatter( true ) ];
 			$this->router = EntryPoint::createRouter(
-				$this->getServiceContainer(), $context, new RequestData(), $responseFactory, $cors
+				$this->getServiceContainer(),
+				$context,
+				new RequestData(),
+				$formatters,
+				false,
+				$cors
 			);
 		}
 		return $this->router;
@@ -321,7 +328,7 @@ class RestStructureTest extends MediaWikiIntegrationTestCase {
 
 		$description = $settings[Handler::PARAM_DESCRIPTION] ?? null;
 		if ( $description && !is_string( $description ) ) {
-			$this->assertInstanceOf( MessageValue::class, $description );
+			$this->assertInstanceOf( MessageSpecifier::class, $description );
 			$this->assertTrue(
 				wfMessage( $description->getKey() )->exists(),
 				'Message key of parameter description should exit: '
@@ -358,12 +365,18 @@ class RestStructureTest extends MediaWikiIntegrationTestCase {
 			new ServiceOptions( ModuleManager::CONSTRUCTOR_OPTIONS, $conf ),
 			ExtensionRegistry::getInstance()->getAttribute( 'RestModuleFiles' ),
 			$services->getLocalServerObjectCache(),
-			new ResponseFactory( [] ),
+			new JsonLocalizer( new TextFormatter( 'qqx' ) ),
 		);
 		$files = $moduleManager->getRouteFiles();
 		$files += $moduleManager->getDisabledRouteFiles();
+		$seen = [];
 
 		foreach ( $files as $file ) {
+			if ( isset( $seen[$file] ) ) {
+				continue;
+			}
+			$seen[$file] = true;
+
 			$moduleSpec = self::loadJsonData( $file );
 			if ( !isset( $moduleSpec->mwapi ) ) {
 				// old-school flat route file, skip
@@ -386,27 +399,68 @@ class RestStructureTest extends MediaWikiIntegrationTestCase {
 
 		$this->assertMatchesJsonSchema( $schemaFile, $moduleSpec, self::SPEC_FILES );
 
+		// Modules defined by a module definition file always have an audience designation.
 		$ad = AudienceDesignation::fromModuleId( $moduleSpec->moduleId );
 		$this->assertNotNull( $ad );
+		$this->assertNotSame( AudienceDesignation::NONE, $ad );
 
 		$adStrings = [];
 		foreach ( AudienceDesignation::cases() as $case ) {
-			$adStrings[] = '-' . $case->value;
+			if ( $case !== AudienceDesignation::NONE ) {
+				$adStrings[] = '-' . $case->value;
+			}
 		}
 		$adStrings = implode( '|', $adStrings );
 		$versionRegex = '!^[0-9]+\.[0-9]+\.[0-9]+(?:' . $adStrings . ')?(?:[0-9]+)?$!';
 		$this->assertMatchesRegularExpression( $versionRegex, $moduleSpec->info->version );
+
+		// JsonLocalizer replaces the plain field with the formatted message rather
+		// than falling back to it, so a message key that does not exist surfaces
+		// in the published spec instead of being silently ignored.
+		foreach ( $this->collectI18nMessageKeys( $moduleSpec ) as $key => $jsonPath ) {
+			$this->assertTrue(
+				Message::newFromKey( $key )->exists(),
+				"Message '$key', referenced by '$jsonPath' in module "
+					. "'{$moduleSpec->moduleId}', must be defined"
+			);
+		}
+	}
+
+	/**
+	 * Collects the message keys referenced by "x-i18n-" prefixed fields anywhere
+	 * in a module definition.
+	 *
+	 * @param mixed $node
+	 * @param string $path Location of $node in the definition, for error messages
+	 *
+	 * @return array<string,string> message key => path it was referenced from
+	 */
+	private function collectI18nMessageKeys( $node, string $path = '' ): array {
+		$keys = [];
+
+		foreach ( (array)$node as $name => $value ) {
+			$childPath = "$path/$name";
+
+			if ( is_object( $value ) || is_array( $value ) ) {
+				$keys += $this->collectI18nMessageKeys( $value, $childPath );
+			} elseif ( is_string( $name ) && str_starts_with( $name, 'x-i18n-' ) ) {
+				$keys[ $value ] = $childPath;
+			}
+		}
+
+		return $keys;
 	}
 
 	public function testGetModuleDescription(): void {
 		static $infoSchema = [ '$ref' =>
-			'https://www.mediawiki.org/schema/discovery-1.0#/definitions/Module'
+			'https://www.mediawiki.org/schema/discovery-1.1#/definitions/Module'
 		];
 
 		$router = $this->getTestRouter();
 		foreach ( $router->getModuleIds() as $moduleName ) {
 			$module = $router->getModule( $moduleName );
 			$info = $module->getModuleDescription();
+			$info['info']['groups'] = $router->getModuleManager()->getModuleInfo( $moduleName )?->getGroups() ?? [];
 
 			$this->assertMatchesJsonSchema( $infoSchema, $info, self::SPEC_FILES, "Module '$moduleName'" );
 		}

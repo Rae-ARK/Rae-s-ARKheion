@@ -7,11 +7,11 @@
 
 namespace MediaWiki\SpecialPage;
 
+use BadMethodCallException;
 use MediaWiki\Auth\AuthManager;
 use MediaWiki\Config\Config;
 use MediaWiki\Context\IContextSource;
 use MediaWiki\Context\RequestContext;
-use MediaWiki\Debug\DeprecationHelper;
 use MediaWiki\Exception\ErrorPageError;
 use MediaWiki\Exception\PermissionsError;
 use MediaWiki\Exception\ReadOnlyError;
@@ -50,7 +50,6 @@ use Wikimedia\Message\MessageSpecifier;
  * @ingroup SpecialPage
  */
 abstract class SpecialPage implements MessageLocalizer {
-	use DeprecationHelper;
 
 	/**
 	 * @var string The canonical name of this special page
@@ -62,24 +61,8 @@ abstract class SpecialPage implements MessageLocalizer {
 	/** @var string The local name of this special page */
 	private $mLocalName;
 
-	/**
-	 * @var string Minimum user level required to access this page, or "" for anyone.
-	 * @deprecated since 1.46, use or override getRestriction() instead.
-	 * Also used to categorise the pages in Special:Specialpages
-	 */
-	private $mRestriction;
-
-	/** @var bool Listed in Special:Specialpages? */
-	private $mListed;
-
 	/** @var bool Whether or not this special page is being included from an article */
 	protected $mIncluding;
-
-	/**
-	 * @var bool Whether the special page can be included in an article
-	 * @deprecated since 1.46, use or override isIncludable() instead.
-	 */
-	protected $mIncludable;
 
 	/**
 	 * Current request context
@@ -185,38 +168,21 @@ abstract class SpecialPage implements MessageLocalizer {
 	/**
 	 * Default constructor for special pages
 	 * Derivative classes should call this from their constructor
-	 *     Note that if the user does not have the required level, an error message will
-	 *     be displayed by the default execute() method, without the global function ever
-	 *     being called.
-	 *
-	 *     If you override execute(), you can recover the default behavior with userCanExecute()
-	 *     and displayRestrictionError()
-	 *
 	 * @stable to call
 	 *
 	 * @param string $name Name of the special page, as seen in links and URLs
-	 * @param string $restriction User right required, e.g. "block" or "delete".
-	 *  Deprecated since 1.46, override the method getRestriction() instead.
-	 * @param bool $listed Whether the page is listed in Special:SpecialPages
-	 *  Deprecated since 1.46, override the method isListed() instead.
-	 * @param callable|bool $function Unused. Deprecated since 1.46.
-	 * @param string $file Unused. Deprecated since 1.46.
-	 * @param bool $includable Whether the page can be included in normal pages
-	 *  Deprecated since 1.46, override the method isIncludable() instead.
 	 */
-	public function __construct(
-		$name = '', $restriction = '', $listed = true,
-		$function = false, $file = '', $includable = false
-	) {
+	public function __construct( $name = '' ) {
 		if ( func_num_args() > 1 ) {
-			wfDeprecated( __CLASS__ . ' constructor parameters $restriction, ' .
-				'$listed, $function, $file and $includable', '1.46' );
+			// Throw an exception if extra parameters were provided, as the special page can otherwise be used without
+			// the required permission if the code in an extension was not updated and still passes $restriction
+			// instead of overriding ::getRestriction().
+			throw new BadMethodCallException(
+				'The constructor parameters $restriction, $listed, $function, $file and $includable of '
+				. __CLASS__ . ' were removed in 1.47.'
+			);
 		}
 		$this->mName = $name;
-		$this->mRestriction = $restriction;
-		$this->deprecatePublicProperty( 'mRestriction', '1.46', __CLASS__ );
-		$this->mListed = $listed;
-		$this->mIncludable = $includable;
 	}
 
 	/**
@@ -228,11 +194,13 @@ abstract class SpecialPage implements MessageLocalizer {
 	}
 
 	/**
-	 * Get the permission that a user must have to execute this page
+	 * Get the permission that a user must have to execute this page,
+	 * e.g. `block` or `delete`, or empty string to signal anyone can execute it.
+	 * Also used to categorise the pages in Special:Specialpages
 	 * @stable to override
 	 */
 	public function getRestriction(): string {
-		return (string)$this->mRestriction;
+		return '';
 	}
 
 	/**
@@ -242,7 +210,7 @@ abstract class SpecialPage implements MessageLocalizer {
 	 * @return bool
 	 */
 	public function isListed() {
-		return $this->mListed;
+		return true;
 	}
 
 	/**
@@ -251,10 +219,7 @@ abstract class SpecialPage implements MessageLocalizer {
 	 * @return bool
 	 */
 	public function isIncludable() {
-		if ( $this->mIncludable ) {
-			wfDeprecated( __CLASS__ . ' property $mIncludable', '1.46' );
-		}
-		return $this->mIncludable;
+		return false;
 	}
 
 	/**
@@ -295,10 +260,7 @@ abstract class SpecialPage implements MessageLocalizer {
 	 * @return string
 	 */
 	public function getLocalName() {
-		if ( $this->mLocalName === null ) {
-			$this->mLocalName = $this->getSpecialPageFactory()->getLocalNameFor( $this->mName );
-		}
-
+		$this->mLocalName ??= $this->getSpecialPageFactory()->getLocalNameFor( $this->mName );
 		return $this->mLocalName;
 	}
 
@@ -464,6 +426,10 @@ abstract class SpecialPage implements MessageLocalizer {
 	 * Tells if the special page does something security-sensitive and needs extra defense against
 	 * a stolen account (e.g. a reauthentication). What exactly that will mean is decided by the
 	 * authentication framework.
+	 *
+	 * This is called after beforeExecute() but before execute(). If the check fails, execute() is
+	 * not called.
+	 *
 	 * @stable to override
 	 * @return string|false False or the argument for AuthManager::securitySensitiveOperationStatus().
 	 *   Typically, a special page needing elevated security would return its name here.
@@ -524,6 +490,7 @@ abstract class SpecialPage implements MessageLocalizer {
 
 		$securityStatus = $this->getAuthManager()->securitySensitiveOperationStatus( $level );
 		if ( $securityStatus === AuthManager::SEC_OK ) {
+			$this->getAuthManager()->securitySensitiveOperationDone( $level );
 			$uniqueId = $request->getVal( 'postUniqueId' );
 			if ( $uniqueId ) {
 				$key .= ':' . $uniqueId;
@@ -724,6 +691,11 @@ abstract class SpecialPage implements MessageLocalizer {
 		if ( $this->beforeExecute( $subPage ) === false ) {
 			return;
 		}
+		$securityLevel = $this->getLoginSecurityLevel();
+		if ( $securityLevel !== false && !$this->checkLoginSecurityLevel( $securityLevel ) ) {
+			return;
+		}
+
 		$this->execute( $subPage );
 		$this->afterExecute( $subPage );
 
@@ -733,6 +705,9 @@ abstract class SpecialPage implements MessageLocalizer {
 	/**
 	 * Gets called before {@link execute}.
 	 * Return false to prevent calling execute() (since 1.27+).
+	 *
+	 * Note that checkLoginSecurityLevel() is called after this method, so this method can be called
+	 * even if reauthentication is required.
 	 *
 	 * @stable to override
 	 * @since 1.20
@@ -762,6 +737,13 @@ abstract class SpecialPage implements MessageLocalizer {
 	 *
 	 * This must be overridden by subclasses; it will be made abstract in a future version
 	 *
+	 * Note that if the user does not have the required permission (as specified
+	 * by {@link #getRestriction()}), an error message will be displayed by the
+	 * default implementation, without the global function ever being called.
+	 *
+	 * If you override this method, you can recover the default behavior with
+	 * userCanExecute() and displayRestrictionError().
+	 *
 	 * @stable to override
 	 *
 	 * @param string|null $subPage
@@ -769,10 +751,6 @@ abstract class SpecialPage implements MessageLocalizer {
 	public function execute( $subPage ) {
 		$this->setHeaders();
 		$this->checkPermissions();
-		$securityLevel = $this->getLoginSecurityLevel();
-		if ( $securityLevel !== false && !$this->checkLoginSecurityLevel( $securityLevel ) ) {
-			return;
-		}
 		$this->outputHeader();
 	}
 
@@ -1195,9 +1173,7 @@ abstract class SpecialPage implements MessageLocalizer {
 	 * @return HookContainer
 	 */
 	protected function getHookContainer() {
-		if ( !$this->hookContainer ) {
-			$this->hookContainer = MediaWikiServices::getInstance()->getHookContainer();
-		}
+		$this->hookContainer ??= MediaWikiServices::getInstance()->getHookContainer();
 		return $this->hookContainer;
 	}
 
@@ -1208,9 +1184,7 @@ abstract class SpecialPage implements MessageLocalizer {
 	 * @return HookRunner
 	 */
 	protected function getHookRunner() {
-		if ( !$this->hookRunner ) {
-			$this->hookRunner = new HookRunner( $this->getHookContainer() );
-		}
+		$this->hookRunner ??= new HookRunner( $this->getHookContainer() );
 		return $this->hookRunner;
 	}
 

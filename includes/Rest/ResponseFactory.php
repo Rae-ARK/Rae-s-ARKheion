@@ -3,12 +3,9 @@
 namespace MediaWiki\Rest;
 
 use InvalidArgumentException;
-use MediaWiki\Exception\MWExceptionHandler;
-use MediaWiki\Http\Telemetry;
-use MediaWiki\Language\LanguageCode;
+use MediaWiki\Api\Vocab\VocabRenderer;
 use stdClass;
 use Throwable;
-use Wikimedia\Http\HttpStatus;
 use Wikimedia\Message\ITextFormatter;
 use Wikimedia\Message\MessageSpecifier;
 
@@ -19,31 +16,42 @@ class ResponseFactory {
 	private const CT_HTML = 'text/html; charset=utf-8';
 	private const CT_JSON = 'application/json';
 
-	/** @var ITextFormatter[] */
-	private $textFormatters;
-
-	/** @var bool Whether to send exception backtraces to the client */
-	private $showExceptionDetails = false;
+	private readonly ErrorFormatter $errorFormatter;
 
 	/**
-	 * @param ITextFormatter[] $textFormatters
-	 *
-	 * If there is a relative preference among the input text formatters, the formatters should
-	 * be ordered from most to least preferred.
+	 * @param ErrorFormatter|ITextFormatter[]|null $errorFormatter The ErrorFormatter for building
+	 *        error responses. Should always be given, but for backwards
+	 *        compatibility it is acceptable to pass an array of ITextFormatter
+	 *        objects or nothing. This will however trigger a deprecation warning.
+	 * @param VocabRenderer|null $vocabRenderer Renders pages, users and other values of the
+	 *        shared vocabulary in JSON responses, in the dialect of the module (see the
+	 *        vocabularyDialect key in module definitions). Should always be given: leaving
+	 *        it out triggers a deprecation warning, and then nothing is rendered, as before.
+	 *        Experimental, see T440117.
 	 */
-	public function __construct( $textFormatters ) {
-		$this->textFormatters = $textFormatters;
-	}
+	public function __construct(
+		ErrorFormatter|array|null $errorFormatter = null,
+		private readonly ?VocabRenderer $vocabRenderer = null,
+	) {
+		if ( $errorFormatter === null ) {
+			wfDeprecatedMsg( 'Calling new ' . __CLASS__ . ' without arguments is ' .
+				'deprecated, provide an ErrorFormatter. ' .
+				'Tests should use RestTestTrait::newResponseFactory(). ' .
+				'The constructor signature is not stable.', '1.48' );
+			$errorFormatter = new ErrorFormatterV1( [], false );
+		} elseif ( is_array( $errorFormatter ) ) {
+			wfDeprecatedMsg( 'Calling new ' . __CLASS__ . ' with an array of ITextFormatters ' .
+				'is deprecated, provide an ErrorFormatter instead. ' .
+				'Tests should use RestTestTrait::newResponseFactory(). ' .
+				'The constructor signature is not stable.', '1.48' );
+			$errorFormatter = new ErrorFormatterV1( $errorFormatter, false );
+		} elseif ( !$vocabRenderer ) {
+			wfDeprecatedMsg( 'Calling new ' . __CLASS__ . ' without a VocabRenderer is ' .
+				'deprecated. Tests should use RestTestTrait::newResponseFactory(). ' .
+				'The constructor signature is not stable.', '1.48' );
+		}
 
-	/**
-	 * Control whether web responses may include a exception messenger and backtrace
-	 *
-	 * @see $wgShowExceptionDetails
-	 * @since 1.39
-	 * @param bool $showExceptionDetails
-	 */
-	public function setShowExceptionDetails( bool $showExceptionDetails ): void {
-		$this->showExceptionDetails = $showExceptionDetails;
+		$this->errorFormatter = $errorFormatter;
 	}
 
 	/**
@@ -80,6 +88,10 @@ class ResponseFactory {
 	 */
 	public function createJson( $value, $contentType = null ) {
 		$contentType ??= self::CT_JSON;
+		// Only the deprecated constructor calls leave the renderer out
+		if ( $this->vocabRenderer ) {
+			$value = $this->vocabRenderer->renderTree( $value );
+		}
 		$response = new Response( $this->encodeJson( $value ) );
 		$response->setHeader( 'Content-Type', $contentType );
 		return $response;
@@ -188,29 +200,62 @@ class ResponseFactory {
 	}
 
 	/**
+	 * @param int $errorCode
+	 * @param array $bodyData
+	 * @return Response
+	 */
+	private function wrapHttpError( int $errorCode, array $bodyData = [] ): Response {
+		$response = $this->createJson( $bodyData );
+
+		// TODO add link to error code documentation
+		$response->setStatus( $errorCode );
+		return $response;
+	}
+
+	/**
 	 * Create a HTTP 4xx or 5xx response.
 	 * @param int $errorCode HTTP error code
 	 * @param array $bodyData An array of data to be included in the JSON response
 	 * @return Response
 	 */
 	public function createHttpError( $errorCode, array $bodyData = [] ) {
-		if ( $errorCode < 400 || $errorCode >= 600 ) {
-			throw new InvalidArgumentException( 'error code must be 4xx or 5xx' );
-		}
-		$extra = [
-			'httpCode' => $errorCode,
-			'httpReason' => HttpStatus::getMessage( $errorCode )
-		];
+		$bodyData = $this->errorFormatter->formatErrorBody( $errorCode, $bodyData );
 
-		if ( $errorCode >= 500 ) {
-			$extra['reqId'] = Telemetry::getInstance()->getRequestId();
-		}
+		return $this->wrapHttpError( $errorCode, $bodyData );
+	}
 
-		$response = $this->createJson( $bodyData + $extra );
+	/**
+	 * @param HttpException $exception
+	 * @return Response
+	 */
+	private function formatHttpException( HttpException $exception, array $extraData = [] ): Response {
+		return $this->wrapHttpError(
+			$exception->getCode(),
+			$this->errorFormatter->formatHttpException(
+				$exception->getCode(),
+				$exception,
+				$extraData
+			)
+		);
+	}
 
-		// TODO add link to error code documentation
-		$response->setStatus( $errorCode );
-		return $response;
+	private function formatException( Throwable $exception, array $extraData = [] ): Response {
+		return $this->wrapHttpError(
+			500,
+			$this->errorFormatter->formatException( 500, $exception, $extraData )
+		);
+	}
+
+	private function formatLocalizedHttpException(
+		LocalizedHttpException $exception,
+		array $extraData = []
+	): Response {
+		return $this->wrapHttpError(
+			$exception->getCode(),
+			$this->errorFormatter->formatLocalizedHttpException(
+				$exception->getCode(), $exception, $extraData
+			),
+		);
 	}
 
 	/**
@@ -227,9 +272,9 @@ class ResponseFactory {
 		MessageSpecifier $messageValue,
 		array $extraData = []
 	) {
-		return $this->createHttpError(
+		return $this->wrapHttpError(
 			$errorCode,
-			array_merge( $extraData, $this->formatMessage( $messageValue ) )
+			$this->errorFormatter->formatLocalizedHttpError( $errorCode, $messageValue, $extraData )
 		);
 	}
 
@@ -241,46 +286,26 @@ class ResponseFactory {
 	 * @return Response
 	 */
 	public function createFromException( Throwable $exception, array $extraData = [] ) {
-		if ( $exception instanceof LocalizedHttpException ) {
-			$response = $this->createLocalizedHttpError(
-				$exception->getCode(),
-				$exception->getMessageSpecifier(),
-				$exception->getErrorData() + $extraData + [
-					'errorKey' => $exception->getErrorKey(),
-				]
-			);
-		} elseif ( $exception instanceof ResponseException ) {
-			return $exception->getResponse();
-		} elseif ( $exception instanceof RedirectException ) {
-			$response = $this->createRedirect( $exception->getTarget(), $exception->getCode() );
-		} elseif ( $exception instanceof HttpException ) {
-			if ( in_array( $exception->getCode(), [ 204, 304 ], true ) ) {
-				$response = $this->create();
-				$response->setStatus( $exception->getCode() );
-			} else {
-				$response = $this->createHttpError(
-					$exception->getCode(),
-					$exception->getErrorData() + [ 'message' => $exception->getMessage() ]
+		switch ( true ) {
+			case $exception instanceof LocalizedHttpException:
+				return $this->formatLocalizedHttpException(
+					$exception, $extraData
 				);
-			}
-		} elseif ( $this->showExceptionDetails ) {
-			$response = $this->createHttpError( 500, [
-				'message' => 'Error: exception of type ' . get_class( $exception ) . ': '
-					. $exception->getMessage(),
-				'exception' => MWExceptionHandler::getStructuredExceptionData(
-					$exception,
-					MWExceptionHandler::CAUGHT_BY_OTHER
-				)
-			] );
-			// XXX: should we try to do something useful with ILocalizedException?
-			// XXX: should we try to do something useful with common MediaWiki errors like ReadOnlyError?
-		} else {
-			$response = $this->createHttpError( 500, [
-				'message' => 'Error: exception of type ' . get_class( $exception ),
-				'reqId' => Telemetry::getInstance()->getRequestId(),
-			] );
+			case $exception instanceof ResponseException:
+				return $exception->getResponse();
+			case $exception instanceof RedirectException:
+				return $this->createRedirect( $exception->getTarget(), $exception->getCode() );
+			case $exception instanceof HttpException:
+				if ( in_array( $exception->getCode(), [ 204, 304 ], true ) ) {
+					$response = $this->create();
+					$response->setStatus( $exception->getCode() );
+				} else {
+					$response = $this->formatHttpException( $exception, $extraData );
+				}
+				return $response;
+			default:
+				return $this->formatException( $exception, $extraData );
 		}
-		return $response;
 	}
 
 	/**
@@ -334,11 +359,7 @@ class ResponseFactory {
 	 * @return string[]
 	 */
 	public function getLangCodes(): array {
-		$codes = [];
-		foreach ( $this->textFormatters as $formatter ) {
-			$codes[] = $formatter->getLangCode();
-		}
-		return $codes;
+		return $this->errorFormatter->getLangCodes();
 	}
 
 	/**
@@ -353,17 +374,7 @@ class ResponseFactory {
 	 * @return array
 	 */
 	public function formatMessage( MessageSpecifier $messageValue ): array {
-		if ( !$this->textFormatters ) {
-			// For unit tests
-			return [];
-		}
-		$translations = [];
-		foreach ( $this->textFormatters as $formatter ) {
-			$lang = LanguageCode::bcp47( $formatter->getLangCode() );
-			$messageText = $formatter->format( $messageValue );
-			$translations[$lang] = $messageText;
-		}
-		return [ 'messageTranslations' => $translations ];
+		return $this->errorFormatter->formatMessage( $messageValue );
 	}
 
 	/**
@@ -401,12 +412,16 @@ class ResponseFactory {
 	 * providing information about the structure of some standard responses,
 	 * for use in path specs.
 	 *
+	 * GenericErrorResponseModel is the schema of this factory's error format,
+	 * see ErrorFormatter::getOpenApiSchema().
+	 *
 	 * @see https://swagger.io/specification/#components-object
 	 * @see https://swagger.io/specification/#response-object
 	 *
+	 * @internal For use by ModuleSpecHandler
 	 * @return array
 	 */
-	public static function getResponseComponents(): array {
+	public function getResponseComponents(): array {
 		return [
 			'responses' => [
 				'GenericErrorResponse' => [
@@ -421,40 +436,8 @@ class ResponseFactory {
 				]
 			],
 			'schemas' => [
-				'GenericErrorResponseModel' => [
-					'x-i18n-description' => 'rest-openapispec-genericerrorresponse-desc',
-					'required' => [ 'httpCode' ],
-					'properties' => [
-						'httpCode' => [
-							'type' => 'integer',
-							'x-i18n-description' => 'rest-openapispec-genericerrorresponse-property-desc-httpCode',
-							'example' => 500
-						],
-						'httpMessage' => [
-							'type' => 'string',
-							'x-i18n-description' => 'rest-openapispec-genericerrorresponse-property-desc-httpMessage',
-							'example' => 'Internal Server Error'
-						],
-						'message' => [
-							'type' => 'string',
-							'x-i18n-description' => 'rest-openapispec-genericerrorresponse-property-desc-message',
-							'example' => 'An unexpected error occurred'
-						],
-						'messageTranslations' => [
-							'type' => 'object',
-							'additionalProperties' => [
-								'type' => 'string'
-							],
-							// phpcs:ignore -- ignore the line being too long, for readability of the i18n key
-							'x-i18n-description' => 'rest-openapispec-genericerrorresponse-property-desc-messageTranslations',
-							'example' => [
-								'en' => 'An unexpected error occurred',
-								'es' => 'Ocurrió un error inesperado'
-							]
-						],
-					]
-				]
-			]
+				'GenericErrorResponseModel' => $this->errorFormatter->getOpenApiSchema(),
+			],
 		];
 	}
 

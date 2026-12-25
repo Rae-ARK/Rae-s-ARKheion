@@ -23,6 +23,7 @@ use Wikimedia\Message\MessageSpecifier;
  *
  * @ingroup Installer
  * @since 1.17
+ * @stable to override
  */
 class CliInstaller extends Installer {
 	/** @var bool */
@@ -154,7 +155,7 @@ class CliInstaller extends Installer {
 		$this->setVar( '_Skins', $skins );
 
 		if ( $skins ) {
-			$skinNames = array_map( 'strtolower', $skins );
+			$skinNames = array_map( strtolower( ... ), $skins );
 			$this->setVar( 'wgDefaultSkin', $this->getDefaultSkin( $skinNames ) );
 		}
 

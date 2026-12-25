@@ -63,9 +63,7 @@
 				</ul>
 			</cdx-message>
 		</div>
-		<user-lookup
-			v-model="store.targetUser"
-		></user-lookup>
+		<user-lookup></user-lookup>
 		<div v-if="store.showIPTempBlockMessage" class="mw-block-target-ip-tempuser-info">
 			{{ $i18n( 'block-target-ip-tempuser-info' ) }}
 		</div>
@@ -94,6 +92,12 @@
 				v-if="blockShowSuppressLog"
 				:key="`${submitCount}-suppress`"
 				block-log-type="suppress"
+				:can-delete-log-entry="canDeleteLogEntry"
+			></block-log>
+			<block-log
+				v-if="blockShowDeferredLog"
+				:key="`${submitCount}-deferred`"
+				block-log-type="deferredblock"
 				:can-delete-log-entry="canDeleteLogEntry"
 			></block-log>
 
@@ -221,6 +225,10 @@ module.exports = exports = defineComponent( {
 	setup() {
 		const store = useBlockStore();
 		const blockShowSuppressLog = mw.config.get( 'blockShowSuppressLog' ) || false;
+		const blockShowDeferredLog = computed(
+			() => !!mw.config.get( 'blockShowDeferredLog' ) &&
+				!mw.util.isIPAddress( store.targetUser, true )
+		);
 		const canDeleteLogEntry = mw.config.get( 'blockCanDeleteLogEntry' ) || false;
 		const {
 			alreadyBlocked,
@@ -370,9 +378,15 @@ module.exports = exports = defineComponent( {
 			formSubmitted.value = true;
 			blockAdded.value = false;
 
+			// Text left in the pages or namespaces fields would be dropped from the block (T442411).
+			const hasUnchosenText = store.type === 'partial' && [
+				store.pagesInput,
+				store.namespacesInput,
+				store.createPageNamespacesInput
+			].some( ( text ) => text.trim() !== '' );
 			// checkValidity() executes browser form validation, which triggers automatic
 			// validation states on applicable components (e.g. fields with `required` attr).
-			if ( event.target.form.checkValidity() && store.expiry ) {
+			if ( event.target.form.checkValidity() && store.expiry && !hasUnchosenText ) {
 				if ( store.confirmationNeeded ) {
 					confirmationOpen.value = true;
 					return;
@@ -542,6 +556,7 @@ module.exports = exports = defineComponent( {
 			formHeaderText,
 			enableMultiblocks,
 			blockShowSuppressLog,
+			blockShowDeferredLog,
 			canDeleteLogEntry,
 			confirmationOpen,
 			removalConfirmationOpen,

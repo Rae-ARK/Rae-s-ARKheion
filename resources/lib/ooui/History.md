@@ -1,6 +1,51 @@
 # OOUI Release History
 
-## v0.54.1 / 2027-07-21
+## v0.54.3 / 2026-11-18
+### Features
+* ComboBoxInputWidget: Filter menu options from input (Ed Sanders)
+* Toolbar: Implement promotable tools (Ed Sanders)
+
+### Icons
+* icons: Update 'suggestedInvestigations' icon (Marcin Szwarc)
+
+### Styles
+* MessageWidget: Remove outer margins of block elements in the label (dubeysanskar)
+
+### Code
+* build: Remove jsdoc and jsdoc-class-hierarchy dependencies (Novem Linguae)
+* build: Updating handlebars to 4.7.10 ([BOT] libraryupgrader)
+* build: Updating npm dependencies ([BOT] libraryupgrader)
+* build: Updating npm dependencies ([BOT] libraryupgrader)
+* build: Updating probe-image-size to 7.4.0 ([BOT] libraryupgrader)
+* build: Updating stylelint-config-wikimedia to 0.19.4 ([BOT] libraryupgrader)
+* build: Upgrade eslint-config-wikimedia from 0.32.6 to 0.33.1 (Ed Sanders)
+* build: Upgrade stylelint-config-wikimedia from 0.19.4 to 0.20.0 (James D. Forrester)
+* docs: Remove values from @inheritdoc tags (Ed Sanders)
+* Remove IE/Edge from support comments (Ed Sanders)
+* Update SVGO to from 3.3.5 to 4.1.0 (Ed Sanders)
+
+## v0.54.2 / 2026-09-14
+### Features
+* ListToolGroup: emit an `expand` event when the more/less toggle is used (David Lynch)
+
+### Icons
+* icons: A few more micro-optimizations to various SVG icons (Thiemo Kreuz)
+* icons: add `lightbulbDashed` icon (Caro Medelius)
+* icons: Add `suggestedInvestigations` icon (Marcin Szwarc)
+* icons: Update `ellipsis` and `verticalEllipsis` (Derek Torsani)
+* icons: Update Arabic-language 'info' icon to new lightbulbOutline.svg (Bartosz Dziewoński)
+* Micro-optimize some more selected SVG icons (part 2) (Thiemo Kreuz)
+
+### Code
+* build: Updating dependencies ([BOT] libraryupgrader)
+* build: Updating eslint-config-wikimedia to 0.32.6 ([BOT] libraryupgrader)
+* build: Updating npm dependencies ([BOT] libraryupgrader)
+* build: Updating npm dependencies ([BOT] libraryupgrader)
+* build: Updating npm dependencies ([BOT] libraryupgrader)
+* build: Updating npm dependencies ([BOT] libraryupgrader)
+* build: Updating npm dependencies ([BOT] libraryupgrader)
+
+## v0.54.1 / 2026-07-21
 ### Icons
 * icon: Add `helpNoticeFilled` (Derek Torsani)
 * icons: Amend various icons round 2 (Derek Torsani)

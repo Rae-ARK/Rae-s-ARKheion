@@ -83,7 +83,7 @@ class RevertedTagUpdate implements DeferrableUpdate {
 			$this->getOldestRevertedRevision(),
 			$this->getNewestRevertedRevision(),
 			$maxDepth,
-			RevisionStore::INCLUDE_BOTH
+			[ RevisionStore::INCLUDE_BOTH, RevisionStore::INCLUDE_DELETED_REVISIONS ]
 		);
 
 		if ( count( $revertedRevisionIds ) > $maxDepth ) {
@@ -95,11 +95,12 @@ class RevertedTagUpdate implements DeferrableUpdate {
 			return;
 		}
 
-		$revertedRevision = null;
-		foreach ( $revertedRevisionIds as $revId ) {
-			$previousRevision = $revertedRevision;
+		$revertedRevisions = $this->revisionStore->getRevisionsByIds( $revertedRevisionIds );
 
-			$revertedRevision = $this->revisionStore->getRevisionById( $revId );
+		$currentRevision = null;
+		foreach ( $revertedRevisions as $revId => $revertedRevision ) {
+			$previousRevision = $currentRevision;
+			$currentRevision = $revertedRevision;
 			if ( $revertedRevision === null ) {
 				// Shouldn't happen, but necessary for static analysis
 				continue;

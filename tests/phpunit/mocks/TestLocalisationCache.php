@@ -20,11 +20,12 @@ class TestLocalisationCache extends LocalisationCache {
 
 	private const PROPERTY_NAMES = [ 'data', 'sourceLanguage' ];
 
-	/** @var self */
+	/** @var TestingAccessWrapper */
 	private $selfAccess;
 
 	/** @inheritDoc */
 	public function __construct( ...$params ) {
+		// @phan-suppress-next-line PhanParamTooFewUnpack
 		parent::__construct( ...$params );
 
 		// Limit the cache size (entries are approx. 1 MB each) but not too much. Critical for tests

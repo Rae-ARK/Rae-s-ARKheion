@@ -6,12 +6,17 @@ namespace MediaWiki\Tests\Unit\Language;
 use MediaWiki\Language\LanguageFallback;
 use MediaWiki\Language\LanguageFallbackMode;
 use MediaWiki\Language\LocalisationCache;
+use MediaWikiTestCaseTrait;
 use ValueError;
 
 /**
  * @internal For LanguageFallbackTest and LanguageFallbackIntegrationTest
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait LanguageFallbackTestTrait {
+
+	use MediaWikiTestCaseTrait;
+
 	/**
 	 * @param array $options Valid keys:
 	 *   * expectedGets: How many times we expect to hit the localisation cache. (This can be
@@ -31,7 +36,11 @@ trait LanguageFallbackTestTrait {
 		$mockLocCache = $this->createNoOpMock( LocalisationCache::class, [ 'getItem' ] );
 		$mockLocCache->expects( $this->exactly( $expectedGets ) )->method( 'getItem' )
 			->with(
+				// Incorrect type hint in PHPUnit 9, fixed in PHPUnit 10
+				// @phan-suppress-next-line PhanTypeMismatchArgumentProbablyReal
 				$this->anything(),
+				// Incorrect type hint in PHPUnit 9, fixed in PHPUnit 10
+				// @phan-suppress-next-line PhanTypeMismatchArgumentProbablyReal
 				$this->logicalOr(
 					$this->identicalTo( 'fallbackSequence' ),
 					$this->identicalTo( 'originalFallbackSequence' )

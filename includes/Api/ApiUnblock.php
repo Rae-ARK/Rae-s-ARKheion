@@ -73,7 +73,14 @@ class ApiUnblock extends ApiBase {
 		}
 
 		if ( $params['userid'] !== null ) {
-			$identity = $this->userIdentityLookup->getUserIdentityByUserId( $params['userid'] );
+			$query = $this->userIdentityLookup->newSelectQueryBuilder()
+				->whereUserIds( $params['userid'] )
+				->caller( __METHOD__ );
+			if ( !$this->getAuthority()->isAllowed( 'hideuser' ) ) {
+				// T441029: a hidden user must look like a missing user
+				$query->hidden( false );
+			}
+			$identity = $query->fetchUserIdentity();
 			if ( !$identity ) {
 				$this->dieWithError( [ 'apierror-nosuchuserid', $params['userid'] ], 'nosuchuserid' );
 			}
@@ -82,8 +89,11 @@ class ApiUnblock extends ApiBase {
 
 		$blockToRemove = null;
 		if ( $params['id'] !== null ) {
-			$blockToRemove = $this->blockStore->newFromID( $params['id'], true );
-			if ( !$blockToRemove ) {
+			$blockToRemove = $this->blockStore->newFromID(
+				$params['id'], true, false, $this->getAuthority()->isAllowed( 'deferredblock' )
+			);
+			$permissionChecker = $this->permissionCheckerFactory->newChecker( $this->getAuthority() );
+			if ( !$blockToRemove || !$permissionChecker->canSeeBlock( $blockToRemove ) ) {
 				$this->dieWithError(
 					[ 'apierror-nosuchblockid', $params['id'] ],
 					'nosuchblockid' );

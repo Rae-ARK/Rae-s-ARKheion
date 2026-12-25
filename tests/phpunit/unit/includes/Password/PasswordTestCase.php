@@ -4,6 +4,8 @@
  * @file
  */
 
+// @phan-file-suppress PhanAbstractStaticMethodCallInStatic
+
 declare( strict_types = 1 );
 
 namespace MediaWiki\Tests\Unit\Password;
@@ -44,9 +46,7 @@ abstract class PasswordTestCase extends MediaWikiUnitTestCase {
 	 * parameter (a password) should match.
 	 * @return array
 	 */
-	public static function providePasswordTests() {
-		throw new LogicException( "Not implemented" );
-	}
+	abstract public static function providePasswordTests();
 
 	/**
 	 * @dataProvider providePasswordTests

@@ -5,7 +5,6 @@ use MediaWiki\Content\Content;
 use MediaWiki\Content\JavaScriptContent;
 use MediaWiki\Content\WikitextContent;
 use MediaWiki\Context\RequestContext;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Logging\DatabaseLogEntry;
 use MediaWiki\Logging\LogEntry;
 use MediaWiki\MainConfigNames;
@@ -23,6 +22,7 @@ use MediaWiki\Tests\Mocks\Content\DummyContentHandlerForTesting;
 use MediaWiki\Tests\Recentchanges\ChangeTrackingUpdateSpyTrait;
 use MediaWiki\Tests\Search\SearchUpdateSpyTrait;
 use MediaWiki\Tests\Unit\Permissions\MockAuthorityTrait;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleValue;
 use MediaWiki\Utils\MWTimestamp;
@@ -86,7 +86,6 @@ class MergeHistoryTest extends MediaWikiIntegrationTestCase {
 		// Pages that will be merged
 		$this->insertPage( 'Merge1' );
 		$this->insertPage( 'Merge2' );
-		MWTimestamp::setFakeTime( false );
 	}
 
 	/**
@@ -555,8 +554,8 @@ class MergeHistoryTest extends MediaWikiIntegrationTestCase {
 		if ( !$contentHandler->supportsRedirects() || (
 				// Do not create redirects for wikitext message overrides (T376399).
 				// Maybe one day they will have a custom content model and this special case won't be needed.
-				$old->getNamespace() === NS_MEDIAWIKI &&
-				$old->getContentModel() === CONTENT_MODEL_WIKITEXT
+				$old->inNamespace( NS_MEDIAWIKI ) &&
+				$old->hasContentModel( CONTENT_MODEL_WIKITEXT )
 			) ) {
 			$deleteSource = true;
 		}

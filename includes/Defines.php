@@ -20,7 +20,7 @@ use Wikimedia\Rdbms\IDatabase;
  *
  * @since 1.35 (also backported to 1.33.3 and 1.34.1)
  */
-define( 'MW_VERSION', '1.47.0-alpha' );
+define( 'MW_VERSION', '1.48.0-alpha' );
 
 /** @{
  * Obsolete IDatabase::makeList() constants
@@ -128,8 +128,7 @@ define( 'EDIT_SUPPRESS_RC', EDIT_SILENT );
 /** Mark the edit a "bot" edit regardless of user rights */
 define( 'EDIT_FORCE_BOT', 16 );
 
-/** @deprecated since 1.27, updates are always deferred */
-define( 'EDIT_DEFER_UPDATES', 32 );
+// 32 was EDIT_DEFER_UPDATES, removed in 1.48. Don't reuse it for a new flag.
 
 /** Fill in blank summaries with generated text where possible */
 define( 'EDIT_AUTOSUMMARY', 64 );

@@ -235,6 +235,43 @@ describe( 'SpecialBlock', () => {
 		expect( store.blockId ).toBeNull();
 	} );
 
+	it( 'should not submit while the pages field holds text that was not chosen (T442411)', async () => {
+		wrapper = withSubmission();
+		await wrapper.find( '[name=wpTarget]' ).setValue( 'ExampleUser' );
+		await wrapper.find( '[name=wpTarget]' ).trigger( 'change' );
+		await flushPromises();
+		await wrapper.find( '.cdx-radio__input[value=partial]' ).setValue( true );
+		await wrapper.find( '.cdx-radio__input[value=datetime]' ).setValue( true );
+		await wrapper.find( '[name=wpExpiry-other]' ).setValue( '2999-01-23T12:34' );
+		await wrapper.find( '.mw-block-pages input' ).setValue( 'Page that does not exist' );
+		const spy = jest.spyOn( mw.Api.prototype, 'postWithEditToken' );
+		await wrapper.find( '.mw-block-submit' ).trigger( 'click' );
+		await nextTick();
+		expect( spy ).not.toHaveBeenCalled();
+		expect( useBlockStore().pagesInput ).toStrictEqual( 'Page that does not exist' );
+		expect( wrapper.find( '.cdx-message--error' ).text() ).toContain( 'block-pages-not-chosen' );
+	} );
+
+	it.each( [
+		[ '.mw-block-namespaces', 'namespacesInput' ],
+		[ '.mw-block-createpage-namespaces', 'createPageNamespacesInput' ]
+	] )( 'should not submit while %s holds text that was not chosen (T442411)', async ( field, storeKey ) => {
+		wrapper = withSubmission();
+		await wrapper.find( '[name=wpTarget]' ).setValue( 'ExampleUser' );
+		await wrapper.find( '[name=wpTarget]' ).trigger( 'change' );
+		await flushPromises();
+		await wrapper.find( '.cdx-radio__input[value=partial]' ).setValue( true );
+		await wrapper.find( '.cdx-radio__input[value=datetime]' ).setValue( true );
+		await wrapper.find( '[name=wpExpiry-other]' ).setValue( '2999-01-23T12:34' );
+		await wrapper.find( field + ' input' ).setValue( 'Talk' );
+		const spy = jest.spyOn( mw.Api.prototype, 'postWithEditToken' );
+		await wrapper.find( '.mw-block-submit' ).trigger( 'click' );
+		await nextTick();
+		expect( spy ).not.toHaveBeenCalled();
+		expect( useBlockStore()[ storeKey ] ).toStrictEqual( 'Talk' );
+		expect( wrapper.find( '.cdx-message--error' ).text() ).toContain( 'block-namespaces-not-chosen' );
+	} );
+
 	it( 'should use pre-set values when creating a new block', async () => {
 		wrapper = getSpecialBlock( {
 			blockTargetUser: 'ExampleUser',
@@ -416,6 +453,28 @@ describe( 'SpecialBlock', () => {
 		expect( wrapper.find( '.mw-block-log__type-active-ranges' ).exists() ).toBeTruthy();
 		expect( wrapper.find( '.mw-block-log__type-active-ranges tbody' ).text() )
 			.toStrictEqual( 'block-user-no-active-range-blocks' );
+	} );
+
+	it( 'should show the deferred block log only when the target is not an IP address or range', async () => {
+		const deferredLogMock = {
+			params: { list: 'logevents', letype: 'deferredblock' },
+			response: { query: { logevents: [] } }
+		};
+		mw.util.isIPAddress = jest.fn().mockReturnValue( false );
+		wrapper = getSpecialBlock(
+			{ blockTargetUser: 'ExampleUser', blockTargetExists: true, blockShowDeferredLog: true },
+			[ deferredLogMock ]
+		);
+		await flushPromises();
+		expect( wrapper.find( '.mw-block-log__type-deferredblock' ).exists() ).toBeTruthy();
+
+		mw.util.isIPAddress = jest.fn().mockReturnValue( true );
+		wrapper = getSpecialBlock(
+			{ blockTargetUser: '192.168.0.1', blockTargetExists: true, blockShowDeferredLog: true },
+			[ deferredLogMock ]
+		);
+		await flushPromises();
+		expect( wrapper.find( '.mw-block-log__type-deferredblock' ).exists() ).toBeFalsy();
 	} );
 
 	it( 'should show "add block" form for an IP with range blocks and no active blocks', async () => {

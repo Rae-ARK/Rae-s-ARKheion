@@ -245,7 +245,7 @@
 		} else if ( restrictions.length === 1 && restrictions[ 0 ].level === 'autoconfirmed' ) {
 			msg = mw.message( 'template-semiprotected' );
 		}
-		if ( !msg || !msg.exists() || msg.plain() === '' || msg.plain() === '-' ) {
+		if ( !msg || msg.isDisabled() ) {
 			// By default wrap protection levels in parentheses
 			msg = mw.message( 'parentheses' );
 		}
@@ -579,9 +579,9 @@
 			// possible on latest revision.
 
 			// The section heading text is unconditionally wrapped in <h2> heading and
-			// ends with double newlines, except when it's empty. This is for parity with the
+			// ends with a single newline, except when it's empty. This is for parity with the
 			// server-side rendering of the same case.
-			sectionTitle = sectionTitle === '' ? '' : '== ' + sectionTitle + ' ==\n\n';
+			sectionTitle = sectionTitle === '' ? '' : '== ' + sectionTitle + ' ==\n';
 
 			// Prepend section heading to section text.
 			contents = sectionTitle + contents;
@@ -603,7 +603,9 @@
 		if ( mw.config.get( 'wgUserVariant' ) ) {
 			params.variant = mw.config.get( 'wgUserVariant' );
 		}
-		if ( section ) {
+		// When the page does not exist yet, the new content is the whole page, and the
+		// compare API cannot replace a section without a 'to' revision (T437325).
+		if ( section && pageExists ) {
 			params[ 'tosection-main' ] = section;
 		}
 		if ( !pageExists ) {

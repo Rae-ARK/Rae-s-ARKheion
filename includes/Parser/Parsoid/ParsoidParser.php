@@ -17,6 +17,7 @@ use MediaWiki\Parser\ParserOutputFlags;
 use MediaWiki\Parser\Parsoid\Config\DataAccess;
 use MediaWiki\Parser\Parsoid\Config\PageConfigFactory;
 use MediaWiki\Revision\MutableRevisionRecord;
+use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Title\NamespaceInfo;
 use MediaWiki\Title\Title;
@@ -24,6 +25,7 @@ use MediaWiki\WikiMap\WikiMap;
 use Wikimedia\Assert\Assert;
 use Wikimedia\Parsoid\Config\PageConfig;
 use Wikimedia\Parsoid\Config\SiteConfig;
+use Wikimedia\Parsoid\Fragments\PFragment;
 use Wikimedia\Parsoid\Parsoid;
 
 /**
@@ -39,6 +41,14 @@ use Wikimedia\Parsoid\Parsoid;
  * - apierror-imagelimitexceeded
  */
 class ParsoidParser /* eventually this will extend \Parser */ {
+	/**
+	 * Extension data key. It is set on the ParserOutput of a parse
+	 * whose lints were not sent to the ParserLogLinterData hook,
+	 * because the revision ID was not known.
+	 * @internal For use by the Linter extension until T393717 is done.
+	 */
+	public const LINTS_NOT_LOGGED = 'core:parsoid-lints-not-logged';
+
 	public function __construct(
 		private Parsoid $parsoid,
 		private readonly PageConfigFactory $pageConfigFactory,
@@ -47,6 +57,7 @@ class ParsoidParser /* eventually this will extend \Parser */ {
 		private readonly DataAccess $dataAccess,
 		private readonly NamespaceInfo $namespaceInfo,
 		private readonly TrackingCategories $trackingCategories,
+		private readonly PageBundleParserOutputConverter $pageBundleParserOutputConverter,
 	) {
 	}
 
@@ -122,12 +133,11 @@ class ParsoidParser /* eventually this will extend \Parser */ {
 			$oldPageConfig = $this->pageConfigFactory->createFromParserOptions(
 				$options,
 				Title::newFromLinkTarget( $pageConfig->getLinkTarget() ),
-				$previousOutput->getCacheRevisionId(),
-				$previousOutput->getLanguage()
+				$previousOutput->getCacheRevisionId()
 			);
 			$oldPageBundle =
-				PageBundleParserOutputConverter::htmlPageBundleFromParserOutput(
-					$previousOutput, $this->siteConfig, bodyOnly: false,
+				$this->pageBundleParserOutputConverter->htmlPageBundleFromParserOutput(
+					$previousOutput, bodyOnly: false,
 				);
 		}
 		$defaultOptions = [
@@ -162,10 +172,11 @@ class ParsoidParser /* eventually this will extend \Parser */ {
 			$headers,
 			$parserOutput );
 
-		$parserOutput = PageBundleParserOutputConverter::parserOutputFromPageBundle(
-			$pageBundle, $parserOutput,
+		$parserOutput = $this->pageBundleParserOutputConverter->parserOutputFromPageBundle(
+			$pageBundle,
+			isParsoidContent: true,
+			originalParserOutput: $parserOutput,
 			title: $pageConfig->getLinkTarget(),
-			siteConfig: $this->siteConfig,
 		);
 
 		// Register a watcher again because the $parserOutput arg
@@ -176,6 +187,15 @@ class ParsoidParser /* eventually this will extend \Parser */ {
 
 		$parserOutput->recordTimeProfile();
 		$this->dataAccess->makeLimitReport( $pageConfig, $options, $parserOutput );
+
+		if ( $this->siteConfig->linterEnabled() && $pageConfig->getRevisionId() === null ) {
+			// DataAccess::logLinterData() does not send the lints of a parse
+			// without a revision ID. Core can reuse this output after it saves
+			// the revision, for example from an edit stash. Record that the
+			// lints were not sent, so that the Linter extension can lint the
+			// saved revision.
+			$parserOutput->setExtensionData( self::LINTS_NOT_LOGGED, true );
+		}
 
 		// T371713: Collect statistics on parsing time -vs- presence of
 		// $previousOutput
@@ -211,9 +231,6 @@ class ParsoidParser /* eventually this will extend \Parser */ {
 	 * @internal
 	 */
 	public function addMetadata( ParserOutput $parserOutput, PageConfig $pageConfig ): ParserOutput {
-		// Add Parsoid skinning module
-		$parserOutput->addModuleStyles( [ 'mediawiki.skinning.content.parsoid' ] );
-
 		// (T10068) Allow control over whether robots index a page.
 		# __NOINDEX__ always overrides __INDEX__, see T16899
 		foreach ( [ 'noindex', 'index' ] as $indexSwitch ) {
@@ -271,10 +288,10 @@ class ParsoidParser /* eventually this will extend \Parser */ {
 	 * @param ParserOptions $options
 	 * @param bool $linestart
 	 * @param bool $clearState
-	 * @param int|null $revId ID of the revision being rendered. This is used to render
-	 *  REVISION* magic words. 0 means that any current revision will be used. Null means
-	 *  that {{REVISIONID}}/{{REVISIONUSER}} will be empty and {{REVISIONTIMESTAMP}} will
-	 *  use the current timestamp.
+	 * @param int|RevisionRecord|null $revision Revision (or ID of) being rendered.
+	 *  This is used to render REVISION* magic words. 0 means that any current revision
+	 *  will be used. Null means that {{REVISIONID}}/{{REVISIONUSER}} will be empty and
+	 *  {{REVISIONTIMESTAMP}} will use the current timestamp.
 	 * @param ?ParserOutput $previousOutput The (optional) result of a
 	 *  previous parse of this page, which can be used for selective update.
 	 * @return ParserOutput
@@ -283,28 +300,26 @@ class ParsoidParser /* eventually this will extend \Parser */ {
 	 */
 	public function parse(
 		$text, PageReference $page, ParserOptions $options,
-		bool $linestart = true, bool $clearState = true, ?int $revId = null,
+		bool $linestart = true, bool $clearState = true,
+		int|RevisionRecord|null $revision = null,
 		?ParserOutput $previousOutput = null
 	): ParserOutput {
 		Assert::invariant( $linestart, '$linestart=false is not yet supported' );
 		Assert::invariant( $clearState, '$clearState=false is not yet supported' );
 		$title = Title::newFromPageReference( $page );
-		$lang = $options->getTargetLanguage();
-		if ( $lang === null && $options->getInterfaceMessage() ) {
-			$lang = $options->getUserLangObj();
-		}
-		$pageConfig = $revId === null || $revId === 0 ? null : $this->pageConfigFactory->createFromParserOptions(
+		$pageConfig = ( $revision ) ? $this->pageConfigFactory->createFromParserOptions(
 			$options, // T392113: transfers current revision record callback
 			$title,
-			$revId,
-			$lang // defaults to title page language if null
-		);
+			$revision
+		) : null;
+
 		$content = null;
 		if ( $text instanceof TextContent ) {
 			$content = $text;
 			$text = $content->getText();
 		}
 		if ( !( $pageConfig && $pageConfig->getPageMainContent() === $text ) ) {
+			$revId = ( $revision instanceof RevisionRecord ) ? $revision->getId() : $revision;
 			// This is a bit awkward! But we really need to parse $text, which
 			// may or may not correspond to the $revId provided!
 			// T332928 suggests one solution: splitting the "have revid"
@@ -322,11 +337,32 @@ class ParsoidParser /* eventually this will extend \Parser */ {
 			$pageConfig = $this->pageConfigFactory->createFromParserOptions(
 				$options,
 				$title,
-				$revisionRecord,
-				$lang // defaults to title page language if null
+				$revisionRecord
 			);
 		}
 
 		return $this->genParserOutput( $pageConfig, $options, $previousOutput );
+	}
+
+	/**
+	 * Wrapper for preprocess()
+	 *
+	 * @param string $text The text to preprocess
+	 * @param ParserOptions $options
+	 * @param ?PageReference $page The context page
+	 * @return string
+	 */
+	public function transformMsg(
+		$text, ParserOptions $options, ?PageReference $page = null
+	): string {
+		$title = ( $page !== null ) ?
+			Title::newFromPageReference( $page ) :
+			Title::makeTitle( NS_SPECIAL, 'Badtitle/Missing' );
+		$pageConfig = $this->pageConfigFactory->createFromParserOptions( $options, $title );
+		$result = $this->dataAccess->preprocessWikitext( $pageConfig, new ParserOutput(), $text );
+		if ( $result instanceof PFragment ) {
+			$result = $result->killMarkers();
+		}
+		return $result;
 	}
 }

@@ -72,7 +72,7 @@ class MockDatabase extends Database {
 	}
 
 	/** @inheritDoc */
-	public function indexInfo( $table, $index, $fname = __METHOD__ ) {
+	public function indexInfo( $table, $index, $fname = __METHOD__ ): never {
 		throw new \RuntimeException( 'Not implemented' );
 	}
 
@@ -87,9 +87,9 @@ class MockDatabase extends Database {
 	protected function doSingleStatementQuery( string $sql ): QueryStatus {
 		$query = QueryBuilderFromRawSql::buildQuery( $sql, 0 );
 		if ( $query->isWriteQuery() ) {
-			return new QueryStatus( true, 0, 0, '' );
+			return new QueryStatus( true, 0, '', 0 );
 		} else {
-			return new QueryStatus( new FakeResultWrapper( [] ), 0, 0, '' );
+			return new QueryStatus( new FakeResultWrapper( [] ), 0, '', 0 );
 		}
 	}
 
@@ -109,7 +109,7 @@ class MockDatabase extends Database {
 	}
 
 	/** @inheritDoc */
-	public function fieldInfo( $table, $field ) {
+	public function fieldInfo( $table, $field ): never {
 		throw new \RuntimeException( 'Not implemented' );
 	}
 

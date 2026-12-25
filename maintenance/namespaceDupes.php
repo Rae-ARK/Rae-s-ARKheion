@@ -19,12 +19,12 @@ use MediaWiki\Deferred\LinksUpdate\ImageLinksTable;
 use MediaWiki\Deferred\LinksUpdate\LinksDeletionUpdate;
 use MediaWiki\Deferred\LinksUpdate\PageLinksTable;
 use MediaWiki\Deferred\LinksUpdate\TemplateLinksTable;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Maintenance\Maintenance;
 use MediaWiki\Page\PageIdentity;
 use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Status\Status;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleValue;
 use MediaWiki\User\User;
@@ -808,7 +808,7 @@ class NamespaceDupes extends Maintenance {
 			->where( [ 'rev_page' => $id ] )
 			->caller( __METHOD__ )
 			->fetchFieldValues();
-		$updateBatches = array_chunk( array_map( 'intval', $revIds ), $updateRowsPerQuery );
+		$updateBatches = array_chunk( array_map( intval( ... ), $revIds ), $updateRowsPerQuery );
 		foreach ( $updateBatches as $updateBatch ) {
 			$dbw->newUpdateQueryBuilder()
 				->update( 'revision' )

@@ -1,21 +1,22 @@
 <?php
 namespace MediaWiki\Tests\Logging;
 
+use MediaWiki\Api\ApiResult;
 use MediaWiki\Cache\GenderCache;
 use MediaWiki\Config\ServiceOptions;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\Linker\LinkRenderer;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Linker\UserLinkRenderer;
 use MediaWiki\Logging\LogEntryBase;
 use MediaWiki\Page\ExistingPageRecord;
 use MediaWiki\Page\LinkCache;
 use MediaWiki\Page\PageStore;
 use MediaWiki\Tests\Unit\Permissions\MockAuthorityTrait;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\User\UserFactory;
 use MediaWikiLangTestCase;
 use Wikimedia\IPUtils;
-use Wikimedia\Rdbms\ILoadBalancer;
+use Wikimedia\Rdbms\IConnectionProvider;
 use Wikimedia\Stats\StatsFactory;
 use Wikimedia\TestingAccessWrapper;
 
@@ -93,7 +94,7 @@ abstract class LogFormatterTestCase extends MediaWikiLangTestCase {
 			->onlyMethods( [ 'getPageByName' ] )
 			->setConstructorArgs( [
 				new ServiceOptions( PageStore::CONSTRUCTOR_OPTIONS, $services->getMainConfig() ),
-				$this->createNoOpMock( ILoadBalancer::class ),
+				$this->createNoOpMock( IConnectionProvider::class ),
 				$services->getNamespaceInfo(),
 				$services->getTitleParser(),
 				null,
@@ -120,10 +121,10 @@ abstract class LogFormatterTestCase extends MediaWikiLangTestCase {
 				$ret->mLoadedItems = true;
 				return $ret->object;
 			} );
-		$userFactory->method( 'newFromId' )->willReturnCallback( [ $origUserFactory, 'newFromId' ] );
-		$userFactory->method( 'newAnonymous' )->willReturnCallback( [ $origUserFactory, 'newAnonymous' ] );
+		$userFactory->method( 'newFromId' )->willReturnCallback( $origUserFactory->newFromId( ... ) );
+		$userFactory->method( 'newAnonymous' )->willReturnCallback( $origUserFactory->newAnonymous( ... ) );
 		$userFactory->method( 'newFromUserIdentity' )
-			->willReturnCallback( [ $origUserFactory, 'newFromUserIdentity' ] );
+			->willReturnCallback( $origUserFactory->newFromUserIdentity( ... ) );
 		$this->setService( 'UserFactory', $userFactory );
 
 		// Replace gender cache to avoid gender DB lookups
@@ -139,7 +140,7 @@ abstract class LogFormatterTestCase extends MediaWikiLangTestCase {
 
 		$this->assertSame( // ensure types and array key order
 			$extra['api'],
-			self::removeApiMetaData( $formatter->formatParametersForApi() ),
+			self::removeApiMetaData( self::renderVocabTerms( $formatter->formatParametersForApi() ) ),
 			'Api log params is equal to expected array'
 		);
 
@@ -176,8 +177,12 @@ abstract class LogFormatterTestCase extends MediaWikiLangTestCase {
 	}
 
 	protected function expandDatabaseRow( $data, $legacy ) {
+		// This imitates a row returned by DatabaseLogEntry::newSelectQueryBuilder
+		// via LoggingSelectQueryBuilder. This is missing a bunch of fields that
+		// haven't yet been needed by tests. Add as needed.
 		return [
 			// no log_id because no insert in database
+			'user_id' => $data['user'] ?? 42,
 			'log_type' => $data['type'],
 			'log_action' => $data['action'],
 			'log_timestamp' => $data['timestamp'] ?? wfTimestampNow(),
@@ -189,9 +194,12 @@ abstract class LogFormatterTestCase extends MediaWikiLangTestCase {
 			'log_page' => $data['page'] ?? 0,
 			'log_comment_text' => $data['comment'] ?? '',
 			'log_comment_data' => null,
-			'log_params' => $legacy
-				? self::encodeLegacy( $data['params'] )
-				: LogEntryBase::makeParamBlob( $data['params'] ),
+			// A string is used as the raw log_params blob, e.g. for rows in an older format
+			'log_params' => is_string( $data['params'] )
+				? $data['params']
+				: ( $legacy
+					? self::encodeLegacy( $data['params'] )
+					: LogEntryBase::makeParamBlob( $data['params'] ) ),
 			'log_deleted' => $data['deleted'] ?? 0,
 		];
 	}
@@ -202,10 +210,19 @@ abstract class LogFormatterTestCase extends MediaWikiLangTestCase {
 		return trim( strip_tags( $html ) );
 	}
 
+	/**
+	 * The parameters as API clients see them, with vocabulary terms rendered.
+	 */
+	protected static function renderVocabTerms( array $params ): array {
+		$result = new ApiResult( false );
+		$result->addValue( null, 'params', $params );
+		return $result->getResultData( [ 'params' ] );
+	}
+
 	protected static function removeApiMetaData( $val ) {
 		if ( is_array( $val ) ) {
-			unset( $val['_element'] );
-			unset( $val['_type'] );
+			unset( $val[ApiResult::META_INDEXED_TAG_NAME] );
+			unset( $val[ApiResult::META_TYPE] );
 			foreach ( $val as $key => $value ) {
 				$val[$key] = self::removeApiMetaData( $value );
 			}

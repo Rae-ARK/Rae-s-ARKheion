@@ -293,7 +293,7 @@
 			},
 			{
 				"name": "bl_deleted",
-				"comment": "One of 0, 1, or 2. If 0, the the block is not hidden. If 1, this block causes the username and block to be hidden, and the expiry must be infinite. Additionally, for a value of 1 this is denormalized into rev_deleted and the other deleted bitfields (T346716). For a value of 2, this just hides the block and leaves the username unhidden.",
+				"comment": "The low two bits hold the visibility of the block. They are one of 0, 1, or 2. If 0, the block is not hidden. If 1, this block causes the username and block to be hidden, and the expiry must be infinite. Additionally, for a value of 1 this is denormalized into rev_deleted and the other deleted bitfields (T346716). For a value of 2, this just hides the block and leaves the username unhidden. The bit with the value 4 is set if the block is deferred: the block is not enforced, and the username is not hidden, until the block materializes. This bit can be combined with any visibility value.",
 				"type": "mwtinyint",
 				"options": {
 					"notnull": true,
@@ -1125,6 +1125,116 @@
 		]
 	},
 	{
+		"name": "device_bound_session",
+		"comment": "Device Bound Session Credentials (DBSC) bindings, keyed by session id. Rows live under the virtual-devicebound DB domain: the local wiki by default, or a shared cluster when mapped in $wgVirtualDomainsMapping (wiki farms).",
+		"columns": [
+			{
+				"name": "dbs_id",
+				"type": "bigint",
+				"options": {
+					"unsigned": true,
+					"notnull": true,
+					"autoincrement": true
+				}
+			},
+			{
+				"name": "dbs_session",
+				"comment": "Session id the binding belongs to.",
+				"type": "binary",
+				"options": {
+					"notnull": true,
+					"length": 64
+				}
+			},
+			{
+				"name": "dbs_origin",
+				"comment": "Origin (scheme and host) the binding was registered for. A binding is only valid at its own origin.",
+				"type": "binary",
+				"options": {
+					"notnull": true,
+					"length": 255
+				}
+			},
+			{
+				"name": "dbs_subject",
+				"comment": "Scoped central user id, e.g. 'mw:local:123'. Enables farm-wide sign-out.",
+				"type": "binary",
+				"options": {
+					"notnull": true,
+					"length": 64
+				}
+			},
+			{
+				"name": "dbs_user_token",
+				"comment": "Hash of User::getToken() when the binding was created. Changing the user token, or bumping $wgAuthenticationTokenVersion, invalidates the binding the same way it invalidates a session. Empty until enforcement populates it.",
+				"type": "binary",
+				"options": {
+					"notnull": true,
+					"default": "",
+					"length": 43
+				}
+			},
+			{
+				"name": "dbs_binding",
+				"comment": "Serialized binding: device public key (PEM) and cookie/challenge rotation state.",
+				"type": "blob",
+				"options": {
+					"notnull": true,
+					"length": 65535
+				}
+			},
+			{
+				"name": "dbs_created",
+				"type": "mwtimestamp",
+				"options": {
+					"notnull": true
+				}
+			},
+			{
+				"name": "dbs_expires",
+				"comment": "Hard expiry, after which the user agent must re-register.",
+				"type": "mwtimestamp",
+				"options": {
+					"notnull": true
+				}
+			}
+		],
+		"indexes": [
+			{
+				"name": "dbs_origin_session",
+				"columns": [
+					"dbs_origin",
+					"dbs_session"
+				],
+				"unique": true
+			},
+			{
+				"name": "dbs_session",
+				"columns": [
+					"dbs_session"
+				],
+				"unique": false
+			},
+			{
+				"name": "dbs_subject",
+				"columns": [
+					"dbs_subject"
+				],
+				"unique": false
+			},
+			{
+				"name": "dbs_expires",
+				"columns": [
+					"dbs_expires"
+				],
+				"unique": false
+			}
+		],
+		"pk": [
+			"dbs_id"
+		]
+	},
+	{
 		"name": "existencelinks",
 		"comment": "Track dependencies on the existence of a target page, like #ifexist",
 		"columns": [
@@ -1299,6 +1409,15 @@
 				"comment": "To allow join with filerevision table",
 				"columns": [
 					"file_latest"
+				],
+				"unique": false
+			},
+			{
+				"name": "file_type_name",
+				"comment": "To filter files by type",
+				"columns": [
+					"file_type",
+					"file_name"
 				],
 				"unique": false
 			}
@@ -2731,7 +2850,7 @@
 			},
 			{
 				"name": "log_params",
-				"comment": "LF separated list (old system) or serialized PHP array (new system)",
+				"comment": "LF separated list (very old system), serialized PHP array, or JSON (see $wgLogParamsMigrationStage)",
 				"type": "blob",
 				"options": {
 					"notnull": true,
@@ -5152,6 +5271,47 @@
 		"pk": [
 			"uas_shard",
 			"uas_year"
+		]
+	},
+	{
+		"name": "user_editcount",
+		"comment": "Stores user edit counts, distributed across shards to support high-volume update scenarios. Each user can have multiple rows (shards) with their edit count split across them. The total edit count for a user is the sum of uec_count across all shards for that user.",
+		"columns": [
+			{
+				"name": "uec_user",
+				"comment": "Key to user.user_id",
+				"type": "integer",
+				"options": {
+					"unsigned": true,
+					"notnull": true
+				}
+			},
+			{
+				"name": "uec_shard",
+				"comment": "Shard number for distributing write load. Multiple rows per user allow concurrent updates without lock contention.",
+				"type": "mwtinyint",
+				"options": {
+					"unsigned": true,
+					"notnull": true,
+					"default": 0,
+					"length": 4
+				}
+			},
+			{
+				"name": "uec_count",
+				"comment": "Edit count for this shard.",
+				"type": "integer",
+				"options": {
+					"unsigned": true,
+					"notnull": true,
+					"default": 0
+				}
+			}
+		],
+		"indexes": [],
+		"pk": [
+			"uec_user",
+			"uec_shard"
 		]
 	},
 	{

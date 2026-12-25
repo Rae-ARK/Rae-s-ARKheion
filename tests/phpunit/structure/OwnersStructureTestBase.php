@@ -78,8 +78,7 @@ abstract class OwnersStructureTestBase extends TestCase {
 			} elseif ( self::isMetadataLine( $line ) ) {
 				[ $currentSection, $currentListKey ] = self::processMetadataLine(
 					$line,
-					$currentSection,
-					$currentListKey
+					$currentSection
 				);
 			} elseif ( self::isBulletedListItem( $line ) ) {
 				$currentSection = self::addBulletedItem( $line, $currentSection, $currentListKey );
@@ -130,13 +129,11 @@ abstract class OwnersStructureTestBase extends TestCase {
 	 *
 	 * @param string $line The metadata line to process
 	 * @param array|null $section Current section being built
-	 * @param string|null $currentListKey Current list key being populated
 	 * @return array Tuple of [updated section, updated currentListKey]
 	 */
 	private static function processMetadataLine(
 		string $line,
-		?array $section,
-		?string $currentListKey
+		?array $section
 	): array {
 		[ $label, $value ] = explode( ':', substr( $line, 2 ), 2 );
 		$label = trim( $label );
@@ -401,7 +398,20 @@ abstract class OwnersStructureTestBase extends TestCase {
 		$ownedFolders = $ownership['folders'];
 		$ownedFiles = $ownership['files'];
 
+		// check owned files
+		foreach ( $ownedFiles as $file ) {
+			$this->assertTrue(
+				is_file( $this->getRootFolder() . '/' . $file ),
+				"File $file exists in the repository."
+			);
+		}
+
 		foreach ( $folders as $checkFolder ) {
+			// check folder exists
+			$this->assertTrue(
+				is_dir( $this->getRootFolder() . '/' . $checkFolder ),
+				"Folder $checkFolder exists in the repository."
+			);
 			$this->checkFilesAreOwned(
 				$this->getFilesInFolder( $checkFolder ),
 				$ownedFiles,

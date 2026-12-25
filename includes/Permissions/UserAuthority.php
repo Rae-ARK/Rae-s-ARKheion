@@ -9,10 +9,12 @@ namespace MediaWiki\Permissions;
 use InvalidArgumentException;
 use MediaWiki\Block\Block;
 use MediaWiki\Block\BlockErrorFormatter;
+use MediaWiki\Block\DatabaseBlock;
+use MediaWiki\Block\DeferredBlockMaterializer;
 use MediaWiki\Context\IContextSource;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Page\PageIdentity;
 use MediaWiki\Request\WebRequest;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\TitleValue;
 use MediaWiki\User\User;
 use MediaWiki\User\UserIdentity;
@@ -86,6 +88,7 @@ class UserAuthority implements Authority {
 	private WebRequest $request;
 	private IContextSource $uiContext;
 	private BlockErrorFormatter $blockErrorFormatter;
+	private DeferredBlockMaterializer $deferredBlockMaterializer;
 
 	/**
 	 * @param User $user
@@ -94,6 +97,7 @@ class UserAuthority implements Authority {
 	 * @param PermissionManager $permissionManager
 	 * @param RateLimiter $rateLimiter
 	 * @param BlockErrorFormatter $blockErrorFormatter
+	 * @param DeferredBlockMaterializer $deferredBlockMaterializer
 	 */
 	public function __construct(
 		User $user,
@@ -101,7 +105,8 @@ class UserAuthority implements Authority {
 		IContextSource $uiContext,
 		PermissionManager $permissionManager,
 		RateLimiter $rateLimiter,
-		BlockErrorFormatter $blockErrorFormatter
+		BlockErrorFormatter $blockErrorFormatter,
+		DeferredBlockMaterializer $deferredBlockMaterializer
 	) {
 		$this->actor = $user;
 		$this->request = $request;
@@ -109,6 +114,7 @@ class UserAuthority implements Authority {
 		$this->permissionManager = $permissionManager;
 		$this->rateLimiter = $rateLimiter;
 		$this->blockErrorFormatter = $blockErrorFormatter;
+		$this->deferredBlockMaterializer = $deferredBlockMaterializer;
 		$this->useLimitCache = !defined( 'MW_PHPUNIT_TEST' );
 	}
 
@@ -193,8 +199,13 @@ class UserAuthority implements Authority {
 		?PermissionStatus $status = null
 	): bool {
 		// Any side-effects can be added here.
+		$deferredBlocks = $this->materializeDeferredBlocks( $action );
 
 		$userBlock = $this->getApplicableBlock( PermissionManager::RIGOR_SECURE, $action );
+		$userBlock = $this->deferredBlockMaterializer->mergeDeferredAndOrdinaryBlocks(
+			$deferredBlocks,
+			$userBlock
+		);
 
 		return $this->internalAllowed(
 			$action,
@@ -231,16 +242,40 @@ class UserAuthority implements Authority {
 		?PermissionStatus $status = null
 	): bool {
 		// Any side-effects can be added here.
+		$deferredBlocks = $this->materializeDeferredBlocks( $action, $target );
 
 		// Note that we need to use RIGOR_SECURE here to ensure that we do not
 		// miss a user block or page protection due to replication lag.
-		return $this->internalCan(
+		$result = $this->internalCan(
 			PermissionManager::RIGOR_SECURE,
 			$action,
 			$target,
 			$status,
 			1 // count a hit towards the rate limit
 		);
+
+		if ( !$status ) {
+			return $result && !$deferredBlocks;
+		}
+
+		// internalCan() does not see the blocks that stay deferred
+		foreach ( $deferredBlocks as $block ) {
+			if ( $block->isDeferred() ) {
+				$this->addBlockErrors( $block, $action, $status );
+			}
+		}
+
+		// Merge the just materialized blocks with ordinary ones
+		$statusBlock = $status->getBlock();
+		$statusBlock = $this->deferredBlockMaterializer->mergeDeferredAndOrdinaryBlocks(
+			$deferredBlocks,
+			$statusBlock
+		);
+		if ( $statusBlock ) {
+			$status->setBlock( $statusBlock );
+		}
+
+		return $status->isOK();
 	}
 
 	/**
@@ -268,6 +303,9 @@ class UserAuthority implements Authority {
 			);
 		}
 
+		// FIXME this should use getUserRightStatus() directly, but we currently can't pass
+		// in $this->uiContext. Trying to use RequestContext::getMain() directly here leads to
+		// infinite recursion in various tests.
 		if ( !$this->permissionManager->userHasRight( $this->actor, $action ) ) {
 			if ( !$status ) {
 				return false;
@@ -287,16 +325,7 @@ class UserAuthority implements Authority {
 				return false;
 			}
 
-			$messages = $this->blockErrorFormatter->getMessages(
-				$userBlock,
-				$this->actor,
-				$this->request->getIP()
-			);
-
-			$status->setPermission( $action );
-			foreach ( $messages as $message ) {
-				$status->fatal( $message );
-			}
+			$this->addBlockErrors( $userBlock, $action, $status );
 		}
 
 		// Check and bump the rate limit.
@@ -434,6 +463,36 @@ class UserAuthority implements Authority {
 
 		// if we remembered "false", return null
 		return $this->userBlock ?: null;
+	}
+
+	/**
+	 * The user attempts the action, so the deferred blocks that prevent it must
+	 * materialize before the block check.
+	 * @return DatabaseBlock[] The blocks that materialized or would materialize are returned.
+	 */
+	private function materializeDeferredBlocks( string $action, ?PageIdentity $target = null ): array {
+		$materializedBlocks = $this->deferredBlockMaterializer->materializeForAction(
+			$action,
+			$this->actor,
+			$target
+		);
+		if ( $materializedBlocks ) {
+			$this->userBlock = null;
+		}
+		return $materializedBlocks;
+	}
+
+	private function addBlockErrors( Block $block, string $action, PermissionStatus $status ): void {
+		$messages = $this->blockErrorFormatter->getMessages(
+			$block,
+			$this->actor,
+			$this->request->getIP()
+		);
+
+		$status->setPermission( $action );
+		foreach ( $messages as $message ) {
+			$status->fatal( $message );
+		}
 	}
 
 	private function getApplicableBlock(

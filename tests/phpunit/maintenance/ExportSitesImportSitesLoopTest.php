@@ -4,18 +4,27 @@ namespace MediaWiki\Tests\Maintenance;
 
 use ExportSites;
 use ImportSites;
+use MediaWiki\Site\DBSiteStore;
 use MediaWiki\Site\MediaWikiSite;
 use MediaWiki\Site\Site;
 
 /**
  * Tests that a XML file exported by {@link ExportSites} can be imported by {@link ImportSites}.
  *
+ * @deprecated since 1.48
  * @covers \ExportSites
  * @covers \ImportSites
  * @group Database
  * @author Dreamy Jazz
  */
 class ExportSitesImportSitesLoopTest extends MaintenanceBaseTestCase {
+
+	public function setUp(): void {
+		$this->setService( 'SiteLookup', new DBSiteStore(
+			$this->getServiceContainer()->getConnectionProvider(),
+			$this->getServiceContainer()->getSiteSanitizer()
+		) );
+	}
 
 	protected function getMaintenanceClass() {
 		// No-op, as the ->maintenance property is not used. We will need to extend MaintenanceBaseTestCase to hide
@@ -25,18 +34,16 @@ class ExportSitesImportSitesLoopTest extends MaintenanceBaseTestCase {
 
 	private function setUpSitesStoreForTest() {
 		// Copied, with modification, from SiteExporter::provideRoundTrip
-		$foo = Site::newForType( Site::TYPE_UNKNOWN );
+		$foo = new Site();
 		$foo->setGlobalId( 'Foo' );
 
-		$dewiki = Site::newForType( Site::TYPE_MEDIAWIKI );
+		$dewiki = new MediaWikiSite();
 		$dewiki->setGlobalId( 'dewiki' );
 		$dewiki->setGroup( 'wikipedia' );
-		$dewiki->setForward( true );
 		$dewiki->addLocalId( Site::ID_INTERWIKI, 'wikipedia' );
 		$dewiki->addLocalId( Site::ID_EQUIVALENT, 'de' );
 		$dewiki->setPath( Site::PATH_LINK, 'http://de.wikipedia.org/w/' );
 		$dewiki->setPath( MediaWikiSite::PATH_PAGE, 'http://de.wikipedia.org/wiki/' );
-		$dewiki->setSource( 'meta.wikimedia.org' );
 
 		$this->getServiceContainer()->getSiteStore()->saveSites( [ $foo, $dewiki ] );
 		return $this->getServiceContainer()->getSiteLookup()->getSites();

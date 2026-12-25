@@ -1,6 +1,5 @@
 <?php
 
-use MediaWiki\Content\WikitextContent;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\MainConfigNames;
 use MediaWiki\RecentChanges\ChangesListQuery\WatchlistLabelCondition;
@@ -210,6 +209,24 @@ class EnhancedChangesListTest extends MediaWikiLangTestCase {
 		$this->assertCount( 1, $matches[0] );
 	}
 
+	public function testGroupedLineShowsNumberOfWatchingUsersWithTooltip(): void {
+		$enhancedChangesList = $this->newEnhancedChangesList();
+		$enhancedChangesList->beginRecentChangesList();
+
+		$recentChange1 = $this->getEditChange( '20131103092153', 'Cat' );
+		$recentChange1->numberofWatchingusers = 3;
+		$enhancedChangesList->recentChangesLine( $recentChange1, false );
+
+		$recentChange2 = $this->getEditChange( '20131103092253', 'Cat' );
+		$recentChange2->numberofWatchingusers = 3;
+		$enhancedChangesList->recentChangesLine( $recentChange2, false );
+
+		$html = $enhancedChangesList->endRecentChangesList();
+
+		$this->assertMatchesRegularExpression( '/<abbr class="mw-changeslist-watching-users" title="[^"]+">\[3\]<\/abbr>/', $html );
+		$this->assertStringNotContainsString( '&lt;abbr', $html );
+	}
+
 	public function testGroupedLineDoesNotShowLabelsWhenDisabled(): void {
 		$this->overrideConfigValue( MainConfigNames::EnableWatchlistLabels, false );
 
@@ -381,23 +398,14 @@ class EnhancedChangesListTest extends MediaWikiLangTestCase {
 	 * @return RecentChange
 	 */
 	private function getCategorizationChange( $timestamp, $thisId, $lastId ) {
-		$wikiPage = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( Title::makeTitle( NS_MAIN, 'Testpage' ) );
-		$wikiPage->doUserEditContent(
-			new WikitextContent( 'Some random text' ),
-			$this->getTestSysop()->getUser(),
-			'page created'
-		);
+		$this->editPage( Title::makeTitle( NS_MAIN, 'Testpage' ), 'Some random text' );
 
-		$wikiPage = $this->getServiceContainer()->getWikiPageFactory()->newFromTitle( Title::makeTitle( NS_CATEGORY, 'Foo' ) );
-		$wikiPage->doUserEditContent(
-			new WikitextContent( 'Some random text' ),
-			$this->getTestSysop()->getUser(),
-			'category page created'
-		);
+		$status = $this->editPage( Title::makeTitle( NS_CATEGORY, 'Foo' ), 'Some random text' );
+		$pageId = $status->getNewRevision()->getPageId();
 
 		$user = $this->getMutableTestUser()->getUser();
 		$recentChange = $this->testRecentChangesHelper->makeCategorizationRecentChange(
-			$user, 'Category:Foo', $wikiPage->getId(), $thisId, $lastId, $timestamp
+			$user, 'Category:Foo', $pageId, $thisId, $lastId, $timestamp
 		);
 
 		return $recentChange;

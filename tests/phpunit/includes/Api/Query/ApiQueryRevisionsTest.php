@@ -4,18 +4,16 @@ namespace MediaWiki\Tests\Api\Query;
 
 use MediaWiki\Api\ApiMain;
 use MediaWiki\Api\ApiQueryRevisions;
-use MediaWiki\CommentStore\CommentStoreComment;
-use MediaWiki\Content\WikitextContent;
 use MediaWiki\Context\RequestContext;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Permissions\Authority;
 use MediaWiki\Permissions\UltimateAuthority;
 use MediaWiki\Request\FauxRequest;
-use MediaWiki\Revision\SlotRecord;
 use MediaWiki\Tests\Api\ApiTestCase;
 use MediaWiki\Tests\ChangeTags\RestrictedTagTestTrait;
 use MediaWiki\Tests\Unit\Permissions\MockAuthorityTrait;
 use MediaWiki\Tests\User\TempUser\TempUserTestTrait;
+use MediaWiki\Title\Title;
 use MediaWiki\User\UserIdentityValue;
 
 /**
@@ -35,10 +33,7 @@ class ApiQueryRevisionsTest extends ApiTestCase {
 	public function testContentComesWithContentModelAndFormat() {
 		$pageName = 'Help:' . __METHOD__;
 		$page = $this->getExistingTestPage( $pageName );
-		$user = $this->getTestUser()->getUser();
-		$page->newPageUpdater( $user )
-			->setContent( SlotRecord::MAIN, new WikitextContent( 'Some text' ) )
-			->saveRevision( CommentStoreComment::newUnsavedComment( 'inserting content' ) );
+		$this->editPage( $page, 'Some text' );
 
 		$apiResult = $this->doApiRequest( [
 			'action' => 'query',
@@ -97,11 +92,8 @@ class ApiQueryRevisionsTest extends ApiTestCase {
 	public function testResolvesPrevNextInDiffto() {
 		$pageName = 'Help:' . __METHOD__;
 		$page = $this->getExistingTestPage( $pageName );
-		$user = $this->getTestUser()->getUser();
 
-		$revRecord = $page->newPageUpdater( $user )
-			->setContent( SlotRecord::MAIN, new WikitextContent( 'Some text' ) )
-			->saveRevision( CommentStoreComment::newUnsavedComment( 'inserting more content' ) );
+		$revRecord = $this->editPage( $page, 'Some text' )->getNewRevision();
 
 		[ $rvDiffToPrev ] = $this->doApiRequest( [
 			'action' => 'query',
@@ -146,6 +138,47 @@ class ApiQueryRevisionsTest extends ApiTestCase {
 	}
 
 	/**
+	 * @covers \MediaWiki\Api\ApiQueryRevisionsBase
+	 */
+	public function testDifftoRevisionOnUnreadablePageIsNotDiffed() {
+		$readablePage = $this->getExistingTestPage( 'Help:' . __METHOD__ . '/Readable' );
+		$restrictedPage = $this->getExistingTestPage( 'Help:' . __METHOD__ . '/Restricted' );
+		$restrictedRev = $this->editPage( $restrictedPage, 'RestrictedSecretText' )->getNewRevision();
+		$params = [
+			'action' => 'query',
+			'prop' => 'revisions',
+			'revids' => $readablePage->getLatest(),
+			'rvdiffto' => $restrictedRev->getId(),
+			'errorformat' => 'raw',
+		];
+
+		// Control: while the target page is readable, its text is diffed
+		[ $readableResult ] = $this->doApiRequest( $params );
+		$this->assertStringContainsString(
+			'RestrictedSecretText',
+			$readableResult['query']['pages'][$readablePage->getId()]['revisions'][0]['diff']['body']
+		);
+
+		$restrictedTitle = $restrictedPage->getTitle();
+		$this->setTemporaryHook( 'getUserPermissionsErrors',
+			static function ( Title $page, &$user, $action, &$result ) use ( $restrictedTitle ) {
+				if ( $page->equals( $restrictedTitle ) && $action === 'read' ) {
+					$result = false;
+					return false;
+				}
+			} );
+
+		// Once the target page is unreadable, the same request must not leak its text
+		[ $restrictedResult ] = $this->doApiRequest( $params );
+		$this->assertArrayNotHasKey(
+			'diff',
+			$restrictedResult['query']['pages'][$readablePage->getId()]['revisions'][0]
+		);
+		$this->assertStringNotContainsString( 'RestrictedSecretText', json_encode( $restrictedResult ) );
+		$this->assertContains( 'difftohidden', array_column( $restrictedResult['warnings'], 'code' ) );
+	}
+
+	/**
 	 * @dataProvider provideSectionNewTestCases
 	 * @param string $pageContent
 	 * @param string $expectedSectionContent
@@ -157,10 +190,7 @@ class ApiQueryRevisionsTest extends ApiTestCase {
 	) {
 		$pageName = 'Help:' . __METHOD__;
 		$page = $this->getExistingTestPage( $pageName );
-		$user = $this->getTestUser()->getUser();
-		$revRecord = $page->newPageUpdater( $user )
-			->setContent( SlotRecord::MAIN, new WikitextContent( $pageContent ) )
-			->saveRevision( CommentStoreComment::newUnsavedComment( 'inserting content' ) );
+		$revRecord = $this->editPage( $page, $pageContent )->getNewRevision();
 
 		[ $response ] = $this->doApiRequest( [
 			'action' => 'query',

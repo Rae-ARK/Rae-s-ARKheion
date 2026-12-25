@@ -10,7 +10,6 @@ use MediaWiki\Config\Config;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Output\OutputPage;
 use MediaWiki\Preferences\DefaultPreferencesFactory;
-use MediaWiki\Request\WebRequest;
 use Wikimedia\Minify\CSSMin;
 
 /**
@@ -279,17 +278,11 @@ class SkinModule extends FileModule {
 	 * - lessMessages: Interface message keys to export as LESS variables.
 	 *   See also LessVarFileModule.
 	 *
-	 * @param string|null $localBasePath
-	 * @param string|null $remoteBasePath
 	 * @see Additional options at $wgResourceModules
 	 */
-	public function __construct(
-		array $options = [],
-		$localBasePath = null,
-		$remoteBasePath = null
-	) {
+	public function __construct( array $options = [] ) {
 		$features = $options['features'] ?? self::DEFAULT_FEATURES_ABSENT;
-		$listMode = array_keys( $features ) === range( 0, count( $features ) - 1 );
+		$listMode = $features && array_is_list( $features );
 
 		$messages = '';
 		// NOTE: Compatibility is only applied when features are provided
@@ -332,7 +325,7 @@ class SkinModule extends FileModule {
 			$messages .= 'More information can be found at [[mw:Manual:ResourceLoaderSkinModule]]. ';
 			$options['deprecated'] = $messages;
 		}
-		parent::__construct( $options, $localBasePath, $remoteBasePath );
+		parent::__construct( $options );
 	}
 
 	/**
@@ -410,12 +403,7 @@ class SkinModule extends FileModule {
 	public function getFeatureFilePaths() {
 		// Bypass the current module paths so that these files are served from core,
 		// instead of the individual skin's module directory.
-		[ $defaultLocalBasePath, $defaultRemoteBasePath ] =
-			FileModule::extractBasePaths(
-				[],
-				null,
-				$this->getConfig()->get( MainConfigNames::ResourceBasePath )
-			);
+		$defaultLocalBasePath = FileModule::extractBasePaths();
 
 		$featureFilePaths = [];
 
@@ -425,8 +413,7 @@ class SkinModule extends FileModule {
 					foreach ( $files as $filepath ) {
 						$featureFilePaths[$mediaType][] = new FilePath(
 							$filepath,
-							$defaultLocalBasePath,
-							$defaultRemoteBasePath
+							$defaultLocalBasePath
 						);
 					}
 				}
@@ -441,13 +428,11 @@ class SkinModule extends FileModule {
 	 *
 	 * @param array $featureStyles
 	 * @param array $parentStyles
-	 * @param WebRequest $request
-	 *
 	 * @return array
 	 */
-	private function combineFeatureAndParentStyles( $featureStyles, $parentStyles, $request ) {
-		$combinedFeatureStyles = ResourceLoader::makeCombinedStyles( $featureStyles, $request );
-		$combinedParentStyles = ResourceLoader::makeCombinedStyles( $parentStyles, $request );
+	private function combineFeatureAndParentStyles( $featureStyles, $parentStyles ) {
+		$combinedFeatureStyles = ResourceLoader::makeCombinedStyles( $featureStyles );
+		$combinedParentStyles = ResourceLoader::makeCombinedStyles( $parentStyles );
 		$combinedStyles = array_merge( $combinedFeatureStyles, $combinedParentStyles );
 		return [ '' => $combinedStyles ];
 	}
@@ -510,7 +495,7 @@ class SkinModule extends FileModule {
 		$isAccessibilityEnabled = in_array( 'accessibility', $this->features );
 
 		$config = $this->getConfig();
-		$limits = $config->get( 'ThumbLimits' );
+		$limits = $config->get( MainConfigNames::ThumbLimits );
 
 		// @todo: these may be converted to em units at later point in project (pending feedback)
 		// @todo: This may be moved to a dedicated module later on to group user customizations
@@ -518,18 +503,25 @@ class SkinModule extends FileModule {
 		if ( $isAccessibilityEnabled ) {
 			[ $smallSize, $defaultSize, $largeSize ] = DefaultPreferencesFactory::getNormalizedThumbSizes(
 				$config->get( MainConfigNames::ThumbLimits ),
-				$config->get( 'DefaultUserOptions' )
+				$config->get( MainConfigNames::DefaultUserOptions )
 			);
 			$featureStyles['all'][] = <<<CSS
 :root {
 	--image-size-small: {$smallSize}px;
 	--image-size-standard: {$defaultSize}px;
 	--image-size-large: {$largeSize}px;
+	--image-size-user: var( --image-size-standard );
+}
+html.skin-thumbsize-clientpref-small {
+	--image-size-user: var( --image-size-small );
+}
+html.skin-thumbsize-clientpref-large {
+	--image-size-user: var( --image-size-large );
 }
 CSS;
 		}
 
-		return $this->combineFeatureAndParentStyles( $featureStyles, $parentStyles, $context->getRequest() );
+		return $this->combineFeatureAndParentStyles( $featureStyles, $parentStyles );
 	}
 
 	public function getPreloadLinks( Context $context ): array {
@@ -731,7 +723,7 @@ CSS;
 		$logos = self::getAvailableLogos( $config, $context->getLanguage() );
 		[ $smallSize, $defaultSize, $largeSize ] = DefaultPreferencesFactory::getNormalizedThumbSizes(
 			$config->get( MainConfigNames::ThumbLimits ),
-			$config->get( 'DefaultUserOptions' )
+			$config->get( MainConfigNames::DefaultUserOptions )
 		);
 
 		$lessVars[ 'image-size-standard' ] = $defaultSize;
@@ -752,7 +744,8 @@ CSS;
 		$summary = parent::getDefinitionSummary( $context );
 		$config = $this->getConfig();
 		$summary[] = [
-			'thumblimits' => $config->get( 'ThumbLimits' ),
+			'csslastmodified' => '2026-06-22',
+			'thumblimits' => $config->get( MainConfigNames::ThumbLimits ),
 			'logos' => self::getAvailableLogos( $config, $context->getLanguage() ),
 		];
 		return $summary;

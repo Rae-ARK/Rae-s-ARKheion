@@ -3,6 +3,7 @@
  * @license GPL-2.0-or-later
  */
 
+use GuzzleHttp\Handler\MockHandler;
 use MediaWiki\Config\ServiceOptions;
 use MediaWiki\Http\HttpRequestFactory;
 use MediaWiki\Http\MWHttpRequest;
@@ -19,26 +20,22 @@ use Wikimedia\Http\MultiHttpClient;
  *
  * @stable to use in extensions
  * @since 1.36
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait MockHttpTrait {
-	/**
-	 * @see MediaWikiIntegrationTestCase::setService()
-	 *
-	 * @param string $name
-	 * @phpcs:ignore MediaWiki.Commenting.FunctionComment.ObjectTypeHintParam
-	 * @param object|callable $service
-	 */
-	abstract protected function setService( string $name, $service );
+
+	use MediaWikiTestCaseTrait;
 
 	/**
 	 * Install a mock HttpRequestFactory in MediaWikiServices, for the duration
 	 * of the current test case.
 	 *
-	 * @param null|string|array|callable|MWHttpRequest|MultiHttpClient|GuzzleHttp\Client $request
+	 * @param null|string|array|callable|MWHttpRequest|MockHandler|MultiHttpClient|GuzzleHttp\Client $request
 	 *        A list of MWHttpRequest to return on consecutive calls to HttpRequestFactory::create().
 	 *        These MWHttpRequest also represent the desired response.
 	 *        For convenience, a single MWHttpRequest can be given,
 	 *        or a callable producing such an MWHttpRequest,
+	 *        or a MockHandler of Guzzle,
 	 *        or a string that will be used as the response body of a successful request.
 	 *        If a MultiHttpClient is given, createMultiClient() is supported.
 	 *        If a GuzzleHttp\Client is given, createGuzzleClient() is supported.
@@ -56,11 +53,12 @@ trait MockHttpTrait {
 	/**
 	 * Return a mock HttpRequestFactory in MediaWikiServices.
 	 *
-	 * @param null|string|array|callable|MWHttpRequest|MultiHttpClient $request A list of
-	 *        MWHttpRequest to return on consecutive calls to HttpRequestFactory::create().
+	 * @param null|string|array|callable|MWHttpRequest|MockHandler|MultiHttpClient|GuzzleHttp\Client $request
+	 *        A list of MWHttpRequest to return on consecutive calls to HttpRequestFactory::create().
 	 *        These MWHttpRequest also represent the desired response.
 	 *        For convenience, a single MWHttpRequest can be given,
 	 *        or a callable producing such an MWHttpRequest,
+	 *        or a MockHandler of Guzzle,
 	 *        or a string that will be used as the response body of a successful request.
 	 *        If a MultiHttpClient is given, createMultiClient() is supported.
 	 *        If a GuzzleHttp\Client is given, createGuzzleClient() is supported.
@@ -77,17 +75,20 @@ trait MockHttpTrait {
 			MainConfigNames::HTTPConnectTimeout => 1,
 			MainConfigNames::HTTPMaxTimeout => 1,
 			MainConfigNames::HTTPMaxConnectTimeout => 1,
+			MainConfigNames::HTTPUserAgentContact => 'https://contact.test',
 			MainConfigNames::LocalVirtualHosts => [],
 			MainConfigNames::LocalHTTPProxy => false,
 		] );
+		$logger = new NullLogger();
+		$realRequestFactory = new HttpRequestFactory( $options, $logger );
 
-		$failCallback = static function ( /* discard any arguments */ ) {
+		$failCallback = static function ( /* discard any arguments */ ): never {
 			TestCase::fail( 'method should not be called' );
 		};
 
 		/** @var HttpRequestFactory|MockObject $mockHttpRequestFactory */
 		$mockHttpRequestFactory = $this->getMockBuilder( HttpRequestFactory::class )
-			->setConstructorArgs( [ $options, new NullLogger() ] )
+			->setConstructorArgs( [ $options, $logger ] )
 			->onlyMethods( [ 'create', 'createMultiClient', 'createGuzzleClient' ] )
 			->getMock();
 
@@ -119,6 +120,18 @@ trait MockHttpTrait {
 		} elseif ( $request instanceof MWHttpRequest ) {
 			$mockHttpRequestFactory->method( 'create' )
 				->willReturn( $request );
+		} elseif ( $request instanceof MockHandler ) {
+			$mockHttpRequestFactory->method( 'create' )
+				->willReturnCallback(
+					static function (
+						$url,
+						array $requestOptions = [],
+						$caller = __METHOD__
+					) use ( $realRequestFactory, $request ) {
+						$requestOptions['handler'] = $request;
+						return $realRequestFactory->create( $url, $requestOptions, $caller );
+					}
+				);
 		} elseif ( is_callable( $request ) ) {
 			$mockHttpRequestFactory->method( 'create' )
 				->willReturnCallback( $request );
@@ -184,7 +197,12 @@ trait MockHttpTrait {
 		$mockHttpRequest->method( 'getResponseHeaders' )->willReturn( $headers );
 		$mockHttpRequest->method( 'getResponseHeader' )->willReturnCallback(
 			static function ( $name ) use ( $headers ) {
-				return $headers[$name] ?? null;
+				foreach ( $headers as $headerName => $value ) {
+					if ( strtolower( $headerName ) === $name ) {
+						return $value;
+					}
+				}
+				return null;
 			}
 		);
 

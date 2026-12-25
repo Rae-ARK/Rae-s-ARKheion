@@ -12,6 +12,7 @@ use BadMethodCallException;
 use InvalidArgumentException;
 use MediaWiki\Auth\AuthenticationRequest;
 use MediaWiki\Auth\AuthManager;
+use MediaWiki\Auth\TemporaryPasswordAuthenticationRequest;
 use MediaWiki\Block\AbstractBlock;
 use MediaWiki\Block\Block;
 use MediaWiki\Block\DatabaseBlock;
@@ -191,7 +192,7 @@ class User implements Stringable, Authority, UserIdentity, UserEmailContact {
 	// @{
 	/** @var int */
 	public $mId;
-	/** @var string */
+	/** @var string|false */
 	public $mName;
 	/**
 	 * Switched from protected to public for use in UserFactory
@@ -442,26 +443,22 @@ class User implements Stringable, Authority, UserIdentity, UserEmailContact {
 					MediaWikiServices::getInstance()->getDBLoadBalancerFactory(),
 					$flags
 				);
-				$queryBuilder = $dbr->newSelectQueryBuilder()
-					->select( [ 'actor_id', 'actor_user', 'actor_name' ] )
-					->from( 'actor' )
-					->recency( $flags );
-				if ( $this->mFrom === 'name' ) {
-					// make sure to use normalized form of IP for anonymous users
-					$queryBuilder->where( [ 'actor_name' => IPUtils::sanitizeIP( $this->mName ) ] );
-				} else {
-					$queryBuilder->where( [ 'actor_id' => $this->mActorId ] );
-				}
-				$row = $queryBuilder->caller( __METHOD__ )->fetchRow();
 
-				if ( !$row ) {
-					// Ugh.
+				$actorStore = MediaWikiServices::getInstance()->getActorStore();
+				if ( $this->mFrom === 'name' ) {
+					$userIdentity = $actorStore->getUserIdentityByName( $this->mName, $flags );
+				} else {
+					$userIdentity = $actorStore->getActorById( $this->mActorId, $dbr );
+				}
+
+				if ( !$userIdentity ) {
 					$this->loadDefaults( $this->mFrom === 'name' ? $this->mName : false );
-				} elseif ( $row->actor_user ) {
-					$this->mId = $row->actor_user;
+				} elseif ( $userIdentity->isRegistered() ) {
+					$this->mId = $userIdentity->getId();
 					$this->loadFromId( $flags );
 				} else {
-					$this->loadDefaults( $row->actor_name, $row->actor_id );
+					$userName = $userIdentity->getName();
+					$this->loadDefaults( $userName, $actorStore->findActorIdByName( $userName, $dbr ) );
 				}
 				break;
 			case 'session':
@@ -543,7 +540,7 @@ class User implements Stringable, Authority, UserIdentity, UserEmailContact {
 		$data = $cache->getWithSetCallback(
 			$this->getCacheKey( $cache ),
 			$cache::TTL_HOUR,
-			function ( $oldValue, &$ttl ) use ( $cache, $wgFullyInitialised ) {
+			function ( $oldValue, &$ttl ) use ( $wgFullyInitialised ) {
 				wfDebug( "User: cache miss for user {$this->mId}" );
 
 				$this->loadFromDatabase( IDBAccessObject::READ_NORMAL );
@@ -552,12 +549,6 @@ class User implements Stringable, Authority, UserIdentity, UserEmailContact {
 				foreach ( self::$mCacheVars as $name ) {
 					$data[$name] = $this->$name;
 				}
-
-				$ttl = $cache->adaptiveTTL(
-					(int)wfTimestamp( TS::UNIX, $this->mTouched ),
-					$ttl
-				);
-
 				if ( $wgFullyInitialised ) {
 					$groupMemberships = MediaWikiServices::getInstance()
 						->getUserGroupManager()
@@ -717,10 +708,12 @@ class User implements Stringable, Authority, UserIdentity, UserEmailContact {
 
 	/**
 	 * Factory method to fetch whichever user has a given email confirmation code.
+	 *
 	 * This code is generated when an account is created or its e-mail address
 	 * has changed.
 	 *
-	 * If the code is invalid or has expired, returns NULL.
+	 * Returns the user if the code is still valid (not expired)
+	 * or if it has already been used to confirm the email.
 	 *
 	 * @see UserFactory::newFromConfirmationCode
 	 *
@@ -1790,6 +1783,29 @@ class User implements Stringable, Authority, UserIdentity, UserEmailContact {
 	}
 
 	/**
+	 * Invalidate temporary passwords sent by e-mail for this user.
+	 * This should be called after an e-mail address change (T192727).
+	 *
+	 * @since 1.48 (also backported to 1.47.1, 1.46.5, 1.45.10, 1.43.15)
+	 */
+	public function invalidateTemporaryPassword(): void {
+		if ( !$this->isRegistered() ) {
+			// Accounts not yet created (e.g. during account creation) have no temporary password
+			return;
+		}
+		$manager = MediaWikiServices::getInstance()->getAuthManager();
+		$reqs = $manager->getAuthenticationRequests( AuthManager::ACTION_REMOVE, $this );
+		$req = AuthenticationRequest::getRequestByClass( $reqs, TemporaryPasswordAuthenticationRequest::class );
+		if ( $req ) {
+			$status = $manager->allowsAuthenticationDataChange( $req );
+			if ( $status->isOK() ) {
+				// isAddition avoids invalidating the user's bot passwords
+				$manager->changeAuthenticationData( $req, isAddition: true );
+			}
+		}
+	}
+
+	/**
 	 * Get the user's current token.
 	 * @param bool $forceCreation Force the generation of a new token if the
 	 *   user doesn't have one (default=true for backwards compatibility).
@@ -2089,7 +2105,8 @@ class User implements Stringable, Authority, UserIdentity, UserEmailContact {
 	}
 
 	/**
-	 * Get whether the user is anonymous
+	 * Get whether the user is anonymous, i.e. not registered.
+	 * Please prefer {@link UserIdentity::isRegistered} from the more narrow interface if possible.
 	 * @return bool
 	 */
 	public function isAnon() {
@@ -3006,6 +3023,8 @@ class User implements Stringable, Authority, UserIdentity, UserEmailContact {
 		$this->mEmailTokenExpires = null;
 		$this->setEmailAuthenticationTimestamp( null );
 		$this->mEmail = '';
+		// Changing the e-mail address invalidates temporary password sent to the previous address (T192727)
+		$this->invalidateTemporaryPassword();
 		$this->getHookRunner()->onInvalidateEmailComplete( $this );
 		return true;
 	}
@@ -3386,7 +3405,8 @@ class User implements Stringable, Authority, UserIdentity, UserEmailContact {
 				$uiContext,
 				$services->getPermissionManager(),
 				$services->getRateLimiter(),
-				$services->getFormatterFactory()->getBlockErrorFormatter( $uiContext )
+				$services->getFormatterFactory()->getBlockErrorFormatter( $uiContext ),
+				$services->getDeferredBlockMaterializer()
 			);
 		}
 

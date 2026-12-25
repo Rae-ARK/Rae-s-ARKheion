@@ -17,6 +17,7 @@ class SitemapGeneratorTest extends \MediaWikiIntegrationTestCase {
 	private static $baseId;
 
 	public function setUp(): void {
+		ConvertibleTimestamp::setFakeTime( '2025-01-01T00:00:00Z' );
 		$this->overrideConfigValues( [
 			MainConfigNames::ExtraGenderNamespaces => [
 				NS_USER => [
@@ -53,7 +54,6 @@ class SitemapGeneratorTest extends \MediaWikiIntegrationTestCase {
 	}
 
 	private function getSitemapGenerator() {
-		ConvertibleTimestamp::setFakeTime( '2025-01-01T00:00:00Z' );
 		$services = $this->getServiceContainer();
 		return new SitemapGenerator(
 			$services->getContentLanguage(),

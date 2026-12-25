@@ -12,10 +12,10 @@ use CSSJanus;
 use InvalidArgumentException;
 use MediaWiki\Content\Content;
 use MediaWiki\Json\FormatJson;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Page\PageIdentity;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleValue;
 use MediaWiki\WikiMap\WikiMap;
@@ -64,7 +64,7 @@ class WikiModule extends Module {
 	 *     ]
 	 *   ]
 	 * ]
-	 * @see self::fetchTitleInfo()
+	 * @see self::doBatchFetch()
 	 * @see self::makeTitleKey()
 	 * @var array
 	 */
@@ -422,13 +422,14 @@ class WikiModule extends Module {
 	 * @return array
 	 */
 	public function getStyles( Context $context ) {
+		// TODO: Why does this use $wgScriptPath instead of $wgResourceBasePath
 		$remoteDir = $this->getConfig()->get( MainConfigNames::ScriptPath );
 		if ( $remoteDir === '' ) {
 			// When the site is configured with the script path at the
 			// document root, MediaWiki uses an empty string but that is
 			// not a valid URI path. Expand to a slash to avoid fatals
 			// later in CSSMin::resolveUrl().
-			// See also FilePath::extractBasePaths, T282280.
+			// See also ResourceLoader::getRemotePath, T282280.
 			$remoteDir = '/';
 		}
 
@@ -550,13 +551,13 @@ class WikiModule extends Module {
 	 */
 	protected function getTitleInfo( Context $context ) {
 		$pageNames = array_keys( $this->getPages( $context ) );
-		sort( $pageNames );
 		$titleInfo = [];
 		$db = $this->getDb();
 		if ( !WikiMap::isCurrentWikiDbDomain( $db->getDomainID() ) ) {
+			sort( $pageNames );
 			$batchKey = implode( '|', $pageNames );
 			if ( !isset( $this->titleInfo[$batchKey] ) ) {
-				$titleDetails = self::doBatchFetch( $pageNames, $db, __METHOD__ );
+				$titleDetails = static::doBatchFetch( $pageNames, $db, __METHOD__ );
 				$this->setTitleInfo( $batchKey, $titleDetails );
 			}
 			$titleInfo = $this->titleInfo[$batchKey];
@@ -596,13 +597,11 @@ class WikiModule extends Module {
 	}
 
 	/**
-	 * Get foreign wiki pages info
-	 * @param array $pages
-	 * @param IReadableDatabase $db
-	 * @param string $fname
-	 * @return array
+	 * Get title info from a foreign wiki
+	 *
+	 * @param string[] $pages
 	 */
-	public static function doBatchFetch( $pages, $db, $fname = __METHOD__ ) {
+	protected static function doBatchFetch( array $pages, IReadableDatabase $db, string $fname ): array {
 		$titleInfo = [];
 		$linkBatchFactory = MediaWikiServices::getInstance()->getLinkBatchFactory();
 		$linkbatch = $linkBatchFactory->newLinkBatch();
@@ -628,7 +627,7 @@ class WikiModule extends Module {
 					// Each revision forms a new module version hash and invalidate CDN/browser cache
 					'page_latest' => $row->page_latest,
 					// Include page_touched to allow purging if cache is poisoned (T117587, T113916)
-					'page_touched' => ConvertibleTimestamp::convert( TS_MW, $row->page_touched ),
+					'page_touched' => ConvertibleTimestamp::convert( TS::MW, $row->page_touched ),
 				];
 			}
 		}
@@ -682,7 +681,7 @@ class WikiModule extends Module {
 		foreach ( $byDomain as $domainId => $batch ) {
 			if ( !WikiMap::isCurrentWikiDbDomain( $domainId ) ) {
 				$pages = $batch['pages'];
-				$allInfo = self::doBatchFetch( $pages, $batch['db'], __METHOD__ );
+				$allInfo = static::doBatchFetch( $pages, $batch['db'], __METHOD__ );
 
 				foreach ( $batch['modules'] as $wikiModule ) {
 					$pages = $wikiModule->getPages( $context );
@@ -709,8 +708,8 @@ class WikiModule extends Module {
 				}
 			} else {
 				// Local wiki, warm up LinkCache for WikiModule::getTitleInfo
-				$linkCache = MediaWikiServices::getInstance()->getLinkCache();
-				$linkCache->executeBatch( $batch['pages'], __METHOD__ );
+				$linkBatchFactory = MediaWikiServices::getInstance()->getLinkBatchFactory();
+				$linkBatchFactory->preloadPersistentCache( $batch['pages'], __METHOD__ );
 			}
 		}
 	}

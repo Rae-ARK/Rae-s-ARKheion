@@ -4,16 +4,19 @@
 			"Asteralee",
 			"Beta16",
 			"Bultro",
-			"Luca.favorido"
+			"Luca.favorido",
+			"Matroz"
 		]
 	},
 	"cdx-breadcrumb-navigation-label": "Percorso di navigazione",
+	"cdx-breadcrumb-overflow-label": "Altre opzioni di navigazione",
 	"cdx-input-chip-aria-description": "Premi Invio per modificare o Cancella per rimuovere.",
 	"cdx-dialog-close-button-label": "Chiudi",
 	"cdx-label-optional-flag": "(facoltativo)",
 	"cdx-message-dismiss-button-label": "Chiudi",
 	"cdx-popover-close-button-label": "Chiudi",
 	"cdx-search-input-search-button-label": "Ricerca",
+	"cdx-skeleton-label": "Caricamento",
 	"cdx-table-select-all-label": "Seleziona tutte le righe",
 	"cdx-table-select-row-label": "Seleziona la riga $1 di $2",
 	"cdx-table-sort-caption": "$1 (le intestazioni delle colonne con pulsanti sono ordinabili).",

@@ -16,7 +16,6 @@ return [
 
 	'vue-test-utils' => [
 		'localBasePath' => MW_INSTALL_PATH . '/resources/lib/vue-test-utils',
-		'remoteBasePath' => "$wgResourceBasePath/resources/lib/vue-test-utils",
 		'packageFiles' => [
 			[
 				'name' => 'vue-test-utils.js',
@@ -136,11 +135,13 @@ return [
 
 	'test.MediaWiki' => [
 		'scripts' => [
+			'tests/qunit/resources/jquery.confirmable.test.js',
 			'tests/qunit/resources/jquery.highlightText.test.js',
 			'tests/qunit/resources/jquery.lengthLimit.test.js',
 			'tests/qunit/resources/jquery.makeCollapsible.test.js',
 			'tests/qunit/resources/jquery.tablesorter.test.js',
 			'tests/qunit/resources/jquery.textSelection.test.js',
+			'tests/qunit/resources/mediawiki.action/mediawiki.action.view.postEdit.test.js',
 			'tests/qunit/resources/mediawiki.api/mediawiki.api.category.test.js',
 			'tests/qunit/resources/mediawiki.api/mediawiki.api.edit.test.js',
 			'tests/qunit/resources/mediawiki.api/mediawiki.api.messages.test.js',
@@ -165,6 +166,7 @@ return [
 			'tests/qunit/resources/mediawiki.jqueryMsg.test.js',
 			'tests/qunit/resources/mediawiki.language.test.js',
 			'tests/qunit/resources/mediawiki.messagePoster/factory.test.js',
+			'tests/qunit/resources/mediawiki.messagePoster/WikitextMessagePoster.test.js',
 			'tests/qunit/resources/mediawiki.pager.codex/limitSelectors.test.js',
 			'tests/qunit/resources/mediawiki.rcfilters/dm.FilterItem.test.js',
 			'tests/qunit/resources/mediawiki.rcfilters/dm.FiltersViewModel.test.js',
@@ -173,7 +175,9 @@ return [
 			'tests/qunit/resources/mediawiki.rcfilters/UriProcessor.test.js',
 			'tests/qunit/resources/mediawiki.router.test.js',
 			'tests/qunit/resources/mediawiki.special.block/AdditionalDetailsField.test.js',
+			'tests/qunit/resources/mediawiki.page.ready/share.test.js',
 			'tests/qunit/resources/mediawiki.page.ready/wprovStrip.test.js',
+			'tests/qunit/resources/mediawiki.special.upload/warnings.test.js',
 			'tests/qunit/resources/mediawiki.storage.test.js',
 			'tests/qunit/resources/mediawiki.String.test.js',
 			'tests/qunit/resources/mediawiki.template.mustache.test.js',
@@ -210,11 +214,13 @@ return [
 		],
 		/** @phpcs-require-sorted-array */
 		'dependencies' => [
+			'jquery.confirmable',
 			'jquery.highlightText',
 			'jquery.lengthLimit',
 			'jquery.makeCollapsible',
 			'jquery.tablesorter',
 			'jquery.textSelection',
+			'mediawiki.action.view.postEdit',
 			'mediawiki.api',
 			'mediawiki.cldr',
 			'mediawiki.cookie',
@@ -234,6 +240,7 @@ return [
 			'mediawiki.rcfilters.filters.ui',
 			'mediawiki.router',
 			'mediawiki.special.block.codex',
+			'mediawiki.special.upload',
 			'mediawiki.storage',
 			'mediawiki.String',
 			'mediawiki.template',

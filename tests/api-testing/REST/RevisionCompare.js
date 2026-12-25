@@ -1,24 +1,19 @@
 'use strict';
 
 const { action, assert, REST, utils } = require( 'api-testing' );
+const useModuleSpec = require( '../useModuleSpec.js' );
 
 const chai = require( 'chai' );
 const expect = chai.expect;
 
-const chaiResponseValidator = require( 'chai-openapi-response-validator' ).default;
-
 describe( 'Revision Compare', () => {
 	const client = new REST( 'rest.php' );
-	let mindy, openApiSpec;
+	let mindy;
 
 	before( async () => {
 		mindy = await action.mindy();
 
-		const { status, text } = await client.get( '/specs/v0/module/-' );
-		assert.deepEqual( status, 200 );
-
-		openApiSpec = JSON.parse( text );
-		chai.use( chaiResponseValidator( openApiSpec ) );
+		await useModuleSpec( '-' );
 	} );
 
 	describe( 'GET /revision/{from}/compare/{to}', () => {
@@ -32,7 +27,7 @@ describe( 'Revision Compare', () => {
 			const { status, text } = await client.get( `/v1/revision/${ validRevId }/compare/${ invalidRevId }` );
 			assert.equal( status, 400 );
 
-			expect( text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( JSON.parse( text ) ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 
 		it( 'should successfully get diff between 2 valid revisions', async () => {
@@ -47,7 +42,6 @@ describe( 'Revision Compare', () => {
 			assert.nestedPropertyVal( body, 'to.id', revId2 );
 			assert.nestedProperty( body, 'diff' );
 			assert.isArray( body.diff );
-			// eslint-disable-next-line no-unused-expressions
 			expect( response ).to.satisfyApiSpec;
 		} );
 
@@ -55,7 +49,7 @@ describe( 'Revision Compare', () => {
 			const { status, text } = await client.get( `/v1/revision/${ validRevId }/compare/${ nonExistentRevId }` );
 			assert.strictEqual( status, 404 );
 
-			expect( text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( JSON.parse( text ) ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 
 		it( 'should return 400 if revision ids belong to different pages', async () => {
@@ -64,7 +58,7 @@ describe( 'Revision Compare', () => {
 			const { status, text } = await client.get( `/v1/revision/${ pageOneRev }/compare/${ pageTwoRev }` );
 			assert.strictEqual( status, 400 );
 
-			expect( text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( JSON.parse( text ) ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 	} );
 

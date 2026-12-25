@@ -5,7 +5,6 @@ use MediaWiki\Context\RequestContext;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\Interwiki\Interwiki;
 use MediaWiki\Interwiki\InterwikiLookup;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Output\OutputPage;
 use MediaWiki\Page\PageReferenceValue;
@@ -15,6 +14,7 @@ use MediaWiki\Skin\SkinFallback;
 use MediaWiki\Tests\Unit\MockBlockTrait;
 use MediaWiki\Tests\Unit\Permissions\MockAuthorityTrait;
 use MediaWiki\Tests\User\TempUser\TempUserTestTrait;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleValue;
 use MediaWiki\User\UserIdentity;
@@ -252,6 +252,67 @@ class SkinTest extends MediaWikiIntegrationTestCase {
 		$this->assertSame( $expected, $skin->isResponsive() );
 	}
 
+	/**
+	 * @dataProvider provideInitPageResponsiveOptions
+	 */
+	public function testInitPage( bool $userPrefersResponsive, bool $isResponsive, string $expectedViewportContent ) {
+		$this->overrideConfigValue( MainConfigNames::SkinMetaTags, [] );
+
+		$user = $this->getMutableTestUser()->getUser();
+		$this->getServiceContainer()->getUserOptionsManager()->setOption(
+			$user,
+			'skin-responsive',
+			$userPrefersResponsive
+		);
+
+		$skin = new class( [
+			'name' => 'testskin',
+			'responsive' => $isResponsive
+		] ) extends Skin {
+			public function outputPage() {
+			}
+		};
+		$context = new RequestContext();
+		$context->setUser( $user );
+		$context->setTitle( Title::makeTitle( NS_MAIN, 'Test' ) );
+		$skin->setContext( $context );
+
+		$out = new OutputPage( $context );
+		$skin->initPage( $out );
+
+		$viewportTags = array_values( array_filter(
+			$out->getMetaTags(),
+			static function ( $tag ) {
+				return $tag[0] === 'viewport';
+			}
+		) );
+		$this->assertCount( 1, $viewportTags, 'Exactly one viewport meta tag should be added' );
+		$this->assertSame( $expectedViewportContent, $viewportTags[0][1] );
+	}
+
+	public static function provideInitPageResponsiveOptions() {
+		yield 'skin-responsive preference is true' => [
+			true,
+			true,
+			'width=device-width, initial-scale=1.0, user-scalable=yes, minimum-scale=0.25, maximum-scale=5.0',
+		];
+		yield 'if skin-responsive preference is false, overrides skin meta tag' => [
+			false,
+			true,
+			'width=1120',
+		];
+		yield 'skin-responsive preference has no impact on non-responsive skin' => [
+			true,
+			false,
+			'width=1120',
+		];
+		yield 'non-responsive skin default to desktop viewport' => [
+			false,
+			false,
+			'width=1120',
+		];
+	}
+
 	public static function provideSkinResponsiveOptions() {
 		yield 'responsive not set' => [
 			[ 'name' => 'test', 'userPreference' => true ],
@@ -267,7 +328,7 @@ class SkinTest extends MediaWikiIntegrationTestCase {
 		];
 		yield 'responsive true, user preference false' => [
 			[ 'name' => 'test', 'responsive' => true, 'userPreference' => false ],
-			false
+			true
 		];
 		yield 'responsive false, user preference false' => [
 			[ 'name' => 'test', 'responsive' => false, 'userPreference' => false ],
@@ -737,6 +798,7 @@ class SkinTest extends MediaWikiIntegrationTestCase {
 		$this->overrideConfigValues( [
 			MainConfigNames::UploadNavigationUrl => false,
 			MainConfigNames::EnableUploads => false,
+			MainConfigNames::OutputUseFragments => null,
 		] );
 
 		$skin = new class extends Skin {
@@ -843,6 +905,7 @@ class SkinTest extends MediaWikiIntegrationTestCase {
 		$this->overrideConfigValues( [
 			MainConfigNames::UploadNavigationUrl => false,
 			MainConfigNames::EnableUploads => false,
+			MainConfigNames::EnableUserEmail => true,
 		] );
 		$foo1 = new class( 'foo' ) extends Skin {
 			public function outputPage() {
@@ -857,7 +920,7 @@ class SkinTest extends MediaWikiIntegrationTestCase {
 		$context = RequestContext::newExtraneousContext(
 			Title::makeTitle( NS_SPECIAL, 'Contributions/' . $tempUser->getName() )
 		);
-		$context->setUser( $this->getTestSysop()->getUser() );
+		$context->setUser( $this->getMutableUserWithConfirmedEmail( [ 'sysop' ] ) );
 		$foo1->setContext( $context );
 		$foo1->setRelevantUser( $tempUser );
 		$foo1->getOutput()->setArticleRelated( false );
@@ -866,6 +929,57 @@ class SkinTest extends MediaWikiIntegrationTestCase {
 		$this->assertArrayEquals(
 			[ 'contributions', 'log', 'blockip', 'mute', 'print' ],
 			array_keys( $foo1->buildSidebar()['TOOLBOX'] )
+		);
+	}
+
+	private function getMutableUserWithConfirmedEmail( array $groups = [] ): User {
+		$user = $this->getMutableTestUser( $groups )->getUser();
+		$user->setEmail( 'mute-link-test@example.org' );
+		$user->confirmEmail();
+		$user->saveSettings();
+		return $user;
+	}
+
+	public static function provideBuildSidebarMuteLink(): array {
+		return [
+			'User email enabled and the viewer has a confirmed email' => [ true, true, true ],
+			'User email disabled' => [ false, true, false ],
+			'Viewer has no confirmed email' => [ true, false, false ],
+		];
+	}
+
+	/**
+	 * @dataProvider provideBuildSidebarMuteLink
+	 */
+	public function testBuildSidebarMuteLink(
+		bool $enableUserEmail, bool $viewerHasConfirmedEmail, bool $expectMuteLink
+	) {
+		// T228932: Only link to Special:Mute when it can show its form
+		$this->clearHook( 'SidebarBeforeOutput' );
+		$this->overrideConfigValues( [
+			MainConfigNames::UploadNavigationUrl => false,
+			MainConfigNames::EnableUploads => false,
+			MainConfigNames::EnableUserEmail => $enableUserEmail,
+		] );
+		$skin = new class extends Skin {
+			public function outputPage() {
+			}
+		};
+
+		$target = $this->getTestUser()->getUser();
+		$context = RequestContext::newExtraneousContext(
+			Title::makeTitle( NS_SPECIAL, 'Contributions/' . $target->getName() )
+		);
+		$context->setUser( $viewerHasConfirmedEmail ?
+			$this->getMutableUserWithConfirmedEmail() :
+			$this->getMutableTestUser()->getUser()
+		);
+		$skin->setContext( $context );
+		$skin->setRelevantUser( $target );
+
+		$this->assertSame(
+			$expectMuteLink,
+			array_key_exists( 'mute', $skin->buildSidebar()['TOOLBOX'] )
 		);
 	}
 

@@ -365,9 +365,8 @@ class OldLocalFile extends LocalFile {
 
 	/**
 	 * Returns bitfield value
-	 * @return int
 	 */
-	public function getVisibility() {
+	public function getVisibility(): int {
 		$this->load();
 
 		return (int)$this->deleted;
@@ -482,7 +481,8 @@ class OldLocalFile extends LocalFile {
 						'fr_deleted' => 0,
 						'fr_timestamp' => $dbw->timestamp( $timestamp ),
 						'fr_metadata' => $this->getMetadataForDb( $dbw ),
-						'fr_sha1' => $this->sha1
+						'fr_sha1' => $this->sha1,
+						'fr_archive_name' => $archiveName,
 					] + $commentFields )
 				->caller( __METHOD__ )->execute();
 		}

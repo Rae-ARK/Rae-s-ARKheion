@@ -18,14 +18,16 @@ use MediaWiki\Block\BlockUserFactory;
 use MediaWiki\Block\DatabaseBlock;
 use MediaWiki\Block\DatabaseBlockStore;
 use MediaWiki\Block\Restriction\ActionRestriction;
+use MediaWiki\Block\Restriction\CreatePageNamespaceRestriction;
 use MediaWiki\Block\Restriction\NamespaceRestriction;
 use MediaWiki\Block\Restriction\PageRestriction;
 use MediaWiki\Block\Restriction\Restriction;
 use MediaWiki\MainConfigNames;
-use MediaWiki\ParamValidator\TypeDef\TitleDef;
+use MediaWiki\Message\Message;
 use MediaWiki\ParamValidator\TypeDef\UserDef;
 use MediaWiki\Status\Status;
 use MediaWiki\Title\Title;
+use MediaWiki\Title\TitleFactory;
 use MediaWiki\User\Options\UserOptionsLookup;
 use MediaWiki\User\UserIdentityLookup;
 use MediaWiki\Watchlist\WatchedItemStoreInterface;
@@ -57,6 +59,7 @@ class ApiBlock extends ApiBase {
 		private readonly DatabaseBlockStore $blockStore,
 		WatchlistManager $watchlistManager,
 		UserOptionsLookup $userOptionsLookup,
+		private readonly TitleFactory $titleFactory,
 	) {
 		parent::__construct( $main, $action );
 
@@ -84,10 +87,33 @@ class ApiBlock extends ApiBase {
 		$this->requireNoConflictingParameters( $params,
 			'id', [ 'newblock', 'reblock' ] );
 
+		// T282574: Skip page restrictions for pages that do not exist, with a
+		// warning, as is done for unknown namespaces, instead of failing the
+		// whole request
+		if ( $params['pagerestrictions'] ) {
+			$params['pagerestrictions'] = array_values( array_filter(
+				$params['pagerestrictions'],
+				function ( string $page ): bool {
+					if ( $this->titleFactory->newFromText( $page )?->exists() ) {
+						return true;
+					}
+					$this->addWarning( [
+						'paramvalidator-missingtitle',
+						$this->encodeParamName( 'pagerestrictions' ),
+						Message::plaintextParam( $page ),
+					], 'missingtitle' );
+					return false;
+				}
+			) );
+		}
+
 		$additionalBlocksStatuses = [];
 		if ( $params['id'] !== null ) {
-			$block = $this->blockStore->newFromID( $params['id'], true );
-			if ( !$block ) {
+			$block = $this->blockStore->newFromID(
+				$params['id'], true, false, $this->getAuthority()->isAllowed( 'deferredblock' )
+			);
+			$permissionChecker = $this->blockPermissionCheckerFactory->newChecker( $this->getAuthority() );
+			if ( !$block || !$permissionChecker->canSeeBlock( $block ) ) {
 				$this->dieWithError(
 					[ 'apierror-nosuchblockid', $params['id'] ],
 					'nosuchblockid' );
@@ -100,7 +126,14 @@ class ApiBlock extends ApiBase {
 			if ( $params['user'] !== null ) {
 				$target = $this->blockTargetFactory->newFromUser( $params['user'] );
 			} else {
-				$targetUser = $this->userIdentityLookup->getUserIdentityByUserId( $params['userid'] );
+				$query = $this->userIdentityLookup->newSelectQueryBuilder()
+					->whereUserIds( $params['userid'] )
+					->caller( __METHOD__ );
+				if ( !$this->getAuthority()->isAllowed( 'hideuser' ) ) {
+					// T441029: a hidden user must look like a missing user
+					$query->hidden( false );
+				}
+				$targetUser = $query->fetchUserIdentity();
 				if ( !$targetUser ) {
 					$this->dieWithError( [ 'apierror-nosuchuserid', $params['userid'] ], 'nosuchuserid' );
 				}
@@ -128,8 +161,14 @@ class ApiBlock extends ApiBase {
 					}
 				}
 			} else {
-				$blocks = $this->blockStore->newListFromTarget(
-					$target, null, false, DatabaseBlockStore::AUTO_NONE );
+				// Ignore blocks that the performer cannot see
+				$permissionChecker = $this->blockPermissionCheckerFactory->newChecker( $this->getAuthority() );
+				$blocks = array_values( array_filter(
+					$this->blockStore->newListFromTarget(
+						$target, null, false, DatabaseBlockStore::AUTO_NONE, true
+					),
+					static fn ( DatabaseBlock $block ) => $permissionChecker->canSeeBlock( $block )
+				) );
 				if ( count( $blocks ) === 0 ) {
 					$status = $this->insertBlock( $target, $params );
 				} elseif ( count( $blocks ) === 1 ) {
@@ -177,6 +216,7 @@ class ApiBlock extends ApiBase {
 		$res['autoblock'] = $params['autoblock'];
 		$res['noemail'] = $params['noemail'];
 		$res['hidename'] = $block->getHideName();
+		$res['deferred'] = $block->isDeferred();
 		$res['allowusertalk'] = $params['allowusertalk'];
 		$res['watchuser'] = $params['watchuser'];
 		if ( $watchlistExpiry ) {
@@ -190,6 +230,7 @@ class ApiBlock extends ApiBase {
 		$res['partial'] = $params['partial'];
 		$res['pagerestrictions'] = $params['pagerestrictions'];
 		$res['namespacerestrictions'] = $params['namespacerestrictions'];
+		$res['createpagenamespacerestrictions'] = $params['createpagenamespacerestrictions'];
 		$res['actionrestrictions'] = $params['actionrestrictions'];
 		$res['additionalBlocksStatuses'] = $additionalBlocksStatuses;
 
@@ -211,6 +252,7 @@ class ApiBlock extends ApiBase {
 			'isUserTalkEditBlocked' => !$params['allowusertalk'],
 			'isHideUser' => $params['hidename'],
 			'isPartial' => $params['partial'],
+			'isDeferred' => $params['deferred'],
 		];
 	}
 
@@ -231,6 +273,11 @@ class ApiBlock extends ApiBase {
 				return new NamespaceRestriction( 0, $id );
 			}, (array)$params['namespacerestrictions'] );
 			$restrictions = array_merge( $pageRestrictions, $namespaceRestrictions );
+
+			$createPageNamespaceRestrictions = array_map( static function ( $id ) {
+				return new CreatePageNamespaceRestriction( 0, $id );
+			}, (array)$params['createpagenamespacerestrictions'] );
+			$restrictions = array_merge( $restrictions, $createPageNamespaceRestrictions );
 
 			$actionRestrictions = array_map( function ( $action ) {
 				return new ActionRestriction( 0, $this->blockActionInfo->getIdFromAction( $action ) );
@@ -326,6 +373,7 @@ class ApiBlock extends ApiBase {
 			'autoblock' => false,
 			'noemail' => false,
 			'hidename' => false,
+			'deferred' => false,
 			'allowusertalk' => false,
 			'reblock' => false,
 			'newblock' => false,
@@ -354,7 +402,6 @@ class ApiBlock extends ApiBase {
 			'partial' => false,
 			'pagerestrictions' => [
 				ParamValidator::PARAM_TYPE => 'title',
-				TitleDef::PARAM_MUST_EXIST => true,
 
 				// TODO: TitleDef returns instances of TitleValue when PARAM_RETURN_OBJECT is
 				// truthy. At the time of writing,
@@ -367,6 +414,10 @@ class ApiBlock extends ApiBase {
 				ParamValidator::PARAM_ISMULTI_LIMIT2 => $pageLimit,
 			],
 			'namespacerestrictions' => [
+				ParamValidator::PARAM_ISMULTI => true,
+				ParamValidator::PARAM_TYPE => 'namespace',
+			],
+			'createpagenamespacerestrictions' => [
 				ParamValidator::PARAM_ISMULTI => true,
 				ParamValidator::PARAM_TYPE => 'namespace',
 			],

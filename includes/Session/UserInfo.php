@@ -137,7 +137,7 @@ final class UserInfo implements Stringable {
 	 * @return int
 	 */
 	public function getId() {
-		return $this->user === null ? 0 : $this->user->getId();
+		return $this->user?->getId() ?? 0;
 	}
 
 	/**
@@ -145,7 +145,7 @@ final class UserInfo implements Stringable {
 	 * @return string|null
 	 */
 	public function getName() {
-		return $this->user === null ? null : $this->user->getName();
+		return $this->user?->getName();
 	}
 
 	/**
@@ -154,7 +154,7 @@ final class UserInfo implements Stringable {
 	 * @see User::getToken()
 	 */
 	public function getToken() {
-		return $this->user === null || $this->user->getId() === 0 ? '' : $this->user->getToken( false );
+		return $this->user?->isRegistered() ? $this->user->getToken( false ) : '';
 	}
 
 	/**

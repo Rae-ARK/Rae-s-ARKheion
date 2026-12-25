@@ -7,8 +7,13 @@
  * Test that a factory class correctly forwards all arguments to the class it constructs. This is
  * useful because sometimes a class' constructor will have more arguments added, and it's easy to
  * accidentally have the factory's constructor fall out of sync.
+ *
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait FactoryArgTestTrait {
+
+	use MediaWikiTestCaseTrait;
+
 	/**
 	 * @return string Name of factory class
 	 */
@@ -93,23 +98,25 @@ trait FactoryArgTestTrait {
 		}
 
 		$pos = $param->getPosition();
-
 		$type = $param->getType();
-		if ( !$type || $type->getName() === 'string' ) {
+
+		if ( $type === null ) {
 			// Optimistically assume a string is okay
 			return "some unlikely string $pos";
 		}
+		// Reject ReflectionUnionType and ReflectionIntersectionType here
+		$this->assertInstanceOf( ReflectionNamedType::class, $type );
 
 		$type = $type->getName();
-
+		if ( $type === 'string' ) {
+			return "some unlikely string $pos";
+		}
 		if ( $type === 'array' || $type === 'iterable' ) {
 			return [ "some unlikely string $pos" ];
 		}
-
 		if ( class_exists( $type ) || interface_exists( $type ) ) {
 			return $this->createMock( $type );
 		}
-
 		$this->fail( "Unrecognized parameter type $type" );
 	}
 
@@ -123,7 +130,7 @@ trait FactoryArgTestTrait {
 	 */
 	protected function assertInstanceReceivedParam( $instance, $name, $val ) {
 		foreach ( ( new ReflectionObject( $instance ) )->getProperties() as $prop ) {
-			if ( $prop->getValue( $instance ) === $val ) {
+			if ( $prop->isInitialized( $instance ) && $prop->getValue( $instance ) === $val ) {
 				$this->assertTrue( true );
 				return;
 			}

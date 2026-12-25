@@ -97,6 +97,23 @@ class BlockPermissionChecker {
 	}
 
 	/**
+	 * Check if the performer can know that the block exists. A deferred block
+	 * needs the 'deferredblock' right. A hidden deferred block also needs the
+	 * 'hideuser' right.
+	 *
+	 * @since 1.48
+	 * @param DatabaseBlock $block
+	 * @return bool
+	 */
+	public function canSeeBlock( DatabaseBlock $block ): bool {
+		if ( !$block->isDeferred() ) {
+			return true;
+		}
+		return $this->performer->isAllowed( 'deferredblock' ) &&
+			( !$block->getHideBlock() || $this->performer->isAllowed( 'hideuser' ) );
+	}
+
+	/**
 	 * Checks block-related permissions (doesn't check any other permissions)
 	 *
 	 * T17810: Site-wide blocked admins should not be able to block/unblock
@@ -154,7 +171,7 @@ class BlockPermissionChecker {
 			// Blocked admin is trying to alter their own block
 
 			// Self-blocked admins can always remove or alter their block
-			if ( $block->getBlocker() && $performerIdentity->equals( $block->getBlocker() ) ) {
+			if ( $this->isSelfBlocked( $block, $performerIdentity ) ) {
 				return true;
 			}
 
@@ -177,6 +194,19 @@ class BlockPermissionChecker {
 
 		// User is blocked and no exception took effect
 		return 'ipbblocked';
+	}
+
+	/**
+	 * Whether all applicable blocks were imposed by the blocked user.
+	 */
+	private function isSelfBlocked( Block $block, UserIdentity $user ): bool {
+		foreach ( $block->toArray() as $originalBlock ) {
+			$blocker = $originalBlock->getBlocker();
+			if ( !$blocker || !$user->equals( $blocker ) ) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**

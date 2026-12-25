@@ -10,9 +10,9 @@ use MediaWiki\Logging\DatabaseLogEntry;
 use MediaWiki\Logging\LogFormatterFactory;
 use MediaWiki\Logging\LogPage;
 use MediaWiki\Message\Message;
+use MediaWiki\PageEdit\PageEditAttemptState;
 use MediaWiki\PageEdit\PageEditStatus;
 use MediaWiki\Title\Title;
-use Wikimedia\Message\MessageSpecifier;
 use Wikimedia\Message\MessageValue;
 use Wikimedia\Rdbms\IConnectionProvider;
 use Wikimedia\Rdbms\SelectQueryBuilder;
@@ -30,40 +30,34 @@ class AccidentalRecreationConstraint extends EditConstraint {
 		private readonly IConnectionProvider $connectionProvider,
 		private readonly LogFormatterFactory $logFormatterFactory,
 		private readonly Title $title,
-		private readonly bool $allowRecreation,
+		private readonly PageEditAttemptState $editAttemptState,
 		private readonly ?string $startTime,
-		private readonly ?MessageSpecifier $submitButtonLabel,
 	) {
 	}
 
 	public function checkConstraint(): PageEditStatus {
-		if ( $this->allowRecreation ) {
+		if ( $this->editAttemptState->shouldAllowRecreation() ) {
 			return PageEditStatus::newGood();
 		}
 		$deletion = $this->getDeletionSinceLastEdit();
 		if ( $deletion ) {
-			if ( $this->submitButtonLabel ) {
-				$logFormatter = $this->logFormatterFactory->newFromEntry( $deletion );
-				$username = $deletion->isDeleted( LogPage::DELETED_USER )
-					? MessageValue::new( 'rev-deleted-user' )
-					: $deletion->getPerformerIdentity()->getName();
-				$commentHtml = $logFormatter->getComment();
+			$this->editAttemptState->setAllowRecreation( true );
+			$logFormatter = $this->logFormatterFactory->newFromEntry( $deletion );
+			$username = $deletion->isDeleted( LogPage::DELETED_USER )
+				? MessageValue::new( 'rev-deleted-user' )
+				: $deletion->getPerformerIdentity()->getName();
+			$commentHtml = $logFormatter->getComment();
 
-				return PageEditStatus::newGood( self::AS_ARTICLE_WAS_DELETED )
-					->setOK( false )
-					->warning(
-						$commentHtml === ''
-							? 'edit-constraint-confirmrecreate-noreason'
-							: 'edit-constraint-confirmrecreate',
-						$username,
-						Message::rawParam( $commentHtml ),
-						$this->submitButtonLabel,
-					);
-			} else {
-				return PageEditStatus::newGood( self::AS_ARTICLE_WAS_DELETED )
-					->setOK( false )
-					->warning( 'deletedwhileediting' );
-			}
+			return PageEditStatus::newGood( self::AS_ARTICLE_WAS_DELETED )
+				->setOK( false )
+				->setCanResubmit( true )
+				->warning(
+					$commentHtml === ''
+						? 'edit-constraint-confirmrecreate-noreason-warning'
+						: 'edit-constraint-confirmrecreate-warning',
+					$username,
+					Message::rawParam( $commentHtml ),
+				);
 		}
 		return PageEditStatus::newGood();
 	}

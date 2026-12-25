@@ -849,7 +849,7 @@ class FormatMetadata extends ContextSource {
 			return ""; // paranoia. This should never happen
 		}
 		// Check if $vals contains nested arrays
-		$containsNestedArrays = in_array( true, array_map( 'is_array', $vals ), true );
+		$containsNestedArrays = in_array( true, array_map( is_array( ... ), $vals ), true );
 		if ( $containsNestedArrays ) {
 			wfLogWarning( __METHOD__ . ': Invalid $vals, contains nested arrays: ' . json_encode( $vals ) );
 		}
@@ -1006,8 +1006,8 @@ class FormatMetadata extends ContextSource {
 		}
 		// T266707: historically this has used htmlspecialchars to protect
 		// the string contents, but it should probably be changed to use
-		// wfEscapeWikitext() instead -- however, "we still want to auto-link
-		// urls" so wfEscapeWikitext isn't *quite* right...
+		// wfEscapeWikiText() instead -- however, "we still want to auto-link
+		// urls" so wfEscapeWikiText isn't *quite* right...
 		return htmlspecialchars( $val );
 	}
 
@@ -1354,7 +1354,7 @@ class FormatMetadata extends ContextSource {
 				$fields[] = $matches[1];
 			}
 		}
-		$fields = array_map( 'strtolower', $fields );
+		$fields = array_map( strtolower( ... ), $fields );
 
 		return $fields;
 	}

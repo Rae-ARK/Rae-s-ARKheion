@@ -3,15 +3,16 @@
  * A class to check request restrictions expressed as a JSON object
  *
  * @license GPL-2.0-or-later
+ * @file
  */
 
 namespace MediaWiki\Utils;
 
 use InvalidArgumentException;
 use MediaWiki\Json\FormatJson;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Request\WebRequest;
 use MediaWiki\Status\Status;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\Title;
 use StatusValue;
 use Stringable;

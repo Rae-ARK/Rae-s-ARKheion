@@ -20,6 +20,7 @@ use MediaWiki\Title\Title;
 use Wikimedia\ArrayUtils\ArrayUtils;
 use Wikimedia\FileBackend\FileBackend;
 use Wikimedia\FileBackend\FSFile\TempFSFile;
+use Wikimedia\Http\HttpHeader;
 use Wikimedia\Http\HttpStatus;
 use Wikimedia\Message\MessageParam;
 use Wikimedia\Message\MessageSpecifier;
@@ -192,40 +193,17 @@ function wfRandomString( $length = 32 ) {
  *
  * ;:@$!*(),/~
  *
- * However, IIS7 redirects fail when the url contains a colon (see T24709),
- * so no fancy : for IIS7.
- *
  * %2F in the page titles seems to fatally break for some reason.
  *
  * @param string $s
  * @return string
  */
 function wfUrlencode( $s ) {
-	static $needle;
-
-	if ( $s === null ) {
-		// Reset $needle for testing.
-		$needle = null;
-		return '';
-	}
-
-	if ( $needle === null ) {
-		$needle = [ '%3B', '%40', '%24', '%21', '%2A', '%28', '%29', '%2C', '%2F', '%7E' ];
-		if ( !isset( $_SERVER['SERVER_SOFTWARE'] ) ||
-			!str_contains( $_SERVER['SERVER_SOFTWARE'], 'Microsoft-IIS/7' )
-		) {
-			$needle[] = '%3A';
-		}
-	}
-
-	$s = urlencode( $s );
-	$s = str_ireplace(
-		$needle,
+	return str_ireplace(
+		[ '%3B', '%40', '%24', '%21', '%2A', '%28', '%29', '%2C', '%2F', '%7E', '%3A' ],
 		[ ';', '@', '$', '!', '*', '(', ')', ',', '/', '~', ':' ],
-		$s
+		urlencode( $s )
 	);
-
-	return $s;
 }
 
 /**
@@ -940,7 +918,7 @@ function wfSetBit( &$dest, $bit, $state = true ) {
 function wfVarDump( $var ) {
 	global $wgOut;
 	$s = str_replace( "\n", "<br />\n", var_export( $var, true ) . "\n" );
-	if ( headers_sent() || $wgOut === null || !is_object( $wgOut ) ) {
+	if ( HttpHeader::headersSent() || $wgOut === null || !is_object( $wgOut ) ) {
 		print $s;
 	} else {
 		$wgOut->addHTML( $s );
@@ -963,7 +941,7 @@ function wfHttpError( $code, $label, $desc ) {
 	}
 
 	\MediaWiki\Request\HeaderCallback::warnIfHeadersSent();
-	header( 'Content-type: text/html; charset=utf-8' );
+	HttpHeader::send( 'Content-type: text/html; charset=utf-8' );
 	ContentSecurityPolicy::sendRestrictiveHeader();
 	ob_start();
 	print '<!DOCTYPE html>' .
@@ -974,7 +952,7 @@ function wfHttpError( $code, $label, $desc ) {
 		'</h1><p>' .
 		nl2br( htmlspecialchars( $desc ) ) .
 		"</p></body></html>\n";
-	header( 'Content-Length: ' . ob_get_length() );
+	HttpHeader::send( 'Content-Length: ' . ob_get_length() );
 	ob_end_flush();
 }
 
@@ -996,9 +974,14 @@ function wfHttpError( $code, $label, $desc ) {
  * Note that some PHP configuration options may add output buffer
  * layers which cannot be removed; these are left in place.
  *
+ * Does nothing during unit tests.
+ *
  * @param bool $resetGzipEncoding
  */
 function wfResetOutputBuffers( $resetGzipEncoding = true ) {
+	if ( defined( 'MW_PHPUNIT_TEST' ) ) {
+		return;
+	}
 	// phpcs:ignore Generic.CodeAnalysis.AssignmentInCondition.FoundInWhileCondition
 	while ( $status = ob_get_status() ) {
 		if ( isset( $status['flags'] ) ) {
@@ -1013,10 +996,6 @@ function wfResetOutputBuffers( $resetGzipEncoding = true ) {
 		if ( !$deletable ) {
 			// Give up, and hope the result doesn't break
 			// output behavior.
-			break;
-		}
-		if ( $status['name'] === 'MediaWikiIntegrationTestCase::wfResetOutputBuffersBarrier' ) {
-			// Unit testing barrier to prevent this function from breaking PHPUnit.
 			break;
 		}
 		if ( !ob_end_clean() ) {
@@ -1159,22 +1138,6 @@ function wfRecursiveRemoveDir( $dir ) {
 		}
 		rmdir( $dir );
 	}
-}
-
-/**
- * @deprecated since 1.46; use round() and format the number as
- *  appropriate for the language, for example using
- *  `wfMessage( 'percent' )->numParams( round( $x, 2 ) )->text()`
- * @param float|int $nr The number to format
- * @param int $acc The number of digits after the decimal point, default 2
- * @param bool $round Whether or not to round the value, default true
- * @return string
- */
-function wfPercent( $nr, int $acc = 2, bool $round = true ) {
-	wfDeprecated( __FUNCTION__, '1.46' );
-	$accForFormat = $acc >= 0 ? $acc : 0;
-	$ret = sprintf( "%.{$accForFormat}f", $nr );
-	return $round ? round( (float)$ret, $acc ) . '%' : "$ret%";
 }
 
 /**
@@ -1780,6 +1743,19 @@ function wfThumbIsStandard( File $file, array $params ) {
  * @deprecated since 1.46, hard-deprecated since 1.47, use ArrayUtils::arrayPlus2d
  */
 function wfArrayPlus2d( array $baseArray, array $newValues ) {
-	wfDeprecated( __FUNCTION__, '1,46' );
+	wfDeprecated( __FUNCTION__, '1.46' );
 	return ArrayUtils::arrayPlus2d( $baseArray, $newValues );
+}
+
+/**
+ * Logs missing classes when unserializing. Should be enabled via the
+ * unserialize_callback_func PHP ini setting.
+ */
+function wfUnserializeMissingClass( string $className ): void {
+	LoggerFactory::getInstance( 'unserialize' )->error( 'Could not unserialize class {class}', [
+		'class' => $className,
+		'exception' => new RuntimeException( __FUNCTION__ ),
+	] );
+	// This will trigger a "PHP Warning: unserialize(): Function wfUnserializeMissingClass()
+	// hasn't defined the class it was called for" warning; we don't care about that.
 }

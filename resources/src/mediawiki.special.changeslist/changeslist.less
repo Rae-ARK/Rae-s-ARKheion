@@ -10,11 +10,11 @@
 	unicode-bidi: embed;
 }
 
-/* stylelint-disable selector-class-pattern */
+/* stylelint-disable wikimedia/selector-class-prefix */
 :not( .mw-enhanced-rc ) > :is( .newpage, .minoredit, .botedit, .unpatrolled ) + :is( .newpage, .minoredit, .botedit, .unpatrolled ) {
 	margin-inline-start: 0.05em;
 }
-/* stylelint-enable selector-class-pattern */
+/* stylelint-enable wikimedia/selector-class-prefix */
 
 /*
  * Bidi-isolate these numbers.
@@ -52,4 +52,14 @@
 .mw-merge-icon {
 	.cdx-mixin-css-icon( @cdx-icon-merge );
 	padding: 0 2px;
+}
+
+@media only screen and ( max-width: @max-width-breakpoint-mobile ) {
+	// T443369: Widen the "show" button on mobile so it is easier to tap.
+	.mw-recentchanges-table {
+		.mw-input [ type='submit' ] {
+			margin-top: @spacing-50;
+			min-width: 80%;
+		}
+	}
 }

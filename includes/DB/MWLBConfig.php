@@ -10,10 +10,7 @@
 namespace MediaWiki\DB;
 
 use MediaWiki\Config\ServiceOptions;
-use MediaWiki\Deferred\LinksUpdate\LinksTable;
-use MediaWiki\Exception\MWExceptionRenderer;
 use MediaWiki\MainConfigNames;
-use MediaWiki\Rest\EntryPoint;
 use UnexpectedValueException;
 use Wikimedia\Rdbms\DatabaseDomain;
 use Wikimedia\Rdbms\LBFactoryMulti;
@@ -27,13 +24,6 @@ use Wikimedia\Rdbms\LBFactorySimple;
  */
 class MWLBConfig {
 	private const array DB_TYPES_WITH_SCHEMAS = [ 'postgres' ];
-
-	public const CORE_VIRTUAL_DOMAINS = [
-		'virtual-botpasswords',
-		'virtual-interwiki',
-		'virtual-interwiki-interlanguage',
-		LinksTable::VIRTUAL_DOMAIN,
-	];
 
 	/**
 	 * @internal For use by ServiceWiring
@@ -58,26 +48,21 @@ class MWLBConfig {
 		MainConfigNames::SQLiteDataDir,
 		MainConfigNames::SQLMode,
 		MainConfigNames::VirtualDomainsMapping,
+		MainConfigNames::RemoteVirtualDomainsMapping,
 	];
 	private ServiceOptions $options;
-
-	/** @var string[] */
-	private array $virtualDomains;
 
 	private array $lbConf;
 
 	/**
 	 * @param ServiceOptions $options
-	 * @param string[] $virtualDomains
 	 * @param array $lbConf
 	 */
 	public function __construct(
 		ServiceOptions $options,
-		array $virtualDomains,
 		array $lbConf
 	) {
 		$this->options = $options;
-		$this->virtualDomains = $virtualDomains;
 		$this->lbConf = $this->applyConfig( $lbConf );
 	}
 
@@ -153,8 +138,8 @@ class MWLBConfig {
 			$this->options->get( MainConfigNames::DBprefix )
 		);
 
-		$lbConf['virtualDomains'] = array_merge( $this->virtualDomains, self::CORE_VIRTUAL_DOMAINS );
 		$lbConf['virtualDomainsMapping'] = $this->options->get( MainConfigNames::VirtualDomainsMapping );
+		$lbConf['remoteVirtualDomainsMapping'] = $this->options->get( MainConfigNames::RemoteVirtualDomainsMapping );
 
 		return $lbConf;
 	}
@@ -181,8 +166,7 @@ class MWLBConfig {
 			if ( MW_ENTRY_POINT === 'rest' && !$isHttpRead ) {
 				// Hack to support some re-entrant invocations using sqlite
 				// See: T259685, T91820
-				$request = EntryPoint::getMainRequest();
-				if ( $request->hasHeader( 'Promise-Non-Write-API-Action' ) ) {
+				if ( isset( $_SERVER['HTTP_PROMISE_NON_WRITE_API_ACTION'] ) ) {
 					$isHttpRead = true;
 				}
 			}
@@ -250,12 +234,10 @@ class MWLBConfig {
 	 * @return never
 	 */
 	private function reportIfPrefixSet( string $prefix, string $dbType ): never {
-		$e = new UnexpectedValueException(
+		throw new UnexpectedValueException(
 			"\$wgDBprefix is set to '$prefix' but the database type is '$dbType'. " .
 			"MediaWiki does not support using a table prefix with this RDBMS type."
 		);
-		MWExceptionRenderer::output( $e, MWExceptionRenderer::AS_RAW );
-		exit;
 	}
 
 	/**
@@ -264,7 +246,7 @@ class MWLBConfig {
 	 * @return never
 	 */
 	private function reportMismatchedDBs( string $srvDB, string $ldDB ): never {
-		$e = new UnexpectedValueException(
+		throw new UnexpectedValueException(
 			"\$wgDBservers has dbname='$srvDB' but \$wgDBname='$ldDB'. " .
 			"Set \$wgDBname to the database used by this wiki project. " .
 			"There is rarely a need to set 'dbname' in \$wgDBservers. " .
@@ -272,8 +254,6 @@ class MWLBConfig {
 			"use of Database::getDomainId(), and other features are not reliable when " .
 			"\$wgDBservers does not match the local wiki database/prefix."
 		);
-		MWExceptionRenderer::output( $e, MWExceptionRenderer::AS_RAW );
-		exit;
 	}
 
 	/**
@@ -282,7 +262,7 @@ class MWLBConfig {
 	 * @return never
 	 */
 	private function reportMismatchedPrefixes( string $srvTP, string $ldTP ): never {
-		$e = new UnexpectedValueException(
+		throw new UnexpectedValueException(
 			"\$wgDBservers has tablePrefix='$srvTP' but \$wgDBprefix='$ldTP'. " .
 			"Set \$wgDBprefix to the table prefix used by this wiki project. " .
 			"There is rarely a need to set 'tablePrefix' in \$wgDBservers. " .
@@ -290,7 +270,5 @@ class MWLBConfig {
 			"use of Database::getDomainId(), and other features are not reliable when " .
 			"\$wgDBservers does not match the local wiki database/prefix."
 		);
-		MWExceptionRenderer::output( $e, MWExceptionRenderer::AS_RAW );
-		exit;
 	}
 }

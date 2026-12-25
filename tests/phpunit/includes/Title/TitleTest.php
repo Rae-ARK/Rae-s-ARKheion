@@ -1,17 +1,15 @@
 <?php
 
 use MediaWiki\Cache\BacklinkCache;
-use MediaWiki\Content\WikitextContent;
 use MediaWiki\Exception\MWException;
 use MediaWiki\Language\MessageCache;
 use MediaWiki\Language\MessageLocalizer;
 use MediaWiki\Language\RawMessage;
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Message\Message;
 use MediaWiki\Page\Article;
 use MediaWiki\Page\PageIdentityValue;
-use MediaWiki\Tests\Unit\DummyServicesTrait;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\Title\MalformedTitleException;
 use MediaWiki\Title\Title;
 use MediaWiki\Title\TitleValue;
@@ -25,8 +23,9 @@ use Wikimedia\Timestamp\TimestampFormat as TS;
  * @group Title
  */
 class TitleTest extends MediaWikiIntegrationTestCase {
-	use DummyServicesTrait;
 	use LinkCacheTestTrait;
+
+	private const int NS_TEST = 12302;
 
 	protected function setUp(): void {
 		parent::setUp();
@@ -34,14 +33,14 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 		$this->mergeMwGlobalArrayValue(
 			'wgExtraNamespaces',
 			[
-				12302 => 'TEST-JS',
-				12303 => 'TEST-JS_TALK',
+				self::NS_TEST => 'TEST-JS',
+				self::NS_TEST + 1 => 'TEST-JS_TALK',
 			]
 		);
 		$this->mergeMwGlobalArrayValue(
 			'wgNamespaceContentModels',
 			[
-				12302 => CONTENT_MODEL_JAVASCRIPT,
+				self::NS_TEST => CONTENT_MODEL_JAVASCRIPT,
 			]
 		);
 
@@ -93,14 +92,11 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 
 	public static function provideInNamespace() {
 		return [
-			[ 'Main Page', NS_MAIN, true ],
-			[ 'Main Page', NS_TALK, false ],
-			[ 'Main Page', NS_USER, false ],
-			[ 'User:Foo', NS_USER, true ],
-			[ 'User:Foo', NS_USER_TALK, false ],
-			[ 'User:Foo', NS_TEMPLATE, false ],
-			[ 'User_talk:Foo', NS_USER_TALK, true ],
-			[ 'User_talk:Foo', NS_USER, false ],
+			[ NS_MAIN, 'Main Page', NS_TALK ],
+			[ NS_MAIN, 'Main Page', NS_USER ],
+			[ NS_USER, 'Foo', NS_USER_TALK ],
+			[ NS_USER, 'Foo', NS_TEMPLATE ],
+			[ NS_USER_TALK, 'Foo', NS_USER ],
 		];
 	}
 
@@ -108,32 +104,41 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	 * @dataProvider provideInNamespace
 	 * @covers \MediaWiki\Title\Title::inNamespace
 	 */
-	public function testInNamespace( $title, $ns, $expectedBool ) {
-		$title = Title::newFromText( $title );
-		$this->assertEquals( $expectedBool, $title->inNamespace( $ns ) );
+	public function testInNamespace( int $ns, string $title, int $otherNs ) {
+		$title = Title::makeTitle( $ns, $title );
+		$this->assertTrue( $title->inNamespace( $ns ) );
+		$this->assertFalse( $title->inNamespace( $otherNs ) );
 	}
 
 	/**
 	 * @covers \MediaWiki\Title\Title::inNamespaces
 	 */
 	public function testInNamespaces() {
-		$mainpage = Title::newFromText( 'Main Page' );
+		$mainpage = Title::makeTitle( NS_MAIN, 'Main Page' );
+		$this->assertFalse( $mainpage->inNamespaces() );
+		$this->assertFalse( $mainpage->inNamespaces( [] ) );
 		$this->assertTrue( $mainpage->inNamespaces( NS_MAIN, NS_USER ) );
 		$this->assertTrue( $mainpage->inNamespaces( [ NS_MAIN, NS_USER ] ) );
 		$this->assertTrue( $mainpage->inNamespaces( [ NS_USER, NS_MAIN ] ) );
 		$this->assertFalse( $mainpage->inNamespaces( [ NS_PROJECT, NS_TEMPLATE ] ) );
 	}
 
+	/**
+	 * @covers \MediaWiki\Title\Title::inNamespaces
+	 */
+	public function testInNamespacesWithMoreThanOneArray() {
+		$title = Title::makeTitle( NS_MAIN, 'Test' );
+		$this->expectException( TypeError::class );
+		$title->inNamespaces( [], NS_MAIN );
+	}
+
 	public static function provideHasSubjectNamespace() {
 		return [
-			[ 'Main Page', NS_MAIN, true ],
-			[ 'Main Page', NS_TALK, true ],
-			[ 'Main Page', NS_USER, false ],
-			[ 'User:Foo', NS_USER, true ],
-			[ 'User:Foo', NS_USER_TALK, true ],
-			[ 'User:Foo', NS_TEMPLATE, false ],
-			[ 'User_talk:Foo', NS_USER_TALK, true ],
-			[ 'User_talk:Foo', NS_USER, true ],
+			[ NS_MAIN, 'Main Page', NS_TALK, true ],
+			[ NS_MAIN, 'Main Page', NS_USER, false ],
+			[ NS_USER, 'Foo', NS_USER_TALK, true ],
+			[ NS_USER, 'Foo', NS_TEMPLATE, false ],
+			[ NS_USER_TALK, 'Foo', NS_USER, true ],
 		];
 	}
 
@@ -141,33 +146,34 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	 * @dataProvider provideHasSubjectNamespace
 	 * @covers \MediaWiki\Title\Title::hasSubjectNamespace
 	 */
-	public function testHasSubjectNamespace( $title, $ns, $expectedBool ) {
-		$title = Title::newFromText( $title );
-		$this->assertEquals( $expectedBool, $title->hasSubjectNamespace( $ns ) );
+	public function testHasSubjectNamespace( int $ns, string $title, int $otherNs, bool $expected ) {
+		$title = Title::makeTitle( $ns, $title );
+		$this->assertTrue( $title->hasSubjectNamespace( $ns ) );
+		$this->assertSame( $expected, $title->hasSubjectNamespace( $otherNs ) );
 	}
 
 	public static function provideGetContentModel() {
 		return [
-			[ 'Help:Foo', CONTENT_MODEL_WIKITEXT ],
-			[ 'Help:Foo.js', CONTENT_MODEL_WIKITEXT ],
-			[ 'Help:Foo/bar.js', CONTENT_MODEL_WIKITEXT ],
-			[ 'User:Foo', CONTENT_MODEL_WIKITEXT ],
-			[ 'User:Foo.js', CONTENT_MODEL_WIKITEXT ],
-			[ 'User:Foo/bar.js', CONTENT_MODEL_JAVASCRIPT ],
-			[ 'User:Foo/bar.css', CONTENT_MODEL_CSS ],
-			[ 'User talk:Foo/bar.css', CONTENT_MODEL_WIKITEXT ],
-			[ 'User:Foo/bar.js.xxx', CONTENT_MODEL_WIKITEXT ],
-			[ 'User:Foo/bar.xxx', CONTENT_MODEL_WIKITEXT ],
-			[ 'MediaWiki:Foo.js', CONTENT_MODEL_JAVASCRIPT ],
-			[ 'MediaWiki:Foo.css', CONTENT_MODEL_CSS ],
-			[ 'MediaWiki:Foo/bar.css', CONTENT_MODEL_CSS ],
-			[ 'MediaWiki:Foo.JS', CONTENT_MODEL_WIKITEXT ],
-			[ 'MediaWiki:Foo.CSS', CONTENT_MODEL_WIKITEXT ],
-			[ 'MediaWiki:Foo.css.xxx', CONTENT_MODEL_WIKITEXT ],
-			[ 'TEST-JS:Foo', CONTENT_MODEL_JAVASCRIPT ],
-			[ 'TEST-JS:Foo.js', CONTENT_MODEL_JAVASCRIPT ],
-			[ 'TEST-JS:Foo/bar.js', CONTENT_MODEL_JAVASCRIPT ],
-			[ 'TEST-JS_TALK:Foo.js', CONTENT_MODEL_WIKITEXT ],
+			[ NS_HELP, 'Foo' ],
+			[ NS_HELP, 'Foo.js' ],
+			[ NS_HELP, 'Foo/bar.js' ],
+			[ NS_USER, 'Foo' ],
+			[ NS_USER, 'Foo.js' ],
+			[ NS_USER, 'Foo/bar.js', CONTENT_MODEL_JAVASCRIPT ],
+			[ NS_USER, 'Foo/bar.css', CONTENT_MODEL_CSS ],
+			[ NS_USER_TALK, 'Foo/bar.css' ],
+			[ NS_USER, 'Foo/bar.js.xxx' ],
+			[ NS_USER, 'Foo/bar.xxx' ],
+			[ NS_MEDIAWIKI, 'Foo.js', CONTENT_MODEL_JAVASCRIPT ],
+			[ NS_MEDIAWIKI, 'Foo.css', CONTENT_MODEL_CSS ],
+			[ NS_MEDIAWIKI, 'Foo/bar.css', CONTENT_MODEL_CSS ],
+			[ NS_MEDIAWIKI, 'Foo.JS' ],
+			[ NS_MEDIAWIKI, 'Foo.CSS' ],
+			[ NS_MEDIAWIKI, 'Foo.css.xxx' ],
+			[ self::NS_TEST, 'Foo', CONTENT_MODEL_JAVASCRIPT ],
+			[ self::NS_TEST, 'Foo.js', CONTENT_MODEL_JAVASCRIPT ],
+			[ self::NS_TEST, 'Foo/bar.js', CONTENT_MODEL_JAVASCRIPT ],
+			[ self::NS_TEST + 1, 'Foo.js' ],
 		];
 	}
 
@@ -175,46 +181,49 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	 * @dataProvider provideGetContentModel
 	 * @covers \MediaWiki\Title\Title::getContentModel
 	 */
-	public function testGetContentModel( $title, $expectedModelId ) {
-		$title = Title::newFromText( $title );
-		$this->assertEquals( $expectedModelId, $title->getContentModel() );
+	public function testGetContentModel( int $ns, string $title, string $expected = CONTENT_MODEL_WIKITEXT ) {
+		$title = Title::makeTitle( $ns, $title );
+		$this->assertSame( $expected, $title->getContentModel() );
 	}
 
 	/**
 	 * @dataProvider provideGetContentModel
 	 * @covers \MediaWiki\Title\Title::hasContentModel
 	 */
-	public function testHasContentModel( $title, $expectedModelId ) {
-		$title = Title::newFromText( $title );
-		$this->assertTrue( $title->hasContentModel( $expectedModelId ) );
+	public function testHasContentModel( int $ns, string $title, string $expected = CONTENT_MODEL_WIKITEXT ) {
+		$title = Title::makeTitle( $ns, $title );
+		$this->assertTrue( $title->hasContentModel( $expected ) );
+		$this->assertFalse( $title->hasContentModel( 'invalid' ), 'mismatch' );
+		$this->assertTrue( $title->hasContentModel( 'invalid', $expected ), 'two arguments' );
+		$this->assertFalse( $title->hasContentModel(), 'zero arguments' );
 	}
 
 	public static function provideIsSiteConfigPage() {
 		return [
-			[ 'Help:Foo', false ],
-			[ 'Help:Foo.js', false ],
-			[ 'Help:Foo/bar.js', false ],
-			[ 'User:Foo', false ],
-			[ 'User:Foo.js', false ],
-			[ 'User:Foo/bar.js', false ],
-			[ 'User:Foo/bar.json', false ],
-			[ 'User:Foo/bar.css', false ],
-			[ 'User:Foo/bar.JS', false ],
-			[ 'User:Foo/bar.JSON', false ],
-			[ 'User:Foo/bar.CSS', false ],
-			[ 'User talk:Foo/bar.css', false ],
-			[ 'User:Foo/bar.js.xxx', false ],
-			[ 'User:Foo/bar.xxx', false ],
-			[ 'MediaWiki:Foo.js', 'javascript' ],
-			[ 'MediaWiki:Foo.json', 'json' ],
-			[ 'MediaWiki:Foo.css', 'css' ],
-			[ 'MediaWiki:Foo.JS', false ],
-			[ 'MediaWiki:Foo.JSON', false ],
-			[ 'MediaWiki:Foo.CSS', false ],
-			[ 'MediaWiki:Foo/bar.css', 'css' ],
-			[ 'MediaWiki:Foo.css.xxx', false ],
-			[ 'TEST-JS:Foo', false ],
-			[ 'TEST-JS:Foo.js', false ],
+			[ NS_HELP, 'Foo', false ],
+			[ NS_HELP, 'Foo.js', false ],
+			[ NS_HELP, 'Foo/bar.js', false ],
+			[ NS_USER, 'Foo', false ],
+			[ NS_USER, 'Foo.js', false ],
+			[ NS_USER, 'Foo/bar.js', false ],
+			[ NS_USER, 'Foo/bar.json', false ],
+			[ NS_USER, 'Foo/bar.css', false ],
+			[ NS_USER, 'Foo/bar.JS', false ],
+			[ NS_USER, 'Foo/bar.JSON', false ],
+			[ NS_USER, 'Foo/bar.CSS', false ],
+			[ NS_USER_TALK, 'Foo/bar.css', false ],
+			[ NS_USER, 'Foo/bar.js.xxx', false ],
+			[ NS_USER, 'Foo/bar.xxx', false ],
+			[ NS_MEDIAWIKI, 'Foo.js', 'javascript' ],
+			[ NS_MEDIAWIKI, 'Foo.json', 'json' ],
+			[ NS_MEDIAWIKI, 'Foo.css', 'css' ],
+			[ NS_MEDIAWIKI, 'Foo.JS', false ],
+			[ NS_MEDIAWIKI, 'Foo.JSON', false ],
+			[ NS_MEDIAWIKI, 'Foo.CSS', false ],
+			[ NS_MEDIAWIKI, 'Foo/bar.css', 'css' ],
+			[ NS_MEDIAWIKI, 'Foo.css.xxx', false ],
+			[ self::NS_TEST, 'Foo', false ],
+			[ self::NS_TEST, 'Foo.js', false ],
 		];
 	}
 
@@ -225,8 +234,8 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Title\Title::isSiteJsonConfigPage
 	 * @covers \MediaWiki\Title\Title::isSiteCssConfigPage
 	 */
-	public function testSiteConfigPage( $title, $expected ) {
-		$title = Title::newFromText( $title );
+	public function testSiteConfigPage( int $ns, string $title, string|false $expected ) {
+		$title = Title::makeTitle( $ns, $title );
 
 		// $expected is either false or the relevant type ('javascript', 'json', 'css')
 		$this->assertSame(
@@ -249,29 +258,29 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 
 	public static function provideIsUserConfigPage() {
 		return [
-			[ 'Help:Foo', false ],
-			[ 'Help:Foo.js', false ],
-			[ 'Help:Foo/bar.js', false ],
-			[ 'User:Foo', false ],
-			[ 'User:Foo.js', false ],
-			[ 'User:Foo/bar.js', 'javascript' ],
-			[ 'User:Foo/bar.JS', false ],
-			[ 'User:Foo/bar.json', 'json' ],
-			[ 'User:Foo/bar.JSON', false ],
-			[ 'User:Foo/bar.css', 'css' ],
-			[ 'User:Foo/bar.CSS', false ],
-			[ 'User talk:Foo/bar.css', false ],
-			[ 'User:Foo/bar.js.xxx', false ],
-			[ 'User:Foo/bar.xxx', false ],
-			[ 'MediaWiki:Foo.js', false ],
-			[ 'MediaWiki:Foo.json', false ],
-			[ 'MediaWiki:Foo.css', false ],
-			[ 'MediaWiki:Foo.JS', false ],
-			[ 'MediaWiki:Foo.JSON', false ],
-			[ 'MediaWiki:Foo.CSS', false ],
-			[ 'MediaWiki:Foo.css.xxx', false ],
-			[ 'TEST-JS:Foo', false ],
-			[ 'TEST-JS:Foo.js', false ],
+			[ NS_HELP, 'Foo', false ],
+			[ NS_HELP, 'Foo.js', false ],
+			[ NS_HELP, 'Foo/bar.js', false ],
+			[ NS_USER, 'Foo', false ],
+			[ NS_USER, 'Foo.js', false ],
+			[ NS_USER, 'Foo/bar.js', 'javascript' ],
+			[ NS_USER, 'Foo/bar.JS', false ],
+			[ NS_USER, 'Foo/bar.json', 'json' ],
+			[ NS_USER, 'Foo/bar.JSON', false ],
+			[ NS_USER, 'Foo/bar.css', 'css' ],
+			[ NS_USER, 'Foo/bar.CSS', false ],
+			[ NS_USER_TALK, 'Foo/bar.css', false ],
+			[ NS_USER, 'Foo/bar.js.xxx', false ],
+			[ NS_USER, 'Foo/bar.xxx', false ],
+			[ NS_MEDIAWIKI, 'Foo.js', false ],
+			[ NS_MEDIAWIKI, 'Foo.json', false ],
+			[ NS_MEDIAWIKI, 'Foo.css', false ],
+			[ NS_MEDIAWIKI, 'Foo.JS', false ],
+			[ NS_MEDIAWIKI, 'Foo.JSON', false ],
+			[ NS_MEDIAWIKI, 'Foo.CSS', false ],
+			[ NS_MEDIAWIKI, 'Foo.css.xxx', false ],
+			[ self::NS_TEST, 'Foo', false ],
+			[ self::NS_TEST, 'Foo.js', false ],
 		];
 	}
 
@@ -282,8 +291,8 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Title\Title::isUserJsonConfigPage
 	 * @covers \MediaWiki\Title\Title::isUserCssConfigPage
 	 */
-	public function testIsUserConfigPage( $title, $expected ) {
-		$title = Title::newFromText( $title );
+	public function testIsUserConfigPage( int $ns, string $title, string|false $expected ) {
+		$title = Title::makeTitle( $ns, $title );
 
 		// $expected is either false or the relevant type ('javascript', 'json', 'css')
 		$this->assertSame(
@@ -306,29 +315,29 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 
 	public static function provideIsWikitextPage() {
 		return [
-			[ 'Help:Foo', true ],
-			[ 'Help:Foo.js', true ],
-			[ 'Help:Foo/bar.js', true ],
-			[ 'User:Foo', true ],
-			[ 'User:Foo.js', true ],
-			[ 'User:Foo/bar.js', false ],
-			[ 'User:Foo/bar.json', false ],
-			[ 'User:Foo/bar.css', false ],
-			[ 'User talk:Foo/bar.css', true ],
-			[ 'User:Foo/bar.js.xxx', true ],
-			[ 'User:Foo/bar.xxx', true ],
-			[ 'MediaWiki:Foo.js', false ],
-			[ 'User:Foo/bar.JS', true ],
-			[ 'User:Foo/bar.JSON', true ],
-			[ 'User:Foo/bar.CSS', true ],
-			[ 'MediaWiki:Foo.json', false ],
-			[ 'MediaWiki:Foo.css', false ],
-			[ 'MediaWiki:Foo.JS', true ],
-			[ 'MediaWiki:Foo.JSON', true ],
-			[ 'MediaWiki:Foo.CSS', true ],
-			[ 'MediaWiki:Foo.css.xxx', true ],
-			[ 'TEST-JS:Foo', false ],
-			[ 'TEST-JS:Foo.js', false ],
+			[ NS_HELP, 'Foo', true ],
+			[ NS_HELP, 'Foo.js', true ],
+			[ NS_HELP, 'Foo/bar.js', true ],
+			[ NS_USER, 'Foo', true ],
+			[ NS_USER, 'Foo.js', true ],
+			[ NS_USER, 'Foo/bar.js', false ],
+			[ NS_USER, 'Foo/bar.json', false ],
+			[ NS_USER, 'Foo/bar.css', false ],
+			[ NS_USER_TALK, 'Foo/bar.css', true ],
+			[ NS_USER, 'Foo/bar.js.xxx', true ],
+			[ NS_USER, 'Foo/bar.xxx', true ],
+			[ NS_MEDIAWIKI, 'Foo.js', false ],
+			[ NS_USER, 'Foo/bar.JS', true ],
+			[ NS_USER, 'Foo/bar.JSON', true ],
+			[ NS_USER, 'Foo/bar.CSS', true ],
+			[ NS_MEDIAWIKI, 'Foo.json', false ],
+			[ NS_MEDIAWIKI, 'Foo.css', false ],
+			[ NS_MEDIAWIKI, 'Foo.JS', true ],
+			[ NS_MEDIAWIKI, 'Foo.JSON', true ],
+			[ NS_MEDIAWIKI, 'Foo.CSS', true ],
+			[ NS_MEDIAWIKI, 'Foo.css.xxx', true ],
+			[ self::NS_TEST, 'Foo', false ],
+			[ self::NS_TEST, 'Foo.js', false ],
 		];
 	}
 
@@ -336,36 +345,9 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	 * @dataProvider provideIsWikitextPage
 	 * @covers \MediaWiki\Title\Title::isWikitextPage
 	 */
-	public function testIsWikitextPage( $title, $expectedBool ) {
-		$title = Title::newFromText( $title );
-		$this->assertEquals( $expectedBool, $title->isWikitextPage() );
-	}
-
-	public static function provideGetOtherPage() {
-		return [
-			[ 'Main Page', 'Talk:Main Page' ],
-			[ 'Talk:Main Page', 'Main Page' ],
-			[ 'Help:Main Page', 'Help talk:Main Page' ],
-			[ 'Help talk:Main Page', 'Help:Main Page' ],
-			[ 'Special:FooBar', null ],
-			[ 'Media:File.jpg', null ],
-		];
-	}
-
-	/**
-	 * @dataProvider provideGetOtherpage
-	 * @covers \MediaWiki\Title\Title::getOtherPage
-	 *
-	 * @param string $text
-	 * @param string|null $expected
-	 */
-	public function testGetOtherPage( $text, $expected ) {
-		if ( $expected === null ) {
-			$this->expectException( MWException::class );
-		}
-
-		$title = Title::newFromText( $text );
-		$this->assertEquals( $expected, $title->getOtherPage()->getPrefixedText() );
+	public function testIsWikitextPage( int $ns, string $title, bool $expected ) {
+		$title = Title::makeTitle( $ns, $title );
+		$this->assertSame( $expected, $title->isWikitextPage() );
 	}
 
 	/**
@@ -374,12 +356,12 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	public function testClearCaches() {
 		$linkCache = $this->getServiceContainer()->getLinkCache();
 
-		$title1 = Title::newFromText( 'Foo' );
+		$title1 = Title::makeTitle( NS_MAIN, 'Foo' );
 		$this->addGoodLinkObject( 23, $title1 );
 
 		Title::clearCaches();
 
-		$title2 = Title::newFromText( 'Foo' );
+		$title2 = Title::makeTitle( NS_MAIN, 'Foo' );
 		$this->assertNotSame( $title1, $title2, 'title cache should be empty' );
 		$this->assertSame( 0, $linkCache->getGoodLinkID( 'Foo' ), 'link cache should be empty' );
 	}
@@ -885,28 +867,32 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 		}
 	}
 
-	public static function provideSpecialNamesWithAndWithoutParameter() {
+	public static function provideFixSpecialName() {
 		return [
+			// Expect change - Special:Versions is an alias for Special:Version in MessagesEn.php
+			[ 'Special:Versions', 'Special:Version' ],
+			[ 'Special:Versions/', 'Special:Version/' ],
+			[ 'Special:Versions/param', 'Special:Version/param' ],
+			[ 'Special:Versions/param#fragment', 'Special:Version/param#fragment' ],
+			// Expect no change
 			[ 'Special:Version', null ],
-			[ 'Special:Version/', '' ],
-			[ 'Special:Version/param', 'param' ],
+			[ 'Special:Version/param#fragment', null ],
 		];
 	}
 
 	/**
-	 * @dataProvider provideSpecialNamesWithAndWithoutParameter
+	 * @dataProvider provideFixSpecialName
 	 * @covers \MediaWiki\Title\Title::fixSpecialName
 	 */
-	public function testFixSpecialNameRetainsParameter( $text, $expectedParam ) {
+	public function testFixSpecialName( string $text, ?string $expectedText ) {
 		$title = Title::newFromText( $text );
 		$fixed = $title->fixSpecialName();
-		$stuff = explode( '/', $fixed->getDBkey(), 2 );
-		$par = $stuff[1] ?? null;
-		$this->assertEquals(
-			$expectedParam,
-			$par,
-			"T33100 regression check: Title->fixSpecialName() should preserve parameter"
-		);
+		if ( $expectedText !== null ) {
+			$this->assertSame( $expectedText, $fixed->getFullText() );
+			$this->assertNotSame( $title, $fixed );
+		} else {
+			$this->assertSame( $title, $fixed );
+		}
 	}
 
 	public function flattenErrorsArray( $errors ) {
@@ -916,72 +902,6 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 		}
 
 		return $result;
-	}
-
-	public static function provideGetPageViewLanguage() {
-		# Format:
-		# - expected
-		# - Title name
-		# - content language (expected in most cases)
-		# - user language (on some specific pages)
-		# - wgDefaultLanguageVariant
-		return [
-			[ 'fr', 'Help:I_need_somebody', 'fr', 'fr', false ],
-			[ 'es', 'Help:I_need_somebody', 'es', 'zh-tw', false ],
-			[ 'zh', 'Help:I_need_somebody', 'zh', 'zh-tw', false ],
-
-			[ 'es', 'Help:I_need_somebody', 'es', 'zh-tw', 'zh-cn' ],
-			[ 'es', 'MediaWiki:About', 'es', 'zh-tw', 'zh-cn' ],
-			[ 'es', 'MediaWiki:About/', 'es', 'zh-tw', 'zh-cn' ],
-			[ 'de', 'MediaWiki:About/de', 'es', 'zh-tw', 'zh-cn' ],
-			[ 'en', 'MediaWiki:Common.js', 'es', 'zh-tw', 'zh-cn' ],
-			[ 'en', 'MediaWiki:Common.css', 'es', 'zh-tw', 'zh-cn' ],
-			[ 'en', 'User:JohnDoe/Common.js', 'es', 'zh-tw', 'zh-cn' ],
-			[ 'en', 'User:JohnDoe/Monobook.css', 'es', 'zh-tw', 'zh-cn' ],
-
-			[ 'zh-cn', 'Help:I_need_somebody', 'zh', 'zh-tw', 'zh-cn' ],
-			[ 'zh', 'MediaWiki:About', 'zh', 'zh-tw', 'zh-cn' ],
-			[ 'zh', 'MediaWiki:About/', 'zh', 'zh-tw', 'zh-cn' ],
-			[ 'de', 'MediaWiki:About/de', 'zh', 'zh-tw', 'zh-cn' ],
-			[ 'zh-cn', 'MediaWiki:About/zh-cn', 'zh', 'zh-tw', 'zh-cn' ],
-			[ 'zh-tw', 'MediaWiki:About/zh-tw', 'zh', 'zh-tw', 'zh-cn' ],
-			[ 'en', 'MediaWiki:Common.js', 'zh', 'zh-tw', 'zh-cn' ],
-			[ 'en', 'MediaWiki:Common.css', 'zh', 'zh-tw', 'zh-cn' ],
-			[ 'en', 'User:JohnDoe/Common.js', 'zh', 'zh-tw', 'zh-cn' ],
-			[ 'en', 'User:JohnDoe/Monobook.css', 'zh', 'zh-tw', 'zh-cn' ],
-
-			[ 'zh-tw', 'Special:NewPages', 'es', 'zh-tw', 'zh-cn' ],
-			[ 'zh-tw', 'Special:NewPages', 'zh', 'zh-tw', 'zh-cn' ],
-
-		];
-	}
-
-	/**
-	 * Superseded by OutputPageTest::testGetJsVarsAboutPageLang
-	 *
-	 * @dataProvider provideGetPageViewLanguage
-	 * @covers \MediaWiki\Title\Title::getPageViewLanguage
-	 */
-	public function testGetPageViewLanguage( $expected, $titleText, $contLang,
-		$lang, $variant, $msg = ''
-	) {
-		// Setup environment for this test
-		$this->overrideConfigValues( [
-			MainConfigNames::DefaultLanguageVariant => $variant,
-			MainConfigNames::AllowUserJs => true,
-		] );
-		$this->setUserLang( $lang );
-		$this->overrideConfigValue( MainConfigNames::LanguageCode, $contLang );
-
-		$title = Title::newFromText( $titleText );
-		$this->assertInstanceOf( Title::class, $title,
-			"Test must be passed a valid title text, you gave '$titleText'"
-		);
-		$this->hideDeprecated( Title::class . '::getPageViewLanguage' );
-		$this->assertEquals( $expected,
-			$title->getPageViewLanguage()->getCode(),
-			$msg
-		);
 	}
 
 	public static function provideSubpage() {
@@ -1030,36 +950,8 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Title\Title::getFullSubpageText
 	 */
 	public function testGetFullSubpageText( string $title, string $expected ) {
-		$title = Title::newFromText( $title );
+		$title = Title::makeTitle( NS_MAIN, $title );
 		$this->assertSame( $expected, $title->getFullSubpageText() );
-	}
-
-	public static function provideIsAlwaysKnown() {
-		return [
-			[ 'Some nonexistent page' . wfRandomString(), false ],
-			[ 'Some existent page', false, true ],
-			[ '#test', true ],
-			[ 'Special:BlankPage', true ],
-			[ 'Special:SomeNonexistentSpecialPage', false ],
-			[ 'MediaWiki:Parentheses', true ],
-			[ 'MediaWiki:Some nonexistent message', false ],
-		];
-	}
-
-	/**
-	 * @covers \MediaWiki\Title\Title::isAlwaysKnown
-	 * @covers \MediaWiki\Page\LinkAlwaysKnownLookup
-	 * @dataProvider provideIsAlwaysKnown
-	 * @param string $page
-	 * @param bool $isKnown
-	 * @param bool $createIfNotExists
-	 */
-	public function testIsAlwaysKnown( $page, $isKnown, bool $createIfNotExists = false ) {
-		if ( $createIfNotExists ) {
-			$this->getExistingTestPage( $page );
-		}
-		$title = Title::newFromText( $page );
-		$this->assertEquals( $isKnown, $title->isAlwaysKnown() );
 	}
 
 	public static function provideIsValid() {
@@ -1155,14 +1047,6 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 		$this->assertEquals( $canExist, $title->canExist(), $title->getFullText() );
 	}
 
-	/**
-	 * @covers \MediaWiki\Title\Title::isAlwaysKnown
-	 */
-	public function testIsAlwaysKnownOnInterwiki() {
-		$title = Title::makeTitle( NS_MAIN, 'Interwiki link', '', 'externalwiki' );
-		$this->assertTrue( $title->isAlwaysKnown() );
-	}
-
 	public static function provideGetSkinFromConfigSubpage() {
 		return [
 			[ 'User:Foo', '' ],
@@ -1191,7 +1075,7 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Title\Title::getWikiId
 	 */
 	public function testGetWikiId() {
-		$title = Title::newFromText( 'Foo' );
+		$title = Title::makeTitle( NS_MAIN, 'Foo' );
 		$this->assertFalse( $title->getWikiId() );
 	}
 
@@ -1418,11 +1302,7 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 
 		$article = new Article( $title );
 		$page = $article->getPage();
-		$page->doUserEditContent(
-			new WikitextContent( 'Some [[link]]' ),
-			$this->getTestSysop()->getUser(),
-			'summary'
-		);
+		$this->editPage( $page, 'Some [[link]]' );
 
 		// Tell Title it doesn't know whether it exists
 		$title->mArticleID = -1;
@@ -1452,11 +1332,7 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 
 		$article = new Article( $title );
 		$page = $article->getPage();
-		$page->doUserEditContent(
-			new WikitextContent( 'Some [[link]]' ),
-			$this->getTestSysop()->getUser(),
-			'summary'
-		);
+		$this->editPage( $page, 'Some [[link]]' );
 
 		$this->assertGreaterThan( 0, $title->getArticleID() );
 		$this->assertSame( $title->getArticleID(), $title->getId() );
@@ -1543,13 +1419,6 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 		];
 	}
 
-	public static function provideGetOtherPage_good() {
-		return [
-			[ Title::makeTitle( NS_MAIN, 'Test' ), Title::makeTitle( NS_TALK, 'Test' ) ],
-			[ Title::makeTitle( NS_TALK, 'Test' ), Title::makeTitle( NS_MAIN, 'Test' ) ],
-		];
-	}
-
 	/**
 	 * @dataProvider provideCanHaveTalkPage
 	 * @covers \MediaWiki\Title\Title::canHaveTalkPage
@@ -1622,24 +1491,6 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	public function testGetSubjectPage_good( Title $title, Title $expected ) {
 		$actual = $title->getSubjectPage();
 		$this->assertTrue( $expected->equals( $actual ), $title->getPrefixedDBkey() );
-	}
-
-	/**
-	 * @dataProvider provideGetOtherPage_good
-	 * @covers \MediaWiki\Title\Title::getOtherPage
-	 */
-	public function testGetOtherPage_good( Title $title, Title $expected ) {
-		$actual = $title->getOtherPage();
-		$this->assertTrue( $expected->equals( $actual ), $title->getPrefixedDBkey() );
-	}
-
-	/**
-	 * @dataProvider provideGetTalkPage_bad
-	 * @covers \MediaWiki\Title\Title::getOtherPage
-	 */
-	public function testGetOtherPage_bad( Title $title ) {
-		$this->expectException( MWException::class );
-		$title->getOtherPage();
 	}
 
 	public static function provideIsMovable() {
@@ -1766,6 +1617,7 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	public static function provideGetFragmentForURL() {
 		return [
 			[ 'Foo', '' ],
+			[ 'Foo#bar#baz', '#bar#baz' ],
 			[ 'Foo#ümlåût', '#ümlåût' ],
 			[ 'de:Foo#Bå®', '#Bå®' ],
 			[ 'zz:Foo#тест', '#.D1.82.D0.B5.D1.81.D1.82' ],
@@ -1977,7 +1829,7 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Title\Title::isSpecial
 	 */
 	public function testIsNotSpecial() {
-		$title = Title::newFromText( 'NotSpecialPage/Subpage', NS_SPECIAL );
+		$title = Title::makeTitle( NS_SPECIAL, 'NotSpecialPage/Subpage' );
 		$this->assertFalse( $title->isSpecial( 'NotSpecialPage' ) );
 	}
 
@@ -1985,7 +1837,7 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	 * @covers \MediaWiki\Title\Title::isTalkPage
 	 */
 	public function testIsTalkPage() {
-		$title = Title::newFromText( 'Talk page', NS_TALK );
+		$title = Title::makeTitle( NS_TALK, 'Talk page' );
 		$this->assertTrue( $title->isTalkPage() );
 
 		$titleNotInTalkNs = Title::makeTitle( NS_HELP, 'Test' );
@@ -2062,9 +1914,9 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 
 	public static function provideTitleEditURLsWithActionPaths() {
 		return [
-			[ Title::newFromText( 'Title', NS_MAIN ), '/wiki/edit/Title' ],
+			[ Title::makeTitle( NS_MAIN, 'Title' ), '/wiki/edit/Title' ],
 			[ Title::makeTitle( NS_HELP, 'Test', '', 'mw' ), '' ],
-			[ Title::newFromText( 'Test', NS_HELP ), '/wiki/edit/Help:Test' ],
+			[ Title::makeTitle( NS_HELP, 'Test' ), '/wiki/edit/Help:Test' ],
 		];
 	}
 
@@ -2079,27 +1931,38 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	}
 
 	/**
-	 * @covers \MediaWiki\Title\Title::isMainPage
-	 * @covers \MediaWiki\Title\Title::equals
+	 * A title beginning with "/" must never produce a protocol-relative URL
+	 * ("//foo"), which browsers read as a different host (T432180).
+	 *
+	 * @covers \MediaWiki\Title\Title::getLocalURL
+	 * @dataProvider provideGetLocalURLLeadingSlash
 	 */
-	public function testIsMainPage() {
-		$this->assertTrue( Title::newMainPage()->isMainPage() );
+	public function testGetLocalURLLeadingSlash( string $articlePath, string $text, string $expected ) {
+		$this->overrideConfigValue( MainConfigNames::ArticlePath, $articlePath );
+
+		$title = Title::newFromText( $text );
+
+		$this->assertSame( $expected, $title->getLocalURL() );
+	}
+
+	public static function provideGetLocalURLLeadingSlash() {
+		return [
+			'root-style article path, leading slash is encoded' => [ '/$1', '/foo', '/%2Ffoo' ],
+			'root-style article path, normal title is unchanged' => [ '/$1', 'Foo', '/Foo' ],
+			'root-style article path, inner slash is unchanged' => [ '/$1', 'Foo/bar', '/Foo/bar' ],
+			'/wiki/$1 article path is unchanged' => [ '/wiki/$1', '/foo', '/wiki//foo' ],
+			'/index.php/$1 article path is unchanged' => [ '/index.php/$1', '/foo', '/index.php//foo' ],
+		];
 	}
 
 	/**
 	 * @covers \MediaWiki\Title\Title::isMainPage
 	 * @covers \MediaWiki\Title\Title::equals
-	 * @dataProvider provideMainPageTitles
 	 */
-	public function testIsNotMainPage( Title $title, $expected ) {
-		$this->assertSame( $expected, $title->isMainPage() );
-	}
-
-	public static function provideMainPageTitles() {
-		return [
-			[ Title::makeTitle( NS_MAIN, 'Test' ), false ],
-			[ Title::makeTitle( NS_CATEGORY, 'mw:Category' ), false ],
-		];
+	public function testIsMainPage() {
+		$this->assertTrue( Title::newMainPage()->isMainPage() );
+		$this->assertFalse( Title::makeTitle( NS_MAIN, 'Test' )->isMainPage() );
+		$this->assertFalse( Title::makeTitle( NS_CATEGORY, 'mw:Category' )->isMainPage() );
 	}
 
 	/**
@@ -2245,11 +2108,11 @@ class TitleTest extends MediaWikiIntegrationTestCase {
 	 */
 	public function testGetDefaultSystemMessage() {
 		$this->hideDeprecated( Title::class . '::getDefaultSystemMessage' );
-		$this->hideDeprecated( Title::class . '::getDefaultMessageText' );
 		$title = Title::makeTitle( NS_MEDIAWIKI, 'Logouttext' );
 
-		$this->assertInstanceOf( Message::class, $title->getDefaultSystemMessage() );
-		$this->assertStringContainsString( 'You are now logged out', $title->getDefaultMessageText() );
+		$message = $title->getDefaultSystemMessage();
+		$this->assertInstanceOf( Message::class, $message );
+		$this->assertStringContainsString( 'You are now logged out', $message->plain() );
 	}
 
 	/**

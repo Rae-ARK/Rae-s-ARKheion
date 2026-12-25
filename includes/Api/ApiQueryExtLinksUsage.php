@@ -119,7 +119,7 @@ class ApiQueryExtLinksUsage extends ApiQueryGeneratorBase {
 		if ( $params['continue'] !== null ) {
 			$cont = $this->parseContinueParamOrDie( $params['continue'],
 				array_fill( 0, count( $orderBy ), 'string' ) );
-			$conds = array_combine( $orderBy, array_map( 'rawurldecode', $cont ) );
+			$conds = array_combine( $orderBy, array_map( rawurldecode( ... ), $cont ) );
 			$this->addWhere( $db->buildComparison( '>=', $conds ) );
 		}
 
@@ -147,9 +147,7 @@ class ApiQueryExtLinksUsage extends ApiQueryGeneratorBase {
 			}
 
 			if ( $resultPageSet === null ) {
-				$vals = [
-					ApiResult::META_TYPE => 'assoc',
-				];
+				$vals = [];
 				if ( $fld_ids ) {
 					$vals['pageid'] = (int)$row->page_id;
 				}
@@ -165,6 +163,7 @@ class ApiQueryExtLinksUsage extends ApiQueryGeneratorBase {
 					}
 					$vals['url'] = $to;
 				}
+				ApiResult::setArrayType( $vals, 'assoc' );
 				$fit = $result->addValue( [ 'query', $this->getModuleName() ], null, $vals );
 				if ( !$fit ) {
 					$this->setContinue( $orderBy, $row );

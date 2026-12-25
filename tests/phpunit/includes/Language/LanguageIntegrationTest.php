@@ -20,7 +20,6 @@ use MediaWiki\Languages\LanguageAr;
 use MediaWiki\MainConfigNames;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Registration\ExtensionRegistry;
-use MediaWiki\Tests\Unit\DummyServicesTrait;
 use MediaWiki\Tests\Unit\Language\LanguageNameUtilsTestTrait;
 use MediaWiki\Title\NamespaceInfo;
 use MediaWiki\User\Options\StaticUserOptionsLookup;
@@ -35,7 +34,6 @@ use Wikimedia\Timestamp\TimestampFormat as TS;
  * @covers \MediaWiki\Language\LanguageNameUtils
  */
 class LanguageIntegrationTest extends LanguageClassesTestCase {
-	use DummyServicesTrait;
 	use LanguageNameUtilsTestTrait;
 
 	private function newLanguage( $class = Language::class, $code = 'en' ) {
@@ -1374,6 +1372,39 @@ class LanguageIntegrationTest extends LanguageClassesTestCase {
 	}
 
 	/**
+	 * @dataProvider provideGetDurationIntervals
+	 */
+	public function testGetDurationIntervals( $seconds, $expected, $intervals = [] ) {
+		$this->assertSame(
+			$expected,
+			$this->getLang()->getDurationIntervals( $seconds, $intervals )
+		);
+	}
+
+	public static function provideGetDurationIntervals() {
+		return [
+			[
+				0,
+				[ 'seconds' => 0 ],
+			],
+			[
+				65,
+				[ 'minutes' => 1, 'seconds' => 5 ],
+			],
+			[
+				31_556_952 + 3600,
+				[ 'years' => 1, 'hours' => 1 ],
+			],
+			[
+				// 'months' has a float length, so the division is a float one
+				2_629_746 + 86_400,
+				[ 'months' => 1, 'days' => 1 ],
+				[ 'months', 'days' ],
+			],
+		];
+	}
+
+	/**
 	 * @dataProvider provideFormatDurationBetweenTimestamps
 	 */
 	public function testFormatDurationBetweenTimestamps(
@@ -1718,8 +1749,8 @@ class LanguageIntegrationTest extends LanguageClassesTestCase {
 		$oldTz = date_default_timezone_get();
 		date_default_timezone_set( 'Australia/Melbourne' );
 		try {
-			$ts1 = wfTimestamp( TS::UNIX, '20250115001810' );
-			$ts2 = wfTimestamp( TS::UNIX, '20250415001810' );
+			$ts1 = (int)wfTimestamp( TS::UNIX, '20250115001810' );
+			$ts2 = (int)wfTimestamp( TS::UNIX, '20250415001810' );
 			$result = $this->getLang()->formatDurationBetweenTimestamps( $ts1, $ts2 );
 			$this->assertSame( '3 months', $result );
 		} finally {
@@ -1789,7 +1820,6 @@ class LanguageIntegrationTest extends LanguageClassesTestCase {
 				)
 			]
 		];
-		// phpcs:enable
 	}
 
 	/**
@@ -1984,6 +2014,11 @@ class LanguageIntegrationTest extends LanguageClassesTestCase {
 			$lang->embedBidi( 'יהודי (מנוחין)' ),
 			'embedBidi with RTL argument'
 		);
+		$this->assertEquals(
+			$lre . "\u{17000}" . $pdf,
+			$lang->embedBidi( "\u{17000}" ),
+			'embedBidi with LTR argument from Unicode 9.0+ (Tangut)'
+		);
 	}
 
 	/**
@@ -2132,6 +2167,9 @@ class LanguageIntegrationTest extends LanguageClassesTestCase {
 			[ false, 'pl', 10000, false, "10\u{00A0}000" ],
 			[ false, 'pl', 1000000, false, "1\u{00A0}000\u{00A0}000" ],
 			[ false, 'pl', '1000.1', false, "1000,1" ],
+
+			// Invalid lang code - T437592
+			[ true, 'lang=sl', 100, false, '100' ],
 		];
 	}
 

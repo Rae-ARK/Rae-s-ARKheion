@@ -6,9 +6,9 @@
 
 namespace MediaWiki\Watchlist;
 
-use MediaWiki\Linker\LinkTarget;
 use MediaWiki\Page\PageReference;
 use MediaWiki\Page\PageReferenceValue;
+use MediaWiki\Title\LinkTarget;
 use MediaWiki\User\UserIdentity;
 use Wikimedia\Assert\Assert;
 use Wikimedia\Rdbms\IConnectionProvider;
@@ -148,7 +148,7 @@ class WatchedItemQueryService {
 	) {
 		$queryBuilder->where( [ 'wl_user' => $user->getId() ] );
 		if ( $options['namespaceIds'] ) {
-			$queryBuilder->where( [ 'wl_namespace' => array_map( 'intval', $options['namespaceIds'] ) ] );
+			$queryBuilder->where( [ 'wl_namespace' => array_map( intval( ... ), $options['namespaceIds'] ) ] );
 		}
 		if ( isset( $options['filter'] ) ) {
 			$filter = $options['filter'];

@@ -31,7 +31,7 @@ class PHPVersionCheck {
 	 *
 	 * @internal
 	 */
-	const MW_VERSION = '1.47';
+	const MW_VERSION = '1.48';
 
 	/**
 	 * @var string[] A mapping of PHP functions to PHP extensions.
@@ -97,15 +97,7 @@ class PHPVersionCheck {
 			$versionString .= ' (and not ' . implode( ', ', array_values( $knownBad ) ) . ')';
 
 			foreach ( $knownBad as $range ) {
-				// As we don't have composer at this point, we have to do our own version range checking.
-				if ( strpos( $range, '-' ) ) {
-					$passes = $passes && !(
-						version_compare( PHP_VERSION, trim( strstr( $range, '-', true ) ), '>=' )
-						&& version_compare( PHP_VERSION, trim( substr( strstr( $range, '-', false ), 1 ) ), '<' )
-					);
-				} else {
-					$passes = $passes && version_compare( PHP_VERSION, trim( $range ), '<>' );
-				}
+				$passes = $passes && !self::isVersionInRange( PHP_VERSION, $range );
 			}
 		}
 
@@ -135,12 +127,28 @@ class PHPVersionCheck {
 			for details of which versions are compatible with prior versions of PHP.
 		</p>
 HTML;
-			// phpcs:enable Generic.Files.LineLength
+			// phpcs:enable
 			$this->triggerError(
 				$web,
 				$cliText
 			);
 		}
+	}
+
+	/**
+	 * We do not have Composer at this point, so we must do our own version range check.
+	 *
+	 * @internal For use by tests only
+	 * @param string $version
+	 * @param string $range A single version, or an inclusive range like '1.2.3 - 1.2.5'
+	 * @return bool
+	 */
+	public static function isVersionInRange( $version, $range ) {
+		if ( strpos( $range, '-' ) ) {
+			return version_compare( $version, trim( strstr( $range, '-', true ) ), '>=' )
+				&& version_compare( $version, trim( substr( strstr( $range, '-' ), 1 ) ), '<=' );
+		}
+		return version_compare( $version, trim( $range ), '==' );
 	}
 
 	/**
@@ -166,7 +174,7 @@ HTML;
 		for installing external libraries</a> on MediaWiki.org.
 		</p>
 HTML;
-			// phpcs:enable Generic.Files.LineLength
+			// phpcs:enable
 
 			$this->triggerError( $web, $cliText );
 		}

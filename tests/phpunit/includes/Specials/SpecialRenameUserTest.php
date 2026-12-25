@@ -1,8 +1,13 @@
 <?php
 namespace MediaWiki\Tests\Specials;
 
+use MediaWiki\Block\Restriction\NamespaceRestriction;
+use MediaWiki\Context\RequestContext;
+use MediaWiki\Exception\UserBlockedError;
 use MediaWiki\Request\FauxRequest;
 use MediaWiki\Specials\SpecialRenameUser;
+use MediaWiki\Tests\Integration\Block\DeferredBlockTestTrait;
+use MediaWiki\User\User;
 
 /**
  * @group Database
@@ -10,6 +15,8 @@ use MediaWiki\Specials\SpecialRenameUser;
  * @covers \MediaWiki\RenameUser\RenameuserSQL
  */
 class SpecialRenameUserTest extends SpecialPageTestBase {
+	use DeferredBlockTestTrait;
+
 	protected function newSpecialPage() {
 		$services = $this->getServiceContainer();
 		return new SpecialRenameUser(
@@ -20,6 +27,7 @@ class SpecialRenameUserTest extends SpecialPageTestBase {
 			$services->getUserNamePrefixSearch(),
 			$services->getRenameUserFactory(),
 			$services->getFormatterFactory(),
+			$services->getDeferredBlockMaterializer(),
 		);
 	}
 
@@ -105,18 +113,93 @@ class SpecialRenameUserTest extends SpecialPageTestBase {
 		$charlie = $this->getMutableTestUser()->getUser();
 
 		// Check that attempting to rename to Alice's old name results in a warning
-		[ $html ] = $this->executeSpecialPage(
-			'',
-			new FauxRequest( [
-				'wpEditToken' => $performer->getEditToken(),
-				'oldusername' => $charlie->getName(),
-				'newusername' => $alice->getName(),
-				'reason' => 'renaming to previously used name',
-			], true ),
-			'qqx',
-			$performer
+		[ $html ] = $this->executeRename(
+			$performer,
+			true,
+			$charlie->getName(),
+			$alice->getName()
 		);
 
 		$this->assertStringContainsString( '(renameuser-warning-previously-renamed-account)', $html );
+	}
+
+	public function testSitewideDeferredBlockMaterializesOnPost() {
+		$this->enableDeferredBlocks();
+		$this->setGroupPermissions( 'user', 'renameuser', true );
+		$performer = $this->getTestUser()->getUser();
+		RequestContext::getMain()->setUser( $performer );
+		$block = $this->placeTestDeferredBlock( $performer, $this->getTestSysop()->getUser() );
+
+		try {
+			$this->executeRename( $performer, true );
+			$this->fail( 'Expected UserBlockedError' );
+		} catch ( UserBlockedError ) {
+		}
+		$this->assertFalse( $this->isDeferred( $block ) );
+	}
+
+	public function testSitewideDeferredBlockNotMaterializedOnGet() {
+		$this->enableDeferredBlocks();
+		$this->setGroupPermissions( 'user', 'renameuser', true );
+		$performer = $this->getTestUser()->getUser();
+		RequestContext::getMain()->setUser( $performer );
+		$block = $this->placeTestDeferredBlock( $performer, $this->getTestSysop()->getUser() );
+
+		$this->executeRename( $performer, false );
+		$this->assertTrue( $this->isDeferred( $block ) );
+	}
+
+	public static function providePartialBlock(): array {
+		return [
+			'active partial block' => [
+				'isDeferred' => false,
+			],
+			'deferred partial block' => [
+				'isDeferred' => true,
+			],
+		];
+	}
+
+	/**
+	 * @dataProvider providePartialBlock
+	 */
+	public function testPartialBlockDoesNotPreventRename( bool $isDeferred ) {
+		$this->enableDeferredBlocks();
+		$this->setGroupPermissions( 'user', 'renameuser', true );
+		$performer = $this->getTestUser()->getUser();
+		RequestContext::getMain()->setUser( $performer );
+		$block = $this->placeTestBlock(
+			$performer,
+			$this->getTestSysop()->getUser(),
+			[ 'isDeferred' => $isDeferred ],
+			[ new NamespaceRestriction( 0, NS_MAIN ) ]
+		);
+
+		$newName = 'SpecialRenameUserTest new name';
+		$this->executeRename( $performer, true, null, $newName );
+
+		$this->assertTrue(
+			$this->getServiceContainer()->getUserFactory()->newFromName( $newName )->isRegistered()
+		);
+		$this->assertSame( $isDeferred, $this->isDeferred( $block ) );
+	}
+
+	private function executeRename(
+		User $performer,
+		bool $wasPosted,
+		?string $oldName = null,
+		?string $newName = null
+	): array {
+		return $this->executeSpecialPage(
+			'',
+			new FauxRequest( [
+				'wpEditToken' => $performer->getEditToken(),
+				'oldusername' => $oldName ?? $this->getMutableTestUser()->getUser()->getName(),
+				'newusername' => $newName ?? 'SpecialRenameUserTest new name',
+				'reason' => 'reason',
+			], $wasPosted ),
+			'qqx',
+			$performer
+		);
 	}
 }

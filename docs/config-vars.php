@@ -175,6 +175,12 @@ $wgFavicon = null;
 $wgAppleTouchIcon = null;
 
 /**
+ * Config variable stub for the WebAppManifest setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::WebAppManifest
+ */
+$wgWebAppManifest = null;
+
+/**
  * Config variable stub for the ReferrerPolicy setting, for use by phpdoc and IDEs.
  * @see MediaWiki\MainConfigSchema::ReferrerPolicy
  */
@@ -234,6 +240,12 @@ $wgEnableAsyncUploads = null;
  * @see MediaWiki\MainConfigSchema::EnableAsyncUploadsByURL
  */
 $wgEnableAsyncUploadsByURL = null;
+
+/**
+ * Config variable stub for the EnableChunkedUploads setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::EnableChunkedUploads
+ */
+$wgEnableChunkedUploads = null;
 
 /**
  * Config variable stub for the UploadMaintenance setting, for use by phpdoc and IDEs.
@@ -331,6 +343,12 @@ $wgSharedUploadDBname = null;
  * @see MediaWiki\MainConfigSchema::SharedUploadDBprefix
  */
 $wgSharedUploadDBprefix = null;
+
+/**
+ * Config variable stub for the SharedUploadDBschema setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::SharedUploadDBschema
+ */
+$wgSharedUploadDBschema = null;
 
 /**
  * Config variable stub for the CacheSharedUploads setting, for use by phpdoc and IDEs.
@@ -667,6 +685,12 @@ $wgMaxImageArea = null;
  * @see MediaWiki\MainConfigSchema::MaxAnimatedGifArea
  */
 $wgMaxAnimatedGifArea = null;
+
+/**
+ * Config variable stub for the MaxAnimatedWebPArea setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::MaxAnimatedWebPArea
+ */
+$wgMaxAnimatedWebPArea = null;
 
 /**
  * Config variable stub for the TiffThumbnailType setting, for use by phpdoc and IDEs.
@@ -1215,12 +1239,6 @@ $wgLocalDatabases = null;
 $wgDatabaseReplicaLagWarning = null;
 
 /**
- * Config variable stub for the DatabaseReplicaLagCritical setting, for use by phpdoc and IDEs.
- * @see MediaWiki\MainConfigSchema::DatabaseReplicaLagCritical
- */
-$wgDatabaseReplicaLagCritical = null;
-
-/**
  * Config variable stub for the MaxExecutionTimeForExpensiveQueries setting, for use by phpdoc and IDEs.
  * @see MediaWiki\MainConfigSchema::MaxExecutionTimeForExpensiveQueries
  */
@@ -1233,10 +1251,22 @@ $wgMaxExecutionTimeForExpensiveQueries = null;
 $wgVirtualDomainsMapping = null;
 
 /**
+ * Config variable stub for the RemoteVirtualDomainsMapping setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::RemoteVirtualDomainsMapping
+ */
+$wgRemoteVirtualDomainsMapping = null;
+
+/**
  * Config variable stub for the FileSchemaMigrationStage setting, for use by phpdoc and IDEs.
  * @see MediaWiki\MainConfigSchema::FileSchemaMigrationStage
  */
 $wgFileSchemaMigrationStage = null;
+
+/**
+ * Config variable stub for the LogParamsMigrationStage setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::LogParamsMigrationStage
+ */
+$wgLogParamsMigrationStage = null;
 
 /**
  * Config variable stub for the ExternalLinksDomainGaps setting, for use by phpdoc and IDEs.
@@ -1509,6 +1539,12 @@ $wgParsoidCacheConfig = null;
 $wgParsoidSelectiveUpdateSampleRate = null;
 
 /**
+ * Config variable stub for the SplitParsoidParserCache setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::SplitParsoidParserCache
+ */
+$wgSplitParsoidParserCache = null;
+
+/**
  * Config variable stub for the ParserCacheFilterConfig setting, for use by phpdoc and IDEs.
  * @see MediaWiki\MainConfigSchema::ParserCacheFilterConfig
  */
@@ -1549,14 +1585,6 @@ $wgOldRevisionParserCacheExpireTime = null;
  * @see MediaWiki\MainConfigSchema::ObjectCacheSessionExpiry
  */
 $wgObjectCacheSessionExpiry = null;
-
-/**
- * Config variable stub for the PHPSessionHandling setting, for use by phpdoc and IDEs.
- * @see MediaWiki\MainConfigSchema::PHPSessionHandling
- * @deprecated since 1.45 Integration with PHP session handling will be removed in the
- *    future
- */
-$wgPHPSessionHandling = null;
 
 /**
  * Config variable stub for the SuspiciousIpExpiry setting, for use by phpdoc and IDEs.
@@ -1737,12 +1765,6 @@ $wgCdnReboundPurgeDelay = null;
  * @see MediaWiki\MainConfigSchema::CdnMaxageSubstitute
  */
 $wgCdnMaxageSubstitute = null;
-
-/**
- * Config variable stub for the ForcedRawSMaxage setting, for use by phpdoc and IDEs.
- * @see MediaWiki\MainConfigSchema::ForcedRawSMaxage
- */
-$wgForcedRawSMaxage = null;
 
 /**
  * Config variable stub for the CdnServers setting, for use by phpdoc and IDEs.
@@ -1985,6 +2007,12 @@ $wgSiteNotice = null;
 $wgBrowserFormatDetection = null;
 
 /**
+ * Config variable stub for the OutputUseFragments setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::OutputUseFragments
+ */
+$wgOutputUseFragments = null;
+
+/**
  * Config variable stub for the SkinMetaTags setting, for use by phpdoc and IDEs.
  * @see MediaWiki\MainConfigSchema::SkinMetaTags
  */
@@ -2037,6 +2065,12 @@ $wgFooterIcons = null;
  * @see MediaWiki\MainConfigSchema::EnableSectionShare
  */
 $wgEnableSectionShare = null;
+
+/**
+ * Config variable stub for the PageShareSkinsEnabled setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::PageShareSkinsEnabled
+ */
+$wgPageShareSkinsEnabled = null;
 
 /**
  * Config variable stub for the UseCombinedLoginLink setting, for use by phpdoc and IDEs.
@@ -2566,12 +2600,6 @@ $wgRememberMe = null;
  * @see MediaWiki\MainConfigSchema::ReauthenticateTime
  */
 $wgReauthenticateTime = null;
-
-/**
- * Config variable stub for the AllowSecuritySensitiveOperationIfCannotReauthenticate setting, for use by phpdoc and IDEs.
- * @see MediaWiki\MainConfigSchema::AllowSecuritySensitiveOperationIfCannotReauthenticate
- */
-$wgAllowSecuritySensitiveOperationIfCannotReauthenticate = null;
 
 /**
  * Config variable stub for the ChangeCredentialsBlacklist setting, for use by phpdoc and IDEs.
@@ -3270,6 +3298,48 @@ $wgCookieSetOnAutoblock = null;
 $wgCookieSetOnIpBlock = null;
 
 /**
+ * Config variable stub for the DeviceBoundSessions setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::DeviceBoundSessions
+ */
+$wgDeviceBoundSessions = null;
+
+/**
+ * Config variable stub for the DeviceBoundSessionsReportOnly setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::DeviceBoundSessionsReportOnly
+ */
+$wgDeviceBoundSessionsReportOnly = null;
+
+/**
+ * Config variable stub for the DeviceBoundSessionCookieName setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::DeviceBoundSessionCookieName
+ */
+$wgDeviceBoundSessionCookieName = null;
+
+/**
+ * Config variable stub for the DeviceBoundSessionCredentialTTL setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::DeviceBoundSessionCredentialTTL
+ */
+$wgDeviceBoundSessionCredentialTTL = null;
+
+/**
+ * Config variable stub for the DeviceBoundSessionChallengeTTL setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::DeviceBoundSessionChallengeTTL
+ */
+$wgDeviceBoundSessionChallengeTTL = null;
+
+/**
+ * Config variable stub for the DeviceBoundSessionBindingTTL setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::DeviceBoundSessionBindingTTL
+ */
+$wgDeviceBoundSessionBindingTTL = null;
+
+/**
+ * Config variable stub for the DeviceBoundSessionScopeExcludes setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::DeviceBoundSessionScopeExcludes
+ */
+$wgDeviceBoundSessionScopeExcludes = null;
+
+/**
  * Config variable stub for the DebugLogFile setting, for use by phpdoc and IDEs.
  * @see MediaWiki\MainConfigSchema::DebugLogFile
  */
@@ -3384,18 +3454,6 @@ $wgDeprecationReleaseLimit = null;
 $wgProfiler = null;
 
 /**
- * Config variable stub for the StatsdServer setting, for use by phpdoc and IDEs.
- * @see MediaWiki\MainConfigSchema::StatsdServer
- */
-$wgStatsdServer = null;
-
-/**
- * Config variable stub for the StatsdMetricPrefix setting, for use by phpdoc and IDEs.
- * @see MediaWiki\MainConfigSchema::StatsdMetricPrefix
- */
-$wgStatsdMetricPrefix = null;
-
-/**
  * Config variable stub for the StatsTarget setting, for use by phpdoc and IDEs.
  * @see MediaWiki\MainConfigSchema::StatsTarget
  */
@@ -3430,12 +3488,6 @@ $wgPageInfoTransclusionLimit = null;
  * @see MediaWiki\MainConfigSchema::EnableJavaScriptTest
  */
 $wgEnableJavaScriptTest = null;
-
-/**
- * Config variable stub for the CachePrefix setting, for use by phpdoc and IDEs.
- * @see MediaWiki\MainConfigSchema::CachePrefix
- */
-$wgCachePrefix = null;
 
 /**
  * Config variable stub for the DebugToolbar setting, for use by phpdoc and IDEs.
@@ -4162,6 +4214,12 @@ $wgActionFilteredLogs = null;
 $wgNewUserLog = null;
 
 /**
+ * Config variable stub for the WatchUserPageOnAccountCreation setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::WatchUserPageOnAccountCreation
+ */
+$wgWatchUserPageOnAccountCreation = null;
+
+/**
  * Config variable stub for the PageCreationLog setting, for use by phpdoc and IDEs.
  * @see MediaWiki\MainConfigSchema::PageCreationLog
  */
@@ -4330,10 +4388,10 @@ $wgAllowedCorsHeaders = null;
 $wgRestAPIAdditionalRouteFiles = null;
 
 /**
- * Config variable stub for the RestSandboxSpecs setting, for use by phpdoc and IDEs.
- * @see MediaWiki\MainConfigSchema::RestSandboxSpecs
+ * Config variable stub for the RestLocalModuleTestBaseUrl setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::RestLocalModuleTestBaseUrl
  */
-$wgRestSandboxSpecs = null;
+$wgRestLocalModuleTestBaseUrl = null;
 
 /**
  * Config variable stub for the RestModuleOverrides setting, for use by phpdoc and IDEs.
@@ -4342,10 +4400,22 @@ $wgRestSandboxSpecs = null;
 $wgRestModuleOverrides = null;
 
 /**
+ * Config variable stub for the RestAudienceOverrides setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::RestAudienceOverrides
+ */
+$wgRestAudienceOverrides = null;
+
+/**
  * Config variable stub for the RestExternalModules setting, for use by phpdoc and IDEs.
  * @see MediaWiki\MainConfigSchema::RestExternalModules
  */
 $wgRestExternalModules = null;
+
+/**
+ * Config variable stub for the RestTermsOfServiceUrl setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::RestTermsOfServiceUrl
+ */
+$wgRestTermsOfServiceUrl = null;
 
 /**
  * Config variable stub for the MaxShellMemory setting, for use by phpdoc and IDEs.
@@ -4438,6 +4508,12 @@ $wgHTTPMaxConnectTimeout = null;
 $wgHTTPImportTimeout = null;
 
 /**
+ * Config variable stub for the HTTPUserAgentContact setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::HTTPUserAgentContact
+ */
+$wgHTTPUserAgentContact = null;
+
+/**
  * Config variable stub for the AsyncHTTPTimeout setting, for use by phpdoc and IDEs.
  * @see MediaWiki\MainConfigSchema::AsyncHTTPTimeout
  */
@@ -4502,12 +4578,6 @@ $wgUpdateRowsPerQuery = null;
  * @see MediaWiki\MainConfigSchema::RedirectOnLogin
  */
 $wgRedirectOnLogin = null;
-
-/**
- * Config variable stub for the VirtualRestConfig setting, for use by phpdoc and IDEs.
- * @see MediaWiki\MainConfigSchema::VirtualRestConfig
- */
-$wgVirtualRestConfig = null;
 
 /**
  * Config variable stub for the EventRelayerConfig setting, for use by phpdoc and IDEs.
@@ -4606,12 +4676,6 @@ $wgOutputPipelineStages = null;
 $wgFeatureShutdown = null;
 
 /**
- * Config variable stub for the CloneArticleParserOutput setting, for use by phpdoc and IDEs.
- * @see MediaWiki\MainConfigSchema::CloneArticleParserOutput
- */
-$wgCloneArticleParserOutput = null;
-
-/**
  * Config variable stub for the UseLeximorph setting, for use by phpdoc and IDEs.
  * @see MediaWiki\MainConfigSchema::UseLeximorph
  */
@@ -4640,3 +4704,27 @@ $wgParserOptionsLogUnsafeSampleRate = null;
  * @see MediaWiki\MainConfigSchema::ReturnExperimentalPFragmentTypes
  */
 $wgReturnExperimentalPFragmentTypes = null;
+
+/**
+ * Config variable stub for the UseParsoidLinksUpdate setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::UseParsoidLinksUpdate
+ */
+$wgUseParsoidLinksUpdate = null;
+
+/**
+ * Config variable stub for the UseParsoidMessages setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::UseParsoidMessages
+ */
+$wgUseParsoidMessages = null;
+
+/**
+ * Config variable stub for the UseParsoidParser setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::UseParsoidParser
+ */
+$wgUseParsoidParser = null;
+
+/**
+ * Config variable stub for the SiteLookup setting, for use by phpdoc and IDEs.
+ * @see MediaWiki\MainConfigSchema::SiteLookup
+ */
+$wgSiteLookup = null;

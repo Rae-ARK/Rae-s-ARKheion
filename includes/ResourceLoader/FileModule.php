@@ -40,9 +40,6 @@ class FileModule extends Module {
 	/** @var string Local base path, see __construct() */
 	protected $localBasePath = '';
 
-	/** @var string Remote base path, see __construct() */
-	protected $remoteBasePath = '';
-
 	/**
 	 * @var array<int,string|FilePath> List of JavaScript file paths to always include
 	 */
@@ -83,14 +80,14 @@ class FileModule extends Module {
 	protected $packageFiles = null;
 
 	/**
-	 * @var array Expanded versions of $packageFiles, lazy-computed by expandPackageFiles();
-	 *  keyed by context hash
+	 * @var array<string,array> Expanded versions of $packageFiles, lazy-computed by
+	 *   {@link expandPackageFiles}; keyed by context hash
 	 */
 	private $expandedPackageFiles = [];
 
 	/**
-	 * @var array Further expanded versions of $expandedPackageFiles, lazy-computed by
-	 *   getPackageFiles(); keyed by context hash
+	 * @var array<string,array> Further expanded versions of $expandedPackageFiles, lazy-computed by
+	 *   {@link getPackageFiles}; keyed by context hash
 	 */
 	private $fullyExpandedPackageFiles = [];
 
@@ -148,22 +145,11 @@ class FileModule extends Module {
 	 * Construct a new module from an options array.
 	 *
 	 * @param array $options See $wgResourceModules for the available options.
-	 * @param string|null $localBasePath Base path to prepend to all local paths in $options.
-	 *     Defaults to MW_INSTALL_PATH
-	 * @param string|null $remoteBasePath Base path to prepend to all remote paths in $options.
-	 *     Defaults to $wgResourceBasePath
 	 */
-	public function __construct(
-		array $options = [],
-		?string $localBasePath = null,
-		?string $remoteBasePath = null
-	) {
+	public function __construct( array $options = [] ) {
 		// Flag to decide whether to automagically add the mediawiki.template module
 		$hasTemplates = false;
-		// localBasePath and remoteBasePath both have unbelievably long fallback chains
-		// and need to be handled separately.
-		[ $this->localBasePath, $this->remoteBasePath ] =
-			self::extractBasePaths( $options, $localBasePath, $remoteBasePath );
+		$this->localBasePath = self::extractBasePaths( $options );
 
 		// Extract, validate and normalise remaining options
 		foreach ( $options as $member => $option ) {
@@ -249,64 +235,14 @@ class FileModule extends Module {
 	}
 
 	/**
-	 * Extract a pair of local and remote base paths from module definition information.
-	 * Implementation note: the amount of global state used in this function is staggering.
+	 * Extract a local base path from module definition information.
 	 *
 	 * @param array $options Module definition
-	 * @param string|null $localBasePath Path to use if not provided in module definition. Defaults
-	 *     to MW_INSTALL_PATH
-	 * @param string|null $remoteBasePath Path to use if not provided in module definition. Defaults
-	 *     to $wgResourceBasePath
-	 * @return string[] [ localBasePath, remoteBasePath ]
+	 * @return string
 	 */
-	public static function extractBasePaths(
-		array $options = [],
-		$localBasePath = null,
-		$remoteBasePath = null
-	) {
-		// The different ways these checks are done, and their ordering, look very silly,
-		// but were preserved for backwards-compatibility just in case. Tread lightly.
-
-		$remoteBasePath ??= MediaWikiServices::getInstance()->getMainConfig()
-			->get( MainConfigNames::ResourceBasePath );
-
-		if ( isset( $options['remoteExtPath'] ) ) {
-			$extensionAssetsPath = MediaWikiServices::getInstance()->getMainConfig()
-				->get( MainConfigNames::ExtensionAssetsPath );
-			$remoteBasePath = $extensionAssetsPath . '/' . $options['remoteExtPath'];
-		}
-
-		if ( isset( $options['remoteSkinPath'] ) ) {
-			$stylePath = MediaWikiServices::getInstance()->getMainConfig()
-				->get( MainConfigNames::StylePath );
-			$remoteBasePath = $stylePath . '/' . $options['remoteSkinPath'];
-		}
-
-		if ( array_key_exists( 'localBasePath', $options ) ) {
-			$localBasePath = (string)$options['localBasePath'];
-		}
-
-		if ( array_key_exists( 'remoteBasePath', $options ) ) {
-			$remoteBasePath = (string)$options['remoteBasePath'];
-		}
-
-		if ( $localBasePath === null ) {
-			$localBasePath = MW_INSTALL_PATH;
-		}
-
-		if ( $remoteBasePath === '' ) {
-			// If MediaWiki is installed at the document root (not recommended),
-			// then wgScriptPath is set to the empty string by the installer to
-			// ensure safe concatenating of file paths (avoid "/" + "/foo" being "//foo").
-			// However, this also means the path itself can be an invalid URI path,
-			// as those must start with a slash. Within ResourceLoader, we will not
-			// do such primitive/unsafe slash concatenation and use URI resolution
-			// instead, so beyond this point, to avoid fatal errors in CSSMin::resolveUrl(),
-			// do a best-effort support for docroot installs by casting this to a slash.
-			$remoteBasePath = '/';
-		}
-
-		return [ $localBasePath, $remoteBasePath ];
+	public static function extractBasePaths( array $options = [] ) {
+		// T32956: Inject this via ResourceLoader class or make it mandatory?
+		return $options['localBasePath'] ?? MW_INSTALL_PATH;
 	}
 
 	/** @inheritDoc */
@@ -413,7 +349,7 @@ class FileModule extends Module {
 
 	/**
 	 * @param Context $context
-	 * @return string[][] Lists of URLs by media type
+	 * @return array<string,string[]> Lists of URLs by media type
 	 */
 	public function getStyleURLsForDebug( Context $context ) {
 		if ( $this->hasGeneratedStyles ) {
@@ -429,7 +365,7 @@ class FileModule extends Module {
 			foreach ( $list as $file ) {
 				$urls[$mediaType][] = OutputPage::transformResourcePath(
 					$this->getConfig(),
-					$this->getRemotePath( $file )
+					$context->getResourceLoader()->getRemotePath( $this->getLocalPath( $file ) )
 				);
 			}
 		}
@@ -450,7 +386,7 @@ class FileModule extends Module {
 	 *
 	 * @param string|null $blob JSON, or null if module has no declared messages
 	 * @param string[] $allowed
-	 * @return array
+	 * @return array<string,string>
 	 */
 	private function pluckFromMessageBlob( $blob, array $allowed ): array {
 		$data = $blob ? json_decode( $blob, true ) : [];
@@ -621,7 +557,7 @@ class FileModule extends Module {
 			foreach ( $expandedPackageFiles['files'] as $fileInfo ) {
 				$filePath = $fileInfo['filePath'] ?? $fileInfo['versionFilePath'] ?? null;
 				if ( $filePath instanceof FilePath ) {
-					$files[] = $filePath->getLocalPath();
+					$files[] = $this->getLocalPath( $filePath );
 				}
 			}
 		}
@@ -631,7 +567,7 @@ class FileModule extends Module {
 		foreach ( $scriptFileInfos as $fileInfo ) {
 			$filePath = $fileInfo['filePath'] ?? $fileInfo['versionFilePath'] ?? null;
 			if ( $filePath instanceof FilePath ) {
-				$files[] = $filePath->getLocalPath();
+				$files[] = $this->getLocalPath( $filePath );
 			}
 		}
 
@@ -674,7 +610,6 @@ class FileModule extends Module {
 			// The following properties are omitted because they don't affect the module response:
 			// - localBasePath (Per T104950; Changes when absolute directory name changes. If
 			//    this affects 'scripts' and other file paths, getFileHashes accounts for that.)
-			// - remoteBasePath (Per T104950)
 			// - dependencies (provided via startup module)
 			// - group (provided via startup module)
 			'styles',
@@ -689,6 +624,7 @@ class FileModule extends Module {
 
 		$packageFiles = $this->expandPackageFiles( $context );
 		$packageSummaries = [];
+		$packageMain = null;
 		if ( $packageFiles ) {
 			// Extract the minimum needed:
 			// - The 'main' pointer (included as-is).
@@ -698,6 +634,7 @@ class FileModule extends Module {
 			//   'getFileHashes' method tracks their content already.
 			//   It is important that the keys of the $packageFiles['files'] array
 			//   are preserved, as they do affect the module output.
+			$packageMain = $packageFiles['main'];
 			foreach ( $packageFiles['files'] as $fileName => $fileInfo ) {
 				$packageSummaries[$fileName] =
 					$fileInfo['definitionSummary'] ?? $fileInfo['content'] ?? null;
@@ -714,6 +651,7 @@ class FileModule extends Module {
 		$summary[] = [
 			'options' => $options,
 			'packageFiles' => $packageSummaries,
+			'packageMain' => $packageMain,
 			'scripts' => $scriptSummaries,
 			'fileHashes' => $this->getFileHashes( $context ),
 			'messageBlob' => $this->getMessageBlob( $context ),
@@ -746,31 +684,12 @@ class FileModule extends Module {
 	protected function getLocalPath( $path ) {
 		if ( $path instanceof FilePath ) {
 			if ( $path->getLocalBasePath() !== null ) {
-				return $path->getLocalPath();
+				return $path->getLocalBasePath() . '/' . $path->getPath();
 			}
 			$path = $path->getPath();
 		}
 
 		return "{$this->localBasePath}/$path";
-	}
-
-	/**
-	 * @param string|FilePath $path
-	 * @return string
-	 */
-	protected function getRemotePath( $path ) {
-		if ( $path instanceof FilePath ) {
-			if ( $path->getRemoteBasePath() !== null ) {
-				return $path->getRemotePath();
-			}
-			$path = $path->getPath();
-		}
-
-		if ( $this->remoteBasePath === '/' ) {
-			return "/$path";
-		} else {
-			return "{$this->remoteBasePath}/$path";
-		}
 	}
 
 	/**
@@ -805,7 +724,7 @@ class FileModule extends Module {
 	 *
 	 * @param array $list List of file paths in any combination of index/path
 	 *     or path/options pairs
-	 * @return string[][] List of collated file paths
+	 * @return array<string,string[]> List of collated file paths
 	 */
 	private static function collateStyleFilesByMedia( array $list ) {
 		$collatedFiles = [];
@@ -825,7 +744,7 @@ class FileModule extends Module {
 	/**
 	 * Get a list of element that match a key, optionally using a fallback key.
 	 *
-	 * @param array[] $list List of lists to select from
+	 * @param array<string,array> $list List of lists to select from
 	 * @param string $key Key to look for in $list
 	 * @param string|null $fallback Key to look for in $list if $key doesn't exist
 	 * @return array List of elements from $list which matched $key or $fallback,
@@ -847,7 +766,7 @@ class FileModule extends Module {
 	 * Get script file paths for this module, in order of proper execution.
 	 *
 	 * @param Context $context
-	 * @return array An array of file info arrays as returned by expandFileInfo()
+	 * @return array<string,array> An array of file info arrays as returned by expandFileInfo()
 	 */
 	private function getScriptFiles( Context $context ): array {
 		// List in execution order: scripts, languageScripts, skinScripts, debugScripts.
@@ -927,10 +846,9 @@ class FileModule extends Module {
 
 			// Add new file paths, remapping them to refer to our directories and not use settings
 			// from the module we're modifying, which come from the base definition.
-			[ $localBasePath, $remoteBasePath ] = self::extractBasePaths( $overrides );
-
+			$localBasePath = self::extractBasePaths( $overrides );
 			foreach ( $paths as $path ) {
-				$styleFiles[] = new FilePath( $path, $localBasePath, $remoteBasePath );
+				$styleFiles[] = new FilePath( $path, $localBasePath );
 			}
 
 			$this->skinStyles[$skinName] = $styleFiles;
@@ -958,7 +876,7 @@ class FileModule extends Module {
 	 * the skin.
 	 *
 	 * @param string $skinName The name of the skin
-	 * @return array A list of file paths collated by media type
+	 * @return array<string,string[]> A list of file paths collated by media type
 	 */
 	protected function getSkinStyleFiles( $skinName ) {
 		return self::collateStyleFilesByMedia(
@@ -970,7 +888,7 @@ class FileModule extends Module {
 	 * Get a list of file paths for all skin style files in the module,
 	 * for all available skins.
 	 *
-	 * @return array A list of file paths collated by media type
+	 * @return array<string,string[]> A list of file paths collated by media type
 	 */
 	protected function getAllSkinStyleFiles() {
 		$skinFactory = MediaWikiServices::getInstance()->getSkinFactory();
@@ -992,7 +910,7 @@ class FileModule extends Module {
 	/**
 	 * Get all style files and all skin style files used by this module.
 	 *
-	 * @return array
+	 * @return string[]
 	 */
 	public function getAllStyleFiles() {
 		$collatedStyleFiles = array_merge_recursive(
@@ -1070,7 +988,6 @@ class FileModule extends Module {
 	 */
 	protected function processStyle( $style, $styleLang, $path, Context $context ) {
 		$localPath = $this->getLocalPath( $path );
-		$remotePath = $this->getRemotePath( $path );
 
 		if ( $styleLang === 'less' ) {
 			$style = $this->compileLessString( $style, $localPath, $context );
@@ -1080,14 +997,12 @@ class FileModule extends Module {
 		if ( $this->getFlip( $context ) ) {
 			$style = CSSJanus::transform(
 				$style,
-				/* $swapLtrRtlInURL = */ true,
-				/* $swapLeftRightInURL = */ false
+				[ 'transformDirInUrl' => true ]
 			);
 			$this->hasGeneratedStyles = true;
 		}
 
 		$localDir = dirname( $localPath );
-		$remoteDir = dirname( $remotePath );
 		// Get and register local file references
 		$localFileRefs = CSSMin::getLocalFileReferences( $style, $localDir );
 		foreach ( $localFileRefs as $file ) {
@@ -1097,9 +1012,18 @@ class FileModule extends Module {
 				$this->missingLocalFileRefs[] = $file;
 			}
 		}
-		// Don't cache this call. remap() ensures data URIs embeds are up to date,
-		// and urls contain correct content hashes in their query string. (T128668)
-		return CSSMin::remap( $style, $localDir, $remoteDir, true );
+
+		// Optimization: Avoid re-map if no local files
+		if ( $localFileRefs ) {
+			$remotePath = $context->getResourceLoader()->getRemotePath( $localPath );
+			$remoteDir = dirname( $remotePath );
+
+			// Don't cache this call. remap() ensures data URIs embeds are up to date,
+			// and urls contain correct content hashes in their query string. (T128668)
+			$style = CSSMin::remap( $style, $localDir, $remoteDir, true );
+		}
+
+		return $style;
 	}
 
 	/**
@@ -1180,26 +1104,29 @@ class FileModule extends Module {
 		// If we got a cached value, we have to validate it by getting a checksum of all the
 		// files that were loaded by the parser and ensuring it matches the cached entry's.
 		$data = $cache->get( $key );
+		// T425356: Expand here to avoid implicit reliance on global getcwd() matching MW_INSTALL_PATH.
+		$files = $data ? Module::expandRelativePaths( $data['files'] ) : false;
+
 		if (
 			!$data ||
-			$data['hash'] !== FileContentsHasher::getFileContentsHash( $data['files'] )
+			$data['hash'] !== FileContentsHasher::getFileContentsHash( $files )
 		) {
 			$compiler = $context->getResourceLoader()->getLessCompiler( $vars, $importDirs );
 
 			$css = $compiler->parse( $style, $stylePath )->getCss();
-			// T253055: store the implicit dependency paths in a form relative to any install
-			// path so that multiple version of the application can share the cache for identical
-			// less stylesheets. This also avoids churn during application updates.
 			$files = $compiler->getParsedFiles();
 			$data = [
 				'css'   => $css,
 				'files' => Module::getRelativePaths( $files ),
+				// T253055: store the implicit dependency paths in a form relative to any install
+				// path so that multiple version of the application can share the cache for identical
+				// less stylesheets. This also avoids churn during application updates.
 				'hash'  => FileContentsHasher::getFileContentsHash( $files )
 			];
 			$cache->set( $key, $data, $cache::TTL_DAY );
 		}
 
-		foreach ( Module::expandRelativePaths( $data['files'] ) as $path ) {
+		foreach ( $files as $path ) {
 			$this->localFileRefs[] = $path;
 		}
 
@@ -1242,9 +1169,9 @@ class FileModule extends Module {
 	 * If-None-Match headers for a HTTP 304 response.
 	 *
 	 * @param Context $context
-	 * @return array|null Array of arrays as returned by expandFileInfo(), with the key being
-	 *   the file name, or null if this is not a package file module.
-	 * @phan-return array{main:?string,files:array[]}|null
+	 * @return array{main: ?string, files: array<string,array>}|null The 'files' element is an array
+	 *   of arrays as returned by {@link expandFileInfo}, with the key being the file name.
+	 *   Returns null if this is not a package file module.
 	 */
 	private function expandPackageFiles( Context $context ) {
 		$hash = $context->getHash();
@@ -1328,7 +1255,7 @@ class FileModule extends Module {
 			return [
 				'name' => $fileInfo,
 				'type' => self::getPackageFileType( $fileInfo ),
-				'filePath' => new FilePath( $fileInfo, $this->localBasePath, $this->remoteBasePath )
+				'filePath' => new FilePath( $fileInfo, $this->localBasePath )
 			];
 		} elseif ( $fileInfo instanceof FilePath ) {
 			$fileInfo = [
@@ -1390,7 +1317,7 @@ class FileModule extends Module {
 					$expanded['callbackParam']
 				);
 				if ( $callbackResult instanceof FilePath ) {
-					$callbackResult->initBasePaths( $this->localBasePath, $this->remoteBasePath );
+					$callbackResult->initBasePaths( $this->localBasePath );
 					$expanded['versionFilePath'] = $callbackResult;
 				} else {
 					$expanded['definitionSummary'] = $callbackResult;
@@ -1405,7 +1332,7 @@ class FileModule extends Module {
 					$expanded['callbackParam']
 				);
 				if ( $callbackResult instanceof FilePath ) {
-					$callbackResult->initBasePaths( $this->localBasePath, $this->remoteBasePath );
+					$callbackResult->initBasePaths( $this->localBasePath );
 					$expanded['filePath'] = $callbackResult;
 				} else {
 					$expanded['content'] = $callbackResult;
@@ -1448,7 +1375,7 @@ class FileModule extends Module {
 		if ( $path instanceof FilePath ) {
 			return $path;
 		} elseif ( is_string( $path ) ) {
-			return new FilePath( $path, $this->localBasePath, $this->remoteBasePath );
+			return new FilePath( $path, $this->localBasePath );
 		} else {
 			throw new InvalidArgumentException( '$path must be either FilePath or string' );
 		}

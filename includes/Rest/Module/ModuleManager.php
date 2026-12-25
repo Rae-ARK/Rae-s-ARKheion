@@ -5,7 +5,6 @@ namespace MediaWiki\Rest\Module;
 use MediaWiki\Config\ServiceOptions;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Rest\JsonLocalizer;
-use MediaWiki\Rest\ResponseFactory;
 use Wikimedia\ObjectCache\BagOStuff;
 
 /**
@@ -22,12 +21,26 @@ class ModuleManager {
 		'includes/Rest/coreRoutes.json',
 		'includes/Rest/site.v1.json',
 		'includes/Rest/specs.v0.json',
+		'includes/Rest/fragments.v0-internal.json',
+		'includes/Rest/content.v2-beta.json',
+		'includes/Rest/patrolling.v2-beta.json',
+		'includes/Rest/navigation.v2-beta.json',
 	];
 
-	// These specs will be available in the Rest Sandbox. No config change is needed.
+	/**
+	 * Static route path prefix for local OpenAPI specification endpoints.
+	 * Corresponds to the route template in Router::ROUTE_MODULE_SPEC.
+	 */
+	private const ROUTE_MODULE_SPEC_PREFIX = '/specs/v0/module/';
+
+	// These specs will be available in the REST Sandbox. No config change is needed.
+	// Preserved for legacy compatibility with Special:RestSandbox. Can and should
+	// update for consistency as a dedicated extension, and remove once MediaWiki
+	// transitions to Unified Developer Front Door
+	// (https://phabricator.wikimedia.org/project/board/9020/).
 	private const CORE_SPECS = [
 		'mw-extra' => [
-			'url' => '/rest.php/specs/v0/module/-',
+			'url' => self::ROUTE_MODULE_SPEC_PREFIX . '-',
 			'name' => 'MediaWiki REST API (routes not in modules)',
 		],
 		'specs.v0' => [
@@ -35,7 +48,19 @@ class ModuleManager {
 		],
 		'site.v1' => [
 			'file' => "./includes/Rest/site.v1.json",
-		]
+		],
+		'fragments.v0-internal' => [
+			'file' => "./includes/Rest/fragments.v0-internal.json",
+		],
+		'content.v2-beta' => [
+			'file' => "./includes/Rest/content.v2-beta.json",
+		],
+		'patrolling.v2-beta' => [
+			'file' => "./includes/Rest/patrolling.v2-beta.json",
+		],
+		'navigation.v2-beta' => [
+			'file' => "./includes/Rest/navigation.v2-beta.json",
+		],
 	];
 
 	/** Seconds to persist module definitions on cache */
@@ -45,20 +70,15 @@ class ModuleManager {
 	private ?array $routeFiles = null;
 	private ?array $disabledRouteFiles = null;
 
-	private string $extensionDirectory;
+	private readonly string $extensionDirectory;
 
-	private array $extensionModuleFiles;
-	private array $restApiAdditionalRouteFiles;
-	private array $restSandboxSpecs;
-	private array $restExternalModules;
-	private array $restModuleOverrides;
+	private readonly array $restApiAdditionalRouteFiles;
+	private readonly array $restExternalModules;
+	private readonly array $restModuleOverrides;
+	private readonly array $restAudienceOverrides;
 
-	private string $scriptPath;
-
-	/** Persistent local server/host cache (e.g. APCu) */
-	private BagOStuff $srvCache;
-
-	private ResponseFactory $responseFactory;
+	private string $rootPath;
+	private ?array $moduleInfos = null;
 
 	/**
 	 * @internal
@@ -66,70 +86,150 @@ class ModuleManager {
 	public const CONSTRUCTOR_OPTIONS = [
 		MainConfigNames::ExtensionDirectory,
 		MainConfigNames::RestAPIAdditionalRouteFiles,
-		MainConfigNames::RestSandboxSpecs,
 		MainConfigNames::RestExternalModules,
 		MainConfigNames::RestModuleOverrides,
-		MainConfigNames::ScriptPath
+		MainConfigNames::RestAudienceOverrides,
+		MainConfigNames::RestPath
 	];
 
 	/**
 	 * @param ServiceOptions $options
 	 * @param string[] $extensionModuleFiles
 	 * @param BagOStuff $srvCache Optional BagOStuff instance to an APC-style cache.
-	 * @param ResponseFactory $responseFactory
+	 * @param JsonLocalizer $jsonLocalizer
 	 *
 	 * @internal
 	 */
 	public function __construct(
-		ServiceOptions $options, array $extensionModuleFiles, BagOStuff $srvCache, ResponseFactory $responseFactory
+		ServiceOptions $options,
+		private readonly array $extensionModuleFiles,
+		private readonly BagOStuff $srvCache,
+		private readonly JsonLocalizer $jsonLocalizer,
 	) {
 		$options->assertRequiredOptions( self::CONSTRUCTOR_OPTIONS );
 
 		$this->extensionDirectory = $options->get( MainConfigNames::ExtensionDirectory );
 		$this->restApiAdditionalRouteFiles = $options->get( MainConfigNames::RestAPIAdditionalRouteFiles );
-		$this->restSandboxSpecs = $options->get( MainConfigNames::RestSandboxSpecs );
 		$this->restExternalModules = $options->get( MainConfigNames::RestExternalModules );
 		$this->restModuleOverrides = $options->get( MainConfigNames::RestModuleOverrides );
-		$this->scriptPath = $options->get( MainConfigNames::ScriptPath );
-
-		$this->extensionModuleFiles = $extensionModuleFiles;
-		$this->srvCache = $srvCache;
-		$this->responseFactory = $responseFactory;
+		$this->restAudienceOverrides = $options->get( MainConfigNames::RestAudienceOverrides );
+		$this->rootPath = $options->get( MainConfigNames::RestPath );
 	}
 
 	/**
-	 * Gets the module mode for a given module id.
+	 * Gets the availability for a given module id.
+	 *
+	 * The availability is looked up in three places, falling back to the
+	 * next if one is not given (or invalid):
+	 * - in the RestModuleOverrides setting, by the module id
+	 * - in the RestAudienceOverrides setting, by the module's audience designation
+	 * - ModuleAvailability::getModuleAvailability for the audience designation
 	 *
 	 * @param string $moduleId The module id
 	 *
-	 * @return ModuleMode
+	 * @return ModuleAvailability
 	 * @since 1.47
 	 */
-	public function getModuleMode( string $moduleId ): ModuleMode {
-		// If an override is attempted, but the mode is unrecognized, disable the module. This
-		// helps guard against undesired module activation/publishing due to configuration typos.
-		if ( isset( $this->restModuleOverrides[$moduleId]['mode'] ) ) {
-			$mm = ModuleMode::tryFrom( $this->restModuleOverrides[$moduleId]['mode'] );
-			$mm ??= ModuleMode::DISABLED;
+	public function getModuleAvailability( string $moduleId ): ModuleAvailability {
+		if ( isset( $this->restModuleOverrides[$moduleId]['availability'] ) ) {
+			$availability = ModuleAvailability::tryFrom( $this->restModuleOverrides[$moduleId]['availability'] );
+
+			// If the availability override is invalid, ignore it and continue below.
+			if ( $availability ) {
+				return $availability;
+			}
 		}
 
-		return $mm ?? ModuleMode::getModuleMode( AudienceDesignation::fromModuleId( $moduleId ) );
+		$audience = $this->getModuleAudience( $moduleId );
+
+		if ( $audience && isset( $this->restAudienceOverrides[$audience->value]['availability'] ) ) {
+			$availability = ModuleAvailability::tryFrom(
+				$this->restAudienceOverrides[$audience->value]['availability']
+			);
+
+			// If the availability override is invalid, ignore it and continue below.
+			if ( $availability ) {
+				return $availability;
+			}
+		}
+
+		return ModuleAvailability::getModuleAvailability( $audience );
 	}
 
 	/**
-	 * Gets the configured override parameters (if any) for a particular module
+	 * Gets a module's audience designation from its module id, or null if it is malformed or
+	 * unrecognized. Local and external modules follow the same rules. The prefix-less flat route
+	 * module has none (AudienceDesignation::NONE). Unlike the module's availability, its audience
+	 * designation cannot be overridden by RestModuleOverrides.
 	 *
 	 * @param string $moduleId The module id
 	 *
-	 * @return array<string,string>
+	 * @return ?AudienceDesignation
+	 * @since 1.47
 	 */
-	private function getModeParams( string $moduleId ): array {
-		$adParams = ModuleMode::getModeParams( AudienceDesignation::fromModuleId( $moduleId ) );
-		$overrideParams = $this->restModuleOverrides[$moduleId] ?? [];
-		unset( $overrideParams['mode'] );
+	public function getModuleAudience( string $moduleId ): ?AudienceDesignation {
+		return AudienceDesignation::fromModuleId( $moduleId );
+	}
 
-		// Config overrides audience designation
-		return $overrideParams + $adParams;
+	/**
+	 * Gets the REST discovery groups for a module by id, or an empty array if the module is
+	 * unknown. This is a convenience wrapper around getModuleInfo(), so it always agrees with
+	 * the groups exposed via ModuleInfo::getGroups().
+	 *
+	 * @see resolveGroups()
+	 *
+	 * @param string $moduleId The module id
+	 *
+	 * @return string[]
+	 * @since 1.47
+	 */
+	public function getModuleGroups( string $moduleId ): array {
+		return $this->getModuleInfo( $moduleId )?->getGroups() ?? [];
+	}
+
+	/**
+	 * Resolves the REST discovery groups for a module. Modules that are not listed in discovery
+	 * (hidden or disabled) have no groups. Otherwise, the groups come from (in order of
+	 * precedence):
+	 * - in the RestModuleOverrides setting, by the module id
+	 * - in the RestAudienceOverrides setting, by the module's audience designation
+	 * - the module's definition file
+	 * - AudienceDesignation::getDefaultGroups
+	 *
+	 * Deprecated modules additionally get the 'deprecated' group.
+	 *
+	 * @param string $moduleId The module id
+	 * @param ModuleAvailability $availability The module's resolved availability
+	 * @param array $moduleDefInfo The module definition info, for local modules
+	 *
+	 * @return string[]
+	 */
+	private function resolveGroups(
+		string $moduleId,
+		ModuleAvailability $availability,
+		array $moduleDefInfo = []
+	): array {
+		if ( $availability === ModuleAvailability::DISABLED || $availability === ModuleAvailability::HIDDEN ) {
+			return [];
+		}
+
+		$audience = $this->getModuleAudience( $moduleId );
+
+		if ( isset( $this->restModuleOverrides[$moduleId]['groups'] ) ) {
+			$groups = (array)$this->restModuleOverrides[$moduleId]['groups'];
+		} elseif ( $audience && isset( $this->restAudienceOverrides[$audience->value]['groups'] ) ) {
+			$groups = (array)$this->restAudienceOverrides[$audience->value]['groups'];
+		} elseif ( isset( $moduleDefInfo['groups'] ) ) {
+			$groups = $moduleDefInfo['groups'];
+		} else {
+			$groups = $audience?->getDefaultGroups() ?? [];
+		}
+
+		if ( isset( $moduleDefInfo['deprecationSettings'] ) && !in_array( 'deprecated', $groups, true ) ) {
+			$groups[] = 'deprecated';
+		}
+
+		return $groups;
 	}
 
 	/**
@@ -187,8 +287,8 @@ class ModuleManager {
 		foreach ( $routeFiles as $key => $file ) {
 			$moduleDefInfo = $this->getModuleDefinitionInfo( $file );
 			if (
-				isset( $moduleDefInfo['moduleId'] ) &&
-				$this->getModuleMode( $moduleDefInfo['moduleId'] ) === ModuleMode::DISABLED
+				$moduleDefInfo &&
+				$this->getModuleAvailability( $moduleDefInfo['moduleId'] ) === ModuleAvailability::DISABLED
 			) {
 				$disabledRouteFiles[$key] = $file;
 				unset( $routeFiles[$key] );
@@ -197,6 +297,107 @@ class ModuleManager {
 
 		$this->routeFiles = $routeFiles;
 		$this->disabledRouteFiles = $disabledRouteFiles;
+	}
+
+	/**
+	 * Returns an array of ModuleInfo objects for all registered modules, indexed by module ID.
+	 * This method aggregates and returns both local (Core and Extension) and external modules.
+	 *
+	 * @return ModuleInfo[]
+	 * @since 1.47
+	 */
+	public function getModuleInfos(): array {
+		if ( $this->moduleInfos !== null ) {
+			return $this->moduleInfos;
+		}
+
+		$modules = [];
+
+		// Gather local modules.
+		$routeFiles = $this->getRouteFiles();
+		$disabledRouteFiles = $this->getDisabledRouteFiles();
+		$allLocalRouteFiles = array_merge( $routeFiles, $disabledRouteFiles );
+
+		foreach ( $allLocalRouteFiles as $file ) {
+			$moduleDefInfo = $this->getModuleDefinitionInfo( $file );
+			if ( !$moduleDefInfo ) {
+				continue;
+			}
+
+			$moduleId = $moduleDefInfo['moduleId'];
+			$availability = $this->getModuleAvailability( $moduleId );
+			$groups = $this->resolveGroups( $moduleId, $availability, $moduleDefInfo );
+
+			$modules[$moduleId] = new ModuleInfo(
+				$moduleId,
+				$availability,
+				false, // isExternal
+				$moduleDefInfo['title'] ?? $moduleId,
+				$moduleDefInfo['description'] ?? null,
+				$moduleDefInfo['version'] ?? null,
+				$moduleDefInfo['oadSpecPath'] ?? null,
+				$groups
+			);
+		}
+
+		// Add the prefix-less module.
+		$prefixlessModuleAvailability = $this->getModuleAvailability( '' );
+		$modules[''] = new ModuleInfo(
+			'',
+			$prefixlessModuleAvailability,
+			false, // isExternal
+			self::CORE_SPECS['mw-extra']['name'],
+			$this->jsonLocalizer->getFormattedMessage( 'rest-module-extra-routes-desc' ),
+			'0.1.0',
+			null,
+			$this->resolveGroups( '', $prefixlessModuleAvailability )
+		);
+
+		// Gather external modules.
+		foreach ( $this->restExternalModules as $externalModuleId => $externalModuleConfig ) {
+			$availability = $this->getModuleAvailability( $externalModuleId );
+			$externalModuleConfig = $this->jsonLocalizer->localizeJson( $externalModuleConfig );
+			$groups = $this->resolveGroups( $externalModuleId, $availability );
+
+			$modules[$externalModuleId] = new ModuleInfo(
+				$externalModuleId,
+				$availability,
+				true, // isExternal
+				$externalModuleConfig['info']['title'] ?? $externalModuleId,
+				$externalModuleConfig['info']['description'] ?? null,
+				$externalModuleConfig['info']['version'] ?? null,
+				null,
+				$groups,
+				$externalModuleConfig['base'] ?? null,
+				$externalModuleConfig['spec'] ?? null
+			);
+		}
+
+		// Sort modules case-insensitively, putting prefix-less module first.
+		uksort( $modules, static function ( $a, $b ) {
+			if ( $a === '' ) {
+				return -1;
+			}
+			if ( $b === '' ) {
+				return 1;
+			}
+			return strnatcasecmp( $a, $b );
+		} );
+
+		$this->moduleInfos = $modules;
+		return $this->moduleInfos;
+	}
+
+	/**
+	 * Gets the ModuleInfo for a single module by ID, or null if not found.
+	 *
+	 * @param string $moduleId
+	 * @return ?ModuleInfo
+	 * @since 1.47
+	 */
+	public function getModuleInfo( string $moduleId ): ?ModuleInfo {
+		$infos = $this->getModuleInfos();
+		return $infos[$moduleId] ?? null;
 	}
 
 	/**
@@ -213,71 +414,45 @@ class ModuleManager {
 	}
 
 	/**
-	 * Returns the available choices for APIs to explore.
+	 * Returns the available choices for APIs to explore in the REST Sandbox.
 	 *
-	 * @return array<string,array<string,string>>
+	 * Preserved for legacy compatibility with Special:RestSandbox. Can and should
+	 * update for consistency as a dedicated extension, and remove once MediaWiki
+	 * transitions to Unified Developer Front Door.
+	 *
+	 * @return array<string,array<string,mixed>>
 	 */
 	public function getApiSpecs(): array {
-		$coreSpecs = self::CORE_SPECS;
-		foreach ( $coreSpecs as $key => &$spec ) {
-			if ( isset( $spec['url'] ) ) {
-				$spec['url'] = $this->scriptPath . $spec['url'];
-			}
-			$spec = $this->normalizeSpec( $key, $spec );
+		$specs = [];
+		$defaultName = self::CORE_SPECS['mw-extra']['name'];
 
-			if ( $spec['mode'] !== ModuleMode::PUBLISHED ) {
-				unset( $coreSpecs[$key] );
-			}
-		}
-		unset( $spec );
-
-		$extensionSpecs = [];
-		foreach ( $this->extensionModuleFiles as $file ) {
-			$key = basename( $file, '.json' );
-			$spec = $this->normalizeSpec( $key, [ 'file' => $file ] );
-			if ( $spec['mode'] === ModuleMode::PUBLISHED ) {
-				$extensionSpecs[$key] = $spec;
-			}
-		}
-
-		// RestExternalModules (modules not in core or extensions)
-		$externalModules = [];
-		$localizer = new JsonLocalizer( $this->responseFactory );
-		foreach ( $this->restExternalModules as $externalModuleId => $em ) {
-			$mode = $this->getModuleMode( $externalModuleId );
-			if ( $mode !== ModuleMode::PUBLISHED ) {
+		foreach ( $this->getModuleInfos() as $info ) {
+			if ( $info->getAvailability() !== ModuleAvailability::PUBLISHED ) {
 				continue;
 			}
 
-			$em = $localizer->localizeJson( $em );
+			if ( $info->isExternal() ) {
+				$key = $info->getId();
+				$url = $info->getExternalSpecUrl();
+			} elseif ( $info->getId() === '' ) {
+				$key = 'mw-extra';
+				$url = $this->rootPath . self::ROUTE_MODULE_SPEC_PREFIX . '-';
+			} else {
+				$key = str_replace( '/', '.', $info->getId() );
+				$specPath = $info->getLocalDescriptionSpecPath();
+				$url = ( $specPath !== null )
+					? $this->rootPath . '/' . $info->getId() . $specPath
+					: $this->rootPath . self::ROUTE_MODULE_SPEC_PREFIX . $info->getId();
+			}
 
-			$externalModules[$externalModuleId] = [
-				'name' => $em['info']['title'] ?? $externalModuleId,
-				'url' => $em['spec'],
-				'mode' => $mode,
-				'params' => $this->getModeParams( $externalModuleId ),
+			$specs[$key] = [
+				'url' => $url,
+				'name' => $info->getTitle() ?? ( $info->getId() === '' ? $defaultName : $info->getId() ),
+				'groups' => $info->getGroups(),
 			];
 		}
 
-		// RestSandboxSpecs overrides everything else. If RestSandboxSpecs includes a module,
-		// it will be published to the REST Sandbox, regardless of its audience designation or
-		// any RestModuleOverrides configuration. This is for backwards compatibility.
-		$rssSpecs = $this->restSandboxSpecs;
-		foreach ( $rssSpecs as $key => &$spec ) {
-			$spec = $this->normalizeSpec( $key, $spec );
-		}
-		unset( $spec );
-
-		$specs = array_merge( $coreSpecs, $extensionSpecs, $externalModules, $rssSpecs );
-		foreach ( $specs as $key => &$spec ) {
-			unset( $spec['mode'] );
-			$spec['group'] = $spec['params']['group'] ?? '';
-			unset( $spec['params'] );
-		}
-		unset( $spec );
-
 		// This will put the "routes not in modules" entry first.
-		$defaultName = self::CORE_SPECS['mw-extra']['name'];
 		uasort( $specs, static function ( $a, $b ) use ( $defaultName ) {
 			if ( $a['name'] === $defaultName ) {
 				return -1;
@@ -292,82 +467,23 @@ class ModuleManager {
 	}
 
 	/**
-	 * Normalizes a single spec definition, performing localization and loading from module
-	 * definition files as needed.
-	 *
-	 * @param string $key spec definition array key, used as a fallback name if necessary
-	 * @param array $spec the spec definition array
-	 *
-	 * @return array<string,mixed> the normalized spec definition
-	 */
-	private function normalizeSpec( string $key, array $spec ): array {
-		// Translate any message keys from config to a displayable name string
-		$localizer = new JsonLocalizer( $this->responseFactory );
-		if ( isset( $spec['msg'] ) ) {
-			$spec['name'] = $localizer->getFormattedMessage( $spec['msg'] );
-			unset( $spec['msg'] );
-		}
-
-		// Extract values from module definition files. Only load a file if necessary.
-		if ( isset( $spec['file'] ) ) {
-			$spec = $this->populateFromFile( $spec, $this->scriptPath );
-		} elseif ( !isset( $spec['name'] ) ) {
-			// If we were otherwise unable to get a name, use the key
-			$spec['name'] = $key;
-		}
-
-		// Always include sensible defaults
-		$spec['mode'] ??= ModuleMode::PUBLISHED;
-		$spec['params'] ??= [];
-
-		return $spec;
-	}
-
-	/**
-	 * Populates any missing spec details from the input module definition file.
-	 * The return value also includes the ModuleMode that should be applied.
-	 *
-	 * @param array<string,string> $spec The sandbox spec. Must have a 'file' key.
-	 * @param string $scriptPath
-	 *
-	 * @return array<string,string>
-	 */
-	private function populateFromFile( array $spec, string $scriptPath ): array {
-		$hasUrl = isset( $spec['url'] );
-		$hasName = isset( $spec['name'] ) || isset( $spec['msg'] );
-
-		$moduleDefInfo = $this->getModuleDefinitionInfo( $spec['file'] );
-
-		// Get any missing information from the module definition file, giving config priority
-		if ( !$hasName ) {
-			$spec['name'] = $moduleDefInfo['title'];
-		}
-		if ( !$hasUrl ) {
-			$spec['url'] = $scriptPath . '/rest.php/specs/v0/module/' . $moduleDefInfo['moduleId'];
-		}
-
-		$spec['mode'] = $this->getModuleMode( $moduleDefInfo['moduleId'] );
-		$spec['params'] = $this->getModeParams( $moduleDefInfo['moduleId'] );
-
-		return $spec;
-	}
-
-	/**
 	 * Gets necessary info from the module definition info, from cache if possible,
 	 * from the definition file otherwise.
 	 *
-	 * @param string $file The module definition file to load
+	 * This returns null for legacy flat-route definition files.
 	 *
-	 * @return array<string,string> The module definition info, or an empty array for flat routes
+	 * @param string $file The module definition file to load
+	 * @return ?array{moduleId: string, title: string, oadSpecPath: ?string}
 	 */
-	private function getModuleDefinitionInfo( string $file ): array {
+	private function getModuleDefinitionInfo( string $file ): ?array {
 		$key = $this->srvCache->makeKey(
 			__CLASS__,
 			'definition',
+			'v3',
 			sha1( $file ),
 			// phpcs:ignore Generic.PHP.NoSilencedErrors.Discouraged
 			(int)@filemtime( $file ),
-			implode( ',', $this->responseFactory->getLangCodes() )
+			$this->jsonLocalizer->getLangCode()
 		);
 
 		return $this->srvCache->getWithSetCallback(
@@ -376,13 +492,20 @@ class ModuleManager {
 			function () use ( $file ) {
 				// An exception here almost certainly means this is an old-style flat route file.
 				try {
-					$md = SpecBasedModule::loadModuleDefinition( $file, $this->responseFactory );
+					$md = SpecBasedModule::loadModuleDefinition( $file );
+					$info = $this->jsonLocalizer->localizeJson( $md['info'] );
+
 					return [
 						'moduleId' => $md['moduleId'],
-						'title' => $md['info']['title']
+						'title' => $info['title'] ?? null,
+						'version' => $info['version'] ?? null,
+						'description' => $info['description'] ?? null,
+						'deprecationSettings' => $info['deprecationSettings'] ?? null,
+						'groups' => isset( $info['groups'] ) ? (array)$info['groups'] : null,
+						'oadSpecPath' => $info['oadSpecPath'] ?? null
 					];
 				} catch ( ModuleFormatException ) {
-					return [];
+					return null;
 				}
 			}
 		);

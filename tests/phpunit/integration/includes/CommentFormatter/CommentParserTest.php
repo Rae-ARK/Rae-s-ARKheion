@@ -13,7 +13,6 @@ use MediaWiki\FileRepo\RepoGroup;
 use MediaWiki\MainConfigNames;
 use MediaWiki\Revision\MutableRevisionRecord;
 use MediaWiki\Revision\RevisionRecord;
-use MediaWiki\Tests\Unit\DummyServicesTrait;
 use MediaWiki\Title\Title;
 
 /**
@@ -22,7 +21,6 @@ use MediaWiki\Title\Title;
  * @group Database
  */
 class CommentParserTest extends \MediaWikiIntegrationTestCase {
-	use DummyServicesTrait;
 	use LinkCacheTestTrait;
 
 	/**
@@ -45,7 +43,8 @@ class CommentParserTest extends \MediaWikiIntegrationTestCase {
 			$services->getContentLanguage(),
 			$services->getTitleParser(),
 			$services->getNamespaceInfo(),
-			$services->getHookContainer()
+			$services->getHookContainer(),
+			$services->getLinkAlwaysKnownLookup(),
 		);
 	}
 
@@ -83,6 +82,7 @@ class CommentParserTest extends \MediaWikiIntegrationTestCase {
 			],
 		];
 		$conf->suffixes = [ 'wiki' ];
+		$conf->wikis = [ 'foowiki' ];
 		$this->setMwGlobals( 'wgConf', $conf );
 		$this->overrideConfigValues( [
 			MainConfigNames::Script => '/w/index.php',
@@ -307,7 +307,6 @@ class CommentParserTest extends \MediaWikiIntegrationTestCase {
 				'[[interwiki:Present]] [[Present]]'
 			]
 		];
-		// phpcs:enable
 	}
 
 	/**
@@ -326,6 +325,7 @@ class CommentParserTest extends \MediaWikiIntegrationTestCase {
 			],
 		];
 		$conf->suffixes = [ 'wiki' ];
+		$conf->wikis = [ 'foowiki' ];
 
 		$this->setMwGlobals( 'wgConf', $conf );
 		$this->overrideConfigValues( [
@@ -395,7 +395,6 @@ class CommentParserTest extends \MediaWikiIntegrationTestCase {
 				'foowiki',
 			],
 		];
-		// phpcs:enable
 	}
 
 	/**
@@ -416,6 +415,7 @@ class CommentParserTest extends \MediaWikiIntegrationTestCase {
 			],
 		];
 		$conf->suffixes = [ 'wiki' ];
+		$conf->wikis = [ 'foowiki' ];
 		$this->setMwGlobals( 'wgConf', $conf );
 		$this->overrideConfigValues( [
 			MainConfigNames::Script => '/w/index.php',
@@ -528,7 +528,8 @@ class CommentParserTest extends \MediaWikiIntegrationTestCase {
 			$services->getContentLanguage(),
 			$services->getTitleParser(),
 			$services->getNamespaceInfo(),
-			$services->getHookContainer()
+			$services->getHookContainer(),
+			$services->getLinkAlwaysKnownLookup(),
 		);
 		$result = $parser->finalize( [
 			$parser->preprocess( "[[$present]]" ),

@@ -1,29 +1,23 @@
 'use strict';
 
 const { action, assert, REST, utils } = require( 'api-testing' );
+const useModuleSpec = require( '../useModuleSpec.js' );
 
 const chai = require( 'chai' );
 const expect = chai.expect;
-
-const chaiResponseValidator = require( 'chai-openapi-response-validator' ).default;
 
 const pathPrefix = '/v1';
 const specModule = '/-';
 
 describe( 'PUT /page/{title}', () => {
-	let client, mindy, mindyToken, openApiSpec;
+	let client, mindy, mindyToken;
 
 	before( async () => {
 		mindy = await action.mindy();
 		client = new REST( 'rest.php', mindy );
 		mindyToken = await mindy.token();
 
-		const specPath = '/specs/v0/module' + specModule;
-		const { status, text } = await client.get( specPath );
-		assert.deepEqual( status, 200 );
-
-		openApiSpec = JSON.parse( text );
-		chai.use( chaiResponseValidator( openApiSpec ) );
+		await useModuleSpec( specModule );
 	} );
 
 	const checkEditResponse = function ( title, reqBody, body ) {
@@ -73,7 +67,6 @@ describe( 'PUT /page/{title}', () => {
 			assert.match( sourceHeader[ 'content-type' ], /^application\/json/ );
 			checkSourceResponse( title, reqBody, sourceBody );
 
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 
 		} );
@@ -94,7 +87,6 @@ describe( 'PUT /page/{title}', () => {
 			const { status: editStatus, body: editBody, header: editHeader } = resEdit;
 			assert.equal( editStatus, 201 );
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
-			// eslint-disable-next-line no-unused-expressions
 			expect( resEdit ).to.satisfyApiSpec;
 
 			checkEditResponse( title, reqBody, editBody );
@@ -104,7 +96,6 @@ describe( 'PUT /page/{title}', () => {
 			assert.equal( sourceStatus, 200 );
 			assert.match( sourceHeader[ 'content-type' ], /^application\/json/ );
 			checkSourceResponse( title, reqBody, sourceBody );
-			// eslint-disable-next-line no-unused-expressions
 			expect( resGet ).to.satisfyApiSpec;
 		} );
 
@@ -131,7 +122,6 @@ describe( 'PUT /page/{title}', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			checkEditResponse( title, reqBody, editBody );
 			assert.isAbove( editBody.latest.id, firstRev.id );
-			// eslint-disable-next-line no-unused-expressions
 			expect( resEdit ).to.satisfyApiSpec;
 
 			const resGet = await client.get( `${ pathPrefix }/page/${ normalizedTitle }` );
@@ -139,7 +129,6 @@ describe( 'PUT /page/{title}', () => {
 			assert.equal( sourceStatus, 200 );
 			assert.match( sourceHeader[ 'content-type' ], /^application\/json/ );
 			checkSourceResponse( title, reqBody, sourceBody );
-			// eslint-disable-next-line no-unused-expressions
 			expect( resGet ).to.satisfyApiSpec;
 		} );
 
@@ -165,7 +154,6 @@ describe( 'PUT /page/{title}', () => {
 
 			// No revision was created, new ID is the same as the old ID
 			assert.equal( editBody.latest.id, firstRev.newrevid );
-			// eslint-disable-next-line no-unused-expressions
 			expect( resp ).to.satisfyApiSpec;
 		} );
 
@@ -194,7 +182,6 @@ describe( 'PUT /page/{title}', () => {
 			const expectedText = 'FIRST LINE\nlorem ipsum\nSECOND LINE';
 
 			assert.nestedPropertyVal( editBody, 'source', expectedText );
-			// eslint-disable-next-line no-unused-expressions
 			expect( res ).to.satisfyApiSpec;
 		} );
 	} );
@@ -223,7 +210,7 @@ describe( 'PUT /page/{title}', () => {
 				assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 				assert.nestedProperty( editBody, 'messageTranslations' );
 
-				expect( res.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+				expect( res.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 			} );
 		} );
 
@@ -242,7 +229,7 @@ describe( 'PUT /page/{title}', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( res.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( res.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 
 		it( 'should fail if a bad token is given', async () => {
@@ -260,7 +247,7 @@ describe( 'PUT /page/{title}', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( res.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( res.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 
 		it( 'should fail if a bad content model is given', async () => {
@@ -280,7 +267,7 @@ describe( 'PUT /page/{title}', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( res.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( res.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 
 		it( 'should fail if a bad title is given', async () => {
@@ -300,7 +287,7 @@ describe( 'PUT /page/{title}', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( res.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( res.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 
 		it( 'should fail if no title is given', async () => {
@@ -318,7 +305,7 @@ describe( 'PUT /page/{title}', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( res.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( res.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 	} );
 
@@ -339,7 +326,7 @@ describe( 'PUT /page/{title}', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( res.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( res.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 
 		it( 'should detect a conflict if page exist but no revision ID was given', async () => {
@@ -361,7 +348,7 @@ describe( 'PUT /page/{title}', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( res.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( res.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 
 		it( 'should detect a conflict when an old base revision ID is given and conflict resolution fails', async () => {
@@ -384,7 +371,7 @@ describe( 'PUT /page/{title}', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( res.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( res.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 	} );
 
@@ -414,7 +401,7 @@ describe( 'PUT /page/{title}', () => {
 			assert.match( editHeader[ 'content-type' ], /^application\/json/ );
 			assert.nestedProperty( editBody, 'messageTranslations' );
 
-			expect( res.text ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
+			expect( res.body ).to.satisfySchemaInApiSpec( 'GenericErrorResponseModel' );
 		} );
 	} );
 } );

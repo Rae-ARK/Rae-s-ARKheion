@@ -8,7 +8,6 @@ use MediaWiki\OutputTransform\OutputTransformStage;
 use MediaWiki\OutputTransform\Stages\DeduplicateStylesText;
 use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Parser\ParserOutput;
-use MediaWiki\Parser\Parsoid\PageBundleParserOutputConverter;
 use MediaWiki\Tests\OutputTransform\OutputTransformStageTestBase;
 use MediaWiki\Tests\OutputTransform\TestUtils;
 use Psr\Log\NullLogger;
@@ -37,6 +36,11 @@ class DeduplicateStylesTextTest extends OutputTransformStageTestBase {
 		return( [
 			[ new ParserOutput(), ParserOptions::newFromAnon(), [ 'deduplicateStyles' => false ] ],
 		] );
+	}
+
+	/** @dataProvider provideShouldNotRun */
+	public function testShouldNotRun( ParserOutput $parserOutput, ParserOptions $popts, array $options ) {
+		$this->assertFalse( $this->createStage()->shouldRun( $parserOutput, $popts, $options ) );
 	}
 
 	public static function provideTransform(): iterable {
@@ -83,10 +87,10 @@ EOF
 
 		foreach ( $testCases as $name => [ $input, $isParsoid, $expected, $inputFragment, $expectedFragment ] ) {
 			if ( $isParsoid ) {
-				$in = PageBundleParserOutputConverter::parserOutputFromPageBundle(
-					new HtmlPageBundle( $input ) );
-				$out = PageBundleParserOutputConverter::parserOutputFromPageBundle(
-					new HtmlPageBundle( $expected ) );
+				$in = self::getStubPageBundleParserOutputConverter()->parserOutputFromPageBundle(
+					new HtmlPageBundle( $input ), isParsoidContent: true );
+				$out = self::getStubPageBundleParserOutputConverter()->parserOutputFromPageBundle(
+					new HtmlPageBundle( $expected ), isParsoidContent: true );
 			} else {
 				$in = new ParserOutput( $input );
 

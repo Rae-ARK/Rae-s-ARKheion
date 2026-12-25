@@ -19,14 +19,11 @@ use MediaWiki\Content\UnknownContentModelException;
 use MediaWiki\Content\UnsupportedContentFormatException;
 use MediaWiki\Context\DerivativeContext;
 use MediaWiki\Context\IContextSource;
-use MediaWiki\EditPage\Constraint\AccidentalRecreationConstraint;
 use MediaWiki\EditPage\Constraint\AuthorizationConstraint;
-use MediaWiki\EditPage\Constraint\DefaultTextConstraint;
 use MediaWiki\EditPage\Constraint\EditConstraintFactory;
 use MediaWiki\EditPage\Constraint\EditConstraintRunner;
 use MediaWiki\EditPage\Constraint\ExistingSectionEditConstraint;
 use MediaWiki\EditPage\Constraint\NewSectionMissingSubjectConstraint;
-use MediaWiki\EditPage\Constraint\RedirectConstraint;
 use MediaWiki\EditPage\Constraint\RevisionDeletedConstraint;
 use MediaWiki\EditPage\Constraint\SpamRegexConstraint;
 use MediaWiki\Exception\ErrorPageError;
@@ -51,6 +48,7 @@ use MediaWiki\Page\LinkBatchFactory;
 use MediaWiki\Page\PageIdentity;
 use MediaWiki\Page\PageReference;
 use MediaWiki\Page\WikiPage;
+use MediaWiki\PageEdit\PageEditAttemptState;
 use MediaWiki\PageEdit\PageEditFactory;
 use MediaWiki\PageEdit\PageEditInputs;
 use MediaWiki\PageEdit\PageEditStatus;
@@ -62,6 +60,7 @@ use MediaWiki\Permissions\Authority;
 use MediaWiki\Permissions\PermissionManager;
 use MediaWiki\Permissions\PermissionStatus;
 use MediaWiki\Permissions\RestrictionStore;
+use MediaWiki\Request\DerivativeRequest;
 use MediaWiki\Request\WebRequest;
 use MediaWiki\Revision\RevisionRecord;
 use MediaWiki\Revision\RevisionStore;
@@ -72,6 +71,7 @@ use MediaWiki\ShadowPage\ShadowPageLoader;
 use MediaWiki\Skin\Skin;
 use MediaWiki\Status\Status;
 use MediaWiki\Title\Title;
+use MediaWiki\Title\TitleFormatter;
 use MediaWiki\Title\TitleValue;
 use MediaWiki\User\ExternalUserNames;
 use MediaWiki\User\Options\UserOptionsLookup;
@@ -97,9 +97,10 @@ use OOUI\FieldLayout;
 use RuntimeException;
 use StatusValue;
 use Wikimedia\Assert\Assert;
-use Wikimedia\Message\MessageSpecifier;
+use Wikimedia\HtmlArmor\HtmlArmor;
 use Wikimedia\Message\MessageValue;
 use Wikimedia\ParamValidator\TypeDef\ExpiryDef;
+use Wikimedia\Parsoid\Parsoid;
 use Wikimedia\Rdbms\IConnectionProvider;
 use Wikimedia\Timestamp\ConvertibleTimestamp;
 use Wikimedia\Timestamp\TimestampFormat as TS;
@@ -194,6 +195,9 @@ class EditPage implements IEditObject {
 	 */
 	public $firsttime;
 
+	/** Whether stashed data was retrieved to populate the values of the current request */
+	private bool $stashedDataRetrieved = false;
+
 	private bool $mTokenOk = false;
 
 	private bool $mTriedSave = false;
@@ -202,17 +206,7 @@ class EditPage implements IEditObject {
 
 	private bool $missingSummary = false;
 
-	private bool $allowBlankSummary = false;
-
-	private bool $blankArticle = false;
-
-	private bool $allowBlankArticle = false;
-
-	/** @var ?Title */
-	private $problematicRedirectTarget = null;
-
-	/** @var ?Title */
-	private $allowedProblematicRedirectTarget = null;
+	private readonly PageEditAttemptState $editAttemptState;
 
 	private bool $ignoreProblematicRedirects = false;
 
@@ -245,10 +239,6 @@ class EditPage implements IEditObject {
 
 	/** @var ?int[] Watchlist label IDs submitted in the form, or null if not submitted */
 	private ?array $watchlistLabels = null;
-
-	private bool $recreate = false;
-
-	private bool $ignoreRevisionDeletedWarning = false;
 
 	/**
 	 * Page content input field.
@@ -313,6 +303,7 @@ class EditPage implements IEditObject {
 
 	public ?string $contentFormat = null;
 
+	/** @var string[] */
 	private array $changeTags = [];
 
 	# Placeholders for text injection by hooks (must be HTML)
@@ -349,7 +340,7 @@ class EditPage implements IEditObject {
 	 */
 	private bool $enableApiEditOverride = false;
 
-	protected IContextSource $context;
+	protected DerivativeContext $context;
 
 	/** Whether an old revision is edited */
 	private bool $isOldRev = false;
@@ -360,6 +351,8 @@ class EditPage implements IEditObject {
 	/** @var callable|null */
 	private $editConflictHelperFactory = null;
 	private ?TextConflictHelper $editConflictHelper = null;
+
+	private EditStatusFormatter $editStatusFormatter;
 
 	private AuthManager $authManager;
 	private EditConstraintFactory $constraintFactory;
@@ -376,6 +369,7 @@ class EditPage implements IEditObject {
 	private ShadowPageLoader $shadowPageLoader;
 	private TempUserCreator $tempUserCreator;
 	private TextboxBuilder $textboxBuilder;
+	private TitleFormatter $titleFormatter;
 	private UserEditTracker $userEditTracker;
 	private UserFactory $userFactory;
 	private UserIdentityUtils $userIdentityUtils;
@@ -441,6 +435,7 @@ class EditPage implements IEditObject {
 		$this->shadowPageLoader = $services->getShadowPageLoader();
 		$this->tempUserCreator = $services->getTempUserCreator();
 		$this->textboxBuilder = $services->getTextboxBuilder();
+		$this->titleFormatter = $services->getTitleFormatter();
 		$this->userEditTracker = $services->getUserEditTracker();
 		$this->userFactory = $services->getUserFactory();
 		$this->userIdentityUtils = $services->getUserIdentityUtils();
@@ -459,6 +454,9 @@ class EditPage implements IEditObject {
 		$this->contentFormat = $this->contentHandlerFactory
 			->getContentHandler( $this->contentModel )
 			->getDefaultFormat();
+
+		$this->editAttemptState = new PageEditAttemptState();
+		$this->editStatusFormatter = new EditStatusFormatter( $this->context );
 	}
 
 	/**
@@ -516,15 +514,14 @@ class EditPage implements IEditObject {
 	 * Overriden for DataStashTrait
 	 */
 	protected function handleRetrievedData( array $data ): void {
-		$this->textbox1 = $data['wpTextbox1'] ?? $this->textbox1;
-		$this->summary = $data['wpSummary'] ?? $this->summary;
-		$this->minoredit = array_key_exists( 'wpMinoredit', $data );
-		$this->watchthis = array_key_exists( 'wpWatchthis', $data );
-		$this->edittime = $data['wpEdittime'] ?? $this->edittime;
-		$this->editRevId = isset( $data['editRevId'] ) ? (int)$data['editRevId'] : $this->editRevId;
-		$this->starttime = $data['wpStarttime'] ?? $this->starttime;
-		$this->section = $data['wpSection'] ?? $this->section;
-		$this->diff = true;
+		$data = array_diff_key(
+			$data,
+			// Unset wpEditToken and wpSave, as we only want to show a diff for this request.
+			[ 'wpEditToken' => true, 'wpSave' => true ]
+		);
+		$data['wpDiff'] = '1';
+		$request = new DerivativeRequest( $this->context->getRequest(), $data );
+		$this->context->setRequest( $request );
 	}
 
 	/**
@@ -546,9 +543,8 @@ class EditPage implements IEditObject {
 
 		wfDebug( __METHOD__ . ": enter" );
 
-		$request = $this->context->getRequest();
 		// If they used redlink=1 and the page exists, redirect to the main article
-		if ( $request->getBool( 'redlink' ) && $this->page->exists() ) {
+		if ( $this->context->getRequest()->getBool( 'redlink' ) && $this->page->exists() ) {
 			$this->context->getOutput()->redirect( $this->getTitle()->getFullURL() );
 			return;
 		}
@@ -556,10 +552,8 @@ class EditPage implements IEditObject {
 		// check for stashed form data for post-submit reauths, set
 		// EditPage request context if data exists, prior to importFormData
 		$this->setStashKey( self::EDITFORM_ID . ':' . $this->getTitle()->getPrefixedDBkey() );
-		$stashedDataRetrieved = $this->retrieveStashedData();
-		if ( !$stashedDataRetrieved ) {
-			$this->importFormData();
-		}
+		$this->stashedDataRetrieved = $this->retrieveStashedData();
+		$this->importFormData();
 
 		$this->firsttime = false;
 
@@ -608,6 +602,7 @@ class EditPage implements IEditObject {
 		}
 
 		$this->reauthRequired = $status->getReauthOperation();
+		$checkedReauthOps = $status->getCheckedReauthOperations();
 
 		$revRecord = $this->mArticle->fetchRevisionRecord();
 		// Disallow editing revisions with content models different from the current one
@@ -691,11 +686,11 @@ class EditPage implements IEditObject {
 		# First time through: get contents, set time for conflict
 		# checking, etc.
 		if ( $this->formtype === 'initial' || $this->firsttime ) {
-			if ( !$stashedDataRetrieved && !$this->initialiseForm() ) {
+			if ( !$this->initialiseForm() ) {
 				return;
 			}
 
-			if ( $this->page->getId() ) {
+			if ( $this->page->exists() ) {
 				$this->getHookRunner()->onEditFormInitialText( $this );
 			}
 		}
@@ -737,11 +732,17 @@ class EditPage implements IEditObject {
 			return;
 		}
 
-		// always attach AuthPopup to editform with the caveat that
-		// it will not fire if the user is recently re-authed and
-		// reauthRequired/getReauthOperation() are null
-		$reauthRight = $this->reauthRequired ?: '';
-		$this->enableReauthPopup( 'mediawiki.editPage.reauthPopup', $reauthRight );
+		// Attach AuthPopup whenever the edit action is reauth-gated on this
+		// wiki, even if the user's reauthentication is currently valid — it
+		// may expire while they sit on the form (T430197). The client uses
+		// wgReauthCurrentlyRequired to decide whether to open the popup
+		// immediately on submit or to verify with the server first.
+		$reauthOperation = $this->reauthRequired ?? ( $checkedReauthOps[0] ?? null );
+		$this->enableReauthPopup(
+			'mediawiki.editPage.reauthPopup',
+			$reauthOperation,
+			$this->reauthRequired !== null
+		);
 
 		$this->showEditForm();
 	}
@@ -1086,14 +1087,10 @@ class EditPage implements IEditObject {
 
 	/**
 	 * This function collects the form data and uses it to populate various member variables.
-	 * @param WebRequest|null $request Supplying this parameter is deprecated since 1.47.
 	 * @throws ErrorPageError
 	 */
-	public function importFormData( $request = null ) {
-		if ( $request !== null ) {
-			wfDeprecated( __METHOD__ . ' with non-null $request', '1.47' );
-		}
-		$request ??= $this->getContext()->getRequest();
+	public function importFormData() {
+		$request = $this->getContext()->getRequest();
 
 		# Section edit can come from either the form or a link
 		$this->section = $request->getVal( 'wpSection', $request->getVal( 'section', '' ) );
@@ -1104,7 +1101,7 @@ class EditPage implements IEditObject {
 
 		$this->isNew = !$this->page->exists() || $this->section === 'new';
 
-		if ( $request->wasPosted() ) {
+		if ( $request->wasPosted() || $this->stashedDataRetrieved ) {
 			$this->importFormDataPosted( $request );
 		} else {
 			# Not a posted form? Start with nothing.
@@ -1124,7 +1121,6 @@ class EditPage implements IEditObject {
 			if ( $this->watchlistExpiryEnabled ) {
 				$this->watchlistExpiry = null;
 			}
-			$this->recreate = false;
 
 			// When creating a new section, we can preload a section title by passing it as the
 			// preloadtitle parameter in the URL (T15100)
@@ -1146,13 +1142,8 @@ class EditPage implements IEditObject {
 			}
 		}
 
-		if ( $request !== $this->getContext()->getRequest() ) {
-			// TODO Remove this once the $request parameter has been removed from this method
-			$this->oldid = $request->getInt( 'oldid' );
-		} else {
-			// Article::getOldID falls back to the request if no oldid is set
-			$this->oldid = $this->mArticle->getOldID();
-		}
+		// Article::getOldID falls back to the request if no oldid is set
+		$this->oldid = $this->mArticle->getOldID();
 		$this->parentRevId = $request->getInt( 'parentRevId' );
 
 		$this->markAsBot = $request->getBool( 'bot', true );
@@ -1266,7 +1257,7 @@ class EditPage implements IEditObject {
 		if ( $this->incompleteForm ) {
 			# If the form is incomplete, force to preview.
 			wfDebug( __METHOD__ . ": Form data appears to be incomplete" );
-			wfDebug( "POST DATA: " . var_export( $request->getPostValues(), true ) );
+			wfDebug( "POST DATA arguments: " . implode( ',', array_keys( $request->getPostValues() ) ) );
 			$this->preview = true;
 		} else {
 			$this->preview = $request->getCheck( 'wpPreview' );
@@ -1301,10 +1292,6 @@ class EditPage implements IEditObject {
 			$this->starttime = null;
 		}
 
-		$this->recreate = $request->getCheck( 'wpRecreate' );
-
-		$this->ignoreRevisionDeletedWarning = $request->getCheck( 'wpIgnoreRevisionDeleted' );
-
 		$this->minoredit = $request->getCheck( 'wpMinoredit' );
 		$this->watchthis = $request->getCheck( 'wpWatchthis' );
 		$submittedExpiry = $request->getText( 'wpWatchlistExpiry' );
@@ -1327,11 +1314,17 @@ class EditPage implements IEditObject {
 
 		$this->autoSumm = $request->getText( 'wpAutoSummary' );
 
-		$this->allowBlankSummary = $request->getBool( 'wpIgnoreBlankSummary' );
-		$this->allowBlankArticle = $request->getBool( 'wpIgnoreBlankArticle' );
+		$this->editAttemptState->setAllowBlankArticle( $request->getBool( 'wpIgnoreBlankArticle' ) );
+		$this->editAttemptState->setAllowBlankSummary( $request->getBool( 'wpIgnoreBlankSummary' ) );
+		$this->editAttemptState->setAllowRecreation( $request->getCheck( 'wpRecreate' ) );
 		$allowedProblematicRedirectTargetText = $request->getText( 'wpAllowedProblematicRedirectTarget' );
-		$this->allowedProblematicRedirectTarget = $allowedProblematicRedirectTargetText === ''
-			? null : Title::newFromText( $allowedProblematicRedirectTargetText );
+		$this->editAttemptState->setAllowedProblematicRedirectTarget(
+			$allowedProblematicRedirectTargetText === ''
+				? null
+				: Title::newFromText( $allowedProblematicRedirectTargetText )
+		);
+		$this->editAttemptState->setIgnoreRevisionDeletedWarning( $request->getCheck( 'wpIgnoreRevisionDeleted' ) );
+
 		$this->ignoreProblematicRedirects = $request->getBool( 'wpIgnoreProblematicRedirects' );
 
 		$changeTags = $request->getVal( 'wpChangeTags' );
@@ -1341,7 +1334,7 @@ class EditPage implements IEditObject {
 		} else {
 			$this->changeTags = array_filter(
 				array_map(
-					'trim',
+					trim( ... ),
 					explode( ',', $changeTags )
 				)
 			);
@@ -1349,7 +1342,7 @@ class EditPage implements IEditObject {
 		if ( $changeTagsAfterPreview !== null && $changeTagsAfterPreview !== '' ) {
 			$this->changeTags = array_merge( $this->changeTags, array_filter(
 				array_map(
-					'trim',
+					trim( ... ),
 					explode( ',', $changeTagsAfterPreview )
 				)
 			) );
@@ -1546,7 +1539,7 @@ class EditPage implements IEditObject {
 						} else {
 							# Inform the user of our success and set an automatic edit summary
 							$undoMsg = 'success';
-							$this->generateUndoEditSummary( $oldrev, $undo, $undorev, $services );
+							$this->generateUndoEditSummary( $oldrev, $undo, $undorev );
 							$this->undidRev = $undo;
 							$this->undoAfter = $undoafter;
 							$this->formtype = 'diff';
@@ -1595,13 +1588,11 @@ class EditPage implements IEditObject {
 	 * @param RevisionRecord|null $oldRev The revision in the URI "undoafter" field
 	 * @param int $undo The integer in the URI "undo" field
 	 * @param RevisionRecord|null $undoRev The revision in the URI "undo" field
-	 * @param MediaWikiServices $services Service container
 	 */
 	private function generateUndoEditSummary(
 		?RevisionRecord $oldRev,
 		int $undo,
 		?RevisionRecord $undoRev,
-		MediaWikiServices $services
 	): void {
 		// Generate an autosummary
 		$firstRev = $this->revisionStore->getNextRevision( $oldRev );
@@ -1635,7 +1626,7 @@ class EditPage implements IEditObject {
 				$undoIsAnon =
 					!$undoRev->getUser() ||
 					!$undoRev->getUser()->isRegistered();
-				$disableAnonTalk = $services->getMainConfig()->get( MainConfigNames::DisableAnonTalk );
+				$disableAnonTalk = $this->context->getConfig()->get( MainConfigNames::DisableAnonTalk );
 				$undoMessage = ( $undoIsAnon && $disableAnonTalk ) ?
 					'undo-summary-anon' :
 					'undo-summary';
@@ -1649,7 +1640,7 @@ class EditPage implements IEditObject {
 			// Undid multiple revisions
 			$firstRevisionId = $firstRev->getId();
 			$lastRevisionId = $undoRev->getId();
-			$revisionCount = $services->getRevisionStore()->countRevisionsBetween(
+			$revisionCount = $this->revisionStore->countRevisionsBetween(
 				$firstRev->getPageId(),
 				$firstRev,
 				$undoRev,
@@ -1810,34 +1801,19 @@ class EditPage implements IEditObject {
 		$request = $this->context->getRequest();
 		$extraQueryRedirect = $request->getVal( 'wpExtraQueryRedirect' );
 
+		$status->throwErrorIfSet();
+
 		switch ( $statusValue ) {
-			// Status codes that provide their own error/warning messages. Most error scenarios that don't
-			// need custom user interface (e.g. edit conflicts) should be handled here, one day (T384399).
-			case self::AS_ARTICLE_WAS_DELETED:
-			case self::AS_BLANK_ARTICLE:
-			case self::AS_BROKEN_REDIRECT:
-			case self::AS_CONTENT_TOO_BIG:
-			case self::AS_DOUBLE_REDIRECT:
-			case self::AS_DOUBLE_REDIRECT_LOOP:
-			case self::AS_END:
-			case self::AS_HOOK_ERROR_EXPECTED:
-			case self::AS_INVALID_REDIRECT_TARGET:
-			case self::AS_MAX_ARTICLE_SIZE_EXCEEDED:
-			case self::AS_PARSE_ERROR:
-			case self::AS_RATE_LIMITED:
-			case self::AS_REVISION_MISSING:
-			case self::AS_REVISION_WAS_DELETED:
-			case self::AS_SELF_REDIRECT:
-			case self::AS_SUMMARY_NEEDED:
-			case self::AS_TEXTBOX_EMPTY:
-			case self::AS_UNABLE_TO_ACQUIRE_TEMP_ACCOUNT:
-			case self::AS_UNICODE_NOT_SUPPORTED:
+			// For status codes that provide their own error/warning messages, we display the errors and warnings in
+			// message boxes.
 			default:
-				$out->addHTML( $this->formatConstraintStatus( $status ) );
+				$out->addHTML( $this->editStatusFormatter->formatStatus(
+					$status,
+					MessageValue::new( $this->pageEditingHelper->getSubmitButtonLabel( $this->page ) )
+				) );
 				return true;
 
-			// Status codes for which the error/warning message is generated somewhere else in this class.
-			// They should be refactored to provide their own messages and handled below (T384399).
+			// There is a UI for edit conflicts, so we don't need to show a message box.
 			case self::AS_CONFLICT_DETECTED:
 				return true;
 
@@ -1879,49 +1855,7 @@ class EditPage implements IEditObject {
 			case self::AS_SPAM_ERROR:
 				$this->spamPageWithContent( $resultDetails['spam'] ?? false );
 				return false;
-
-			case self::AS_BLOCKED_PAGE_FOR_USER:
-			case self::AS_IMAGE_REDIRECT_ANON:
-			case self::AS_IMAGE_REDIRECT_LOGGED:
-			case self::AS_NO_CHANGE_CONTENT_MODEL:
-			case self::AS_NO_CREATE_PERMISSION:
-			case self::AS_READ_ONLY_PAGE:
-			case self::AS_READ_ONLY_PAGE_ANON:
-			case self::AS_READ_ONLY_PAGE_LOGGED:
-				$status->throwError();
-				// No break statement here as throwError() will always throw an exception
 		}
-	}
-
-	/**
-	 * Wrap warning/error messages in styled message boxes.
-	 * @return string Html
-	 */
-	private function formatConstraintStatus( StatusValue $status ): string {
-		return $this->createMessageBox( $status->getMessages( 'error' ), 'error' ) .
-			$this->createMessageBox( $status->getMessages( 'warning' ), 'warning' );
-	}
-
-	/**
-	 * Create a message box containing multiple messages.
-	 * @param MessageSpecifier[] $messages
-	 * @param string $type `warning` or `error`
-	 */
-	private function createMessageBox( array $messages, string $type ): string {
-		if ( !$messages ) {
-			// Don't create a box if there are no messages
-			return '';
-		}
-
-		$html = implode(
-			Html::openElement( 'br' ),
-			array_map( fn ( $msg ) => $this->context->msg( $msg )->parse(), $messages )
-		);
-
-		if ( $type === 'warning' ) {
-			return Html::warningBox( $html );
-		}
-		return Html::errorBox( $html );
 	}
 
 	/**
@@ -1961,19 +1895,11 @@ class EditPage implements IEditObject {
 		Assert::precondition( $this->section === 'new', 'This method can only be called for new sections' );
 		Assert::precondition( $this->sectiontitle !== null, 'This method can only be called for new sections' );
 
-		$services = MediaWikiServices::getInstance();
-		$parser = $services->getParser();
-		$textFormatter = $services->getMessageFormatterFactory()->getTextFormatter(
-			$services->getContentLanguageCode()->toString()
-		);
-
 		// If no edit summary was specified and the section title is not empty, create
 		// a summary automatically from the section title and have it link to the new section.
 		// Otherwise, respect the summary as passed.
 		if ( $this->sectiontitle !== '' && $this->summary === '' ) {
-			$messageValue = MessageValue::new( 'newsectionsummary' )
-				->plaintextParams( $parser->stripSectionName( $this->sectiontitle ) );
-			$this->summary = $textFormatter->format( $messageValue );
+			$this->summary = $this->pageEditingHelper->formatNewSectionSummary( $this->sectiontitle );
 		}
 	}
 
@@ -2046,7 +1972,7 @@ class EditPage implements IEditObject {
 				->setValue( self::AS_SPAM_ERROR );
 		}
 
-		$allowBlankSummary = $this->allowBlankSummary || ( $this->nosummary && $this->section === 'new' );
+		$ignoreMissingSubject = $this->nosummary && $this->section === 'new';
 
 		$inputs = ( new PageEditInputs(
 			authority: $this->getAuthority(),
@@ -2055,23 +1981,20 @@ class EditPage implements IEditObject {
 			page: $this->page,
 			summary: $this->summary,
 			textbox1: $this->textbox1,
-		) )->setAllowBlankArticle( $this->allowBlankArticle )
-			->setAllowBlankSummary( $allowBlankSummary )
-			->setAllowedProblematicRedirectTarget( $this->allowedProblematicRedirectTarget )
+		) )
+			->setAttemptState( $this->editAttemptState )
 			->setAutoSumm( $this->autoSumm )
 			->setChangeTags( $this->changeTags )
 			->setContentFormat( $this->contentFormat )
-			->setContextPage( $this->mContextTitle )
 			->setEdittime( $this->edittime )
 			->setEditRevId( $this->editRevId )
 			->setEnableApiEditOverride( $this->enableApiEditOverride )
+			->setIgnoreMissingSubject( $ignoreMissingSubject )
 			->setIgnoreProblematicRedirects( $this->ignoreProblematicRedirects )
-			->setIgnoreRevisionDeletedWarning( $this->ignoreRevisionDeletedWarning )
 			->setMarkAsBot( $this->markAsBot )
 			->setMarkAsMinor( $this->minoredit )
 			->setOldid( $this->oldid )
 			->setParentRevId( $this->parentRevId )
-			->setRecreate( $this->recreate )
 			->setSection( $this->section )
 			->setSectiontitle( $this->sectiontitle )
 			->setStarttime( $this->starttime )
@@ -2132,20 +2055,11 @@ class EditPage implements IEditObject {
 			) {
 				$this->context->getUser()->spreadAnyEditBlock();
 			}
-		} elseif ( $failed instanceof DefaultTextConstraint ) {
-			$this->blankArticle = true;
 		} elseif (
 			$failed instanceof ExistingSectionEditConstraint ||
 			$failed instanceof NewSectionMissingSubjectConstraint
 		) {
 			$this->missingSummary = true;
-			$this->allowBlankSummary = true;
-		} elseif ( $failed instanceof RedirectConstraint ) {
-			$this->problematicRedirectTarget = $failed->problematicTarget;
-		} elseif ( $failed instanceof AccidentalRecreationConstraint ) {
-			$this->recreate = true;
-		} elseif ( $failed instanceof RevisionDeletedConstraint ) {
-			$this->ignoreRevisionDeletedWarning = true;
 		}
 	}
 
@@ -2166,6 +2080,16 @@ class EditPage implements IEditObject {
 
 	public function setHeaders() {
 		$out = $this->context->getOutput();
+
+		# Indicate to client-side JS (Visual Editor in particular) whether
+		# Parsoid would be used to render this article, so previews of the
+		# edit can match. Mirrors Article::showMissingArticle().
+		if ( $this->getArticle()->getParserOptions()->getUseParsoid() ) {
+			$out->addJsConfigVars(
+				'wgParsoidHtmlVersion',
+				Parsoid::defaultHTMLVersion()
+			);
+		}
 
 		$out->addModules( 'mediawiki.action.edit' );
 		$out->addModuleStyles( [
@@ -2209,19 +2133,22 @@ class EditPage implements IEditObject {
 		}
 
 		# Use the title defined by DISPLAYTITLE magic word when present
-		# NOTE: getDisplayTitle() returns HTML while getPrefixedText() returns plain text.
-		#       Escape ::getPrefixedText() so that we have HTML in all cases,
-		#       and pass as a "raw" parameter to ::setPageTitleMsg().
-		$displayTitle = $this->mParserOutput ? $this->mParserOutput->getDisplayTitle() : false;
-		if ( $displayTitle === false ) {
-			$displayTitle = Parser::formatPageTitle(
+		$displayTitleParts = $this->mParserOutput?->getDisplayTitleParts();
+		$displayTitle = Parser::formatPageTitle(
+			# Title parts
+			$displayTitleParts[0] ??
 				str_replace( '_', ' ', $contextTitle->getNsText() ),
-				':',
-				$contextTitle->getText(),
-				$contextTitle->getPageLanguage()
-			);
-		} else {
-			$out->setDisplayTitle( $displayTitle );
+			$displayTitleParts[1] ?? ':',
+			$displayTitleParts[2] ?? $contextTitle->getText(),
+			# We're using the page language, but it might be more accurate
+			# to use the variant in the case of a displaytitle.
+			$contextTitle->getPageLanguage(),
+		);
+		if ( $displayTitleParts !== null ) {
+			$out->setDisplayTitleParts( ...[
+				...$displayTitleParts,
+				new HtmlArmor( $displayTitle ),
+			] );
 		}
 
 		// Enclose the title with an element. This is used on live preview to update the
@@ -2427,34 +2354,11 @@ class EditPage implements IEditObject {
 			$out->addHTML( Html::hidden( 'nosummary', true ) );
 		}
 
-		# If a blank edit summary was previously provided and an edit constraint fails
-		# because of it, pass a hidden tag as wpIgnoreBlankSummary. This will stop the
-		# user being bounced back more than once in the event that a summary
-		# is not required.
-		if ( $this->allowBlankSummary ) {
-			$out->addHTML( Html::hidden( 'wpIgnoreBlankSummary', true ) );
-		}
-
 		if ( $this->undidRev ) {
 			$out->addHTML( Html::hidden( 'wpUndidRevision', $this->undidRev ) );
 		}
 		if ( $this->undoAfter ) {
 			$out->addHTML( Html::hidden( 'wpUndoAfter', $this->undoAfter ) );
-		}
-		if ( $this->recreate ) {
-			$out->addHTML( Html::hidden( 'wpRecreate', $this->recreate ) );
-		}
-		if ( $this->ignoreRevisionDeletedWarning ) {
-			$out->addHTML( Html::hidden( 'wpIgnoreRevisionDeleted', $this->ignoreRevisionDeletedWarning ) );
-		}
-
-		if ( $this->problematicRedirectTarget !== null ) {
-			// T395767, T395768: Save the target to a variable so the constraint can fail again if the redirect is
-			// still problematic but has changed between two save attempts
-			$out->addHTML( Html::hidden(
-				'wpAllowedProblematicRedirectTarget',
-				$this->problematicRedirectTarget->getFullText()
-			) );
 		}
 
 		$autosumm = $this->autoSumm !== '' ? $this->autoSumm : md5( $this->summary );
@@ -2491,12 +2395,10 @@ class EditPage implements IEditObject {
 			$this->textbox1 = $currentText;
 		}
 
-		if ( !$this->getTitle()->isUserConfigPage() ) {
-			$out->addHTML( self::getEditToolbar() ?? '' );
-		}
-
-		if ( $this->blankArticle ) {
-			$out->addHTML( Html::hidden( 'wpIgnoreBlankArticle', true ) );
+		// If certain edit constraints fail, they can be bypassed by resubmitting the edit.
+		// Therefore, add the values of the current edit attempt state as hidden fields to the HTML.
+		foreach ( $this->getEditAttemptStateValues() as $key => $value ) {
+			$out->addHTML( Html::hidden( $key, $value ) );
 		}
 
 		if ( $this->isConflict ) {
@@ -2580,6 +2482,24 @@ class EditPage implements IEditObject {
 	}
 
 	/**
+	 * @return array<string, mixed> The values that should be added to the HTML for the next attempt
+	 */
+	private function getEditAttemptStateValues(): array {
+		$allowedRedirectTarget = $this->editAttemptState->getAllowedProblematicRedirectTarget();
+		return array_filter( [
+			'wpIgnoreBlankArticle' => $this->editAttemptState->shouldAllowBlankArticle(),
+			'wpIgnoreBlankSummary' => $this->editAttemptState->shouldAllowBlankSummary(),
+			'wpRecreate' => $this->editAttemptState->shouldAllowRecreation(),
+			// T395767, T395768: Store the full text of the target so the constraint can fail again if the
+			// redirect is still problematic but has changed between two save attempts
+			'wpAllowedProblematicRedirectTarget' => $allowedRedirectTarget
+				? $this->titleFormatter->getFullText( $allowedRedirectTarget )
+				: null,
+			'wpIgnoreRevisionDeleted' => $this->editAttemptState->shouldIgnoreRevisionDeletedWarning(),
+		], static fn ( $val ) => $val !== false && $val !== null );
+	}
+
+	/**
 	 * Wrapper around TemplatesOnThisPageFormatter to make
 	 * a "templates on this page" list.
 	 *
@@ -2607,18 +2527,6 @@ class EditPage implements IEditObject {
 		);
 	}
 
-	/**
-	 * Extract the section title from current section text, if any.
-	 */
-	private static function extractSectionTitle( string $text ): string|false {
-		if ( preg_match( "/^(=+)(.+)\\1\\s*(\n|$)/i", $text, $matches ) ) {
-			return MediaWikiServices::getInstance()->getParser()
-				->stripSectionName( trim( $matches[2] ) );
-		} else {
-			return false;
-		}
-	}
-
 	private function showHeader(): void {
 		$out = $this->context->getOutput();
 		if ( $this->isConflict ) {
@@ -2633,8 +2541,9 @@ class EditPage implements IEditObject {
 				if ( $this->section === '0' ) {
 					$this->summary = "/* */ ";
 				} else {
-					$sectionTitle = self::extractSectionTitle( $this->textbox1 ); // FIXME: use Content object
-					if ( $sectionTitle !== false && $sectionTitle !== '' ) {
+					// FIXME: use Content object
+					$sectionTitle = $this->pageEditingHelper->extractSectionTitle( $this->textbox1 );
+					if ( $sectionTitle !== null && $sectionTitle !== '' ) {
 						$this->summary = "/* $sectionTitle */ ";
 					}
 				}
@@ -2655,12 +2564,12 @@ class EditPage implements IEditObject {
 			$constraintRunner = new EditConstraintRunner(
 				$constraintFactory->newAccidentalRecreationConstraint(
 					$this->getTitle(),
-					// Ignore wpRedirect so the warning is still shown after a save attempt
-					false,
+					// Ignore the current state so the warning is still shown after a save attempt
+					new PageEditAttemptState(),
 					$this->starttime,
 				),
 				new RevisionDeletedConstraint(
-					false,
+					new PageEditAttemptState(),
 					$this->oldid,
 					$this->mArticle->fetchRevisionRecord(),
 					$this->section,
@@ -2669,8 +2578,8 @@ class EditPage implements IEditObject {
 				),
 			);
 
-			// No call to $this->handleFailedConstraint() here to avoid setting wpRedirect
-			$out->addHTML( $this->formatConstraintStatus( $constraintRunner->checkAllConstraints() ) );
+			// No need to call $this->handleFailedConstraint() here
+			$out->addHTML( $this->editStatusFormatter->formatStatus( $constraintRunner->checkAllConstraints() ) );
 		}
 
 		$this->addLongPageWarningHeader();
@@ -2736,7 +2645,7 @@ class EditPage implements IEditObject {
 	 *   down below the textarea
 	 */
 	private function showSummaryInput( bool $isSubjectPreview ): void {
-		# Add a class if 'missingsummary' is triggered to allow styling of the summary line
+		# Add a class if ExistingSectionEditConstraint/NewSectionMissingSubjectConstraint is triggered to allow styling
 		$summaryClass = $this->missingSummary ? 'mw-summarymissed' : 'mw-summary';
 		if ( $isSubjectPreview ) {
 			if ( $this->nosummary ) {
@@ -3173,12 +3082,8 @@ class EditPage implements IEditObject {
 	 * If you want to use another entry point to this function, be careful.
 	 */
 	private function showConflict(): void {
-		$out = $this->context->getOutput();
-		if ( $this->getHookRunner()->onEditPageBeforeConflictDiff( $this, $out ) ) {
-			$this->incrementConflictStats();
-
-			$this->getEditConflictHelper()->showEditFormTextAfterFooters();
-		}
+		$this->incrementConflictStats();
+		$this->getEditConflictHelper()->showEditFormTextAfterFooters();
 	}
 
 	private function incrementConflictStats(): void {
@@ -3375,11 +3280,10 @@ class EditPage implements IEditObject {
 			$constraintRunner = new EditConstraintRunner();
 
 			$constraintRunner->addConstraint( $constraintFactory->newRedirectConstraint(
-				null,
+				new PageEditAttemptState(),
 				$content,
 				null,
 				$this->getTitle(),
-				MessageValue::new( 'edit-constraint-warning-wrapper' ),
 				$this->contentFormat,
 			) );
 
@@ -3412,7 +3316,9 @@ class EditPage implements IEditObject {
 			Html::element(
 				'h2', [ 'id' => 'mw-previewheader' ],
 				$this->context->msg( 'preview' )->text()
-			) . $this->formatConstraintStatus( $previewStatus ) . $previewNoteHtml . $conflict
+			) . $this->editStatusFormatter->formatStatus(
+				PageEditStatus::cast( $previewStatus )
+			) . $previewNoteHtml . $conflict
 		);
 
 		return $previewhead . $previewHTML . $this->previewTextAfterContent;
@@ -3450,7 +3356,7 @@ class EditPage implements IEditObject {
 	 * to parse with different options, or to otherwise modify the preview HTML.
 	 *
 	 * @param Content $content The page content
-	 * @return array with keys:
+	 * @return array{parserOutput:ParserOutput,html:string} with keys:
 	 *   - parserOutput: The ParserOutput object
 	 *   - html: The HTML to be displayed
 	 */
@@ -3510,17 +3416,12 @@ class EditPage implements IEditObject {
 
 	/**
 	 * Allow extensions to provide a toolbar.
+	 *
+	 * @deprecated since 1.48; always returns null
 	 */
 	public static function getEditToolbar(): ?string {
-		$startingToolbar = '<div id="toolbar"></div>';
-		$toolbar = $startingToolbar;
-
-		$hookRunner = new HookRunner( MediaWikiServices::getInstance()->getHookContainer() );
-		if ( !$hookRunner->onEditPageBeforeEditToolbar( $toolbar ) ) {
-			return null;
-		}
-		// Don't add a pointless `<div>` to the page unless a hook caller populated it
-		return ( $toolbar === $startingToolbar ) ? null : $toolbar;
+		wfDeprecated( __METHOD__, '1.48' );
+		return null;
 	}
 
 	/**
@@ -3802,7 +3703,7 @@ class EditPage implements IEditObject {
 	 *
 	 * @param int &$tabindex Current tabindex
 	 *
-	 * @return string[] Strings or objects with a __toString() implementation. Usually an array of
+	 * @return (string|\Stringable)[] Strings or objects with a __toString() implementation. Usually an array of
 	 *  {@see ButtonInputWidget}, but EditPageBeforeEditButtons hook handlers might inject something
 	 *  else.
 	 */
@@ -3893,7 +3794,7 @@ class EditPage implements IEditObject {
 	/**
 	 * Show "your edit contains spam" page with your diff and text
 	 *
-	 * @param string|array|false $match Text (or array of texts) which triggered one or more filters
+	 * @param string|string[]|false $match Text (or array of texts) which triggered one or more filters
 	 */
 	public function spamPageWithContent( $match = false ): void {
 		$out = $this->context->getOutput();

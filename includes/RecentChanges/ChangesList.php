@@ -573,6 +573,13 @@ class ChangesList extends ContextSource {
 	 * @param bool|null $unpatrolled Unused variable, since 1.27.
 	 */
 	public function insertDiffHist( &$s, &$rc, $unpatrolled = null ) {
+		$title = $rc->getTitle();
+		if ( $rc->mAttribs['rc_source'] === RecentChange::SRC_CATEGORIZE ) {
+			// rc_title is the category, but the links are about the page that was
+			// added or removed, which is rc_cur_id (T420216)
+			$title = Title::newFromID( $rc->mAttribs['rc_cur_id'] ) ?? $title;
+		}
+
 		# Diff link
 		if (
 			$rc->mAttribs['rc_source'] === RecentChange::SRC_NEW ||
@@ -589,14 +596,14 @@ class ChangesList extends ContextSource {
 			];
 
 			$diffLink = $this->linkRenderer->makeKnownLink(
-				$rc->getTitle(),
+				$title,
 				new HtmlArmor( $this->message['diff'] ),
 				[ 'class' => 'mw-changeslist-diff' ],
 				$query
 			);
 		}
 		$histLink = $this->linkRenderer->makeKnownLink(
-			$rc->getTitle(),
+			$title,
 			new HtmlArmor( $this->message['hist'] ),
 			[ 'class' => 'mw-changeslist-history' ],
 			[
@@ -852,8 +859,15 @@ class ChangesList extends ContextSource {
 				$this->getLanguage()->getCode()
 			),
 			function () use ( $count ) {
-				return $this->msg( 'number-of-watching-users-for-recent-changes' )
-					->numParams( $count )->escaped();
+				return Html::element(
+					'abbr',
+					[
+						'class' => 'mw-changeslist-watching-users',
+						'title' => $this->msg( 'rc-watching-users-tooltip' )->numParams( $count )->text(),
+					],
+					$this->msg( 'number-of-watching-users-for-recent-changes' )
+						->numParams( $count )->text()
+				);
 			}
 		);
 	}
@@ -1017,8 +1031,15 @@ class ChangesList extends ContextSource {
 		$labelIds = explode( ',', $rc->mAttribs[ WatchlistLabelCondition::LABEL_IDS ] );
 		$labelStrings = [];
 		foreach ( $labelIds as $labelId ) {
+			// Skip label IDs which are not one of the user's labels (T440552)
+			if ( !isset( $this->userLabels[ $labelId ] ) ) {
+				continue;
+			}
 			$classes[] = SpecialWatchlist::WATCHLIST_LABEL_CSS_CLASS_PREFIX . $labelId;
 			$labelStrings[] = wfEscapeWikiText( $this->userLabels[ $labelId ]->getName() );
+		}
+		if ( !$labelStrings ) {
+			return '';
 		}
 		$labelsList = $this->msg( 'watchlistlabels-list-wrapper' )->params(
 			$this->getLanguage()->commaList( $labelStrings )

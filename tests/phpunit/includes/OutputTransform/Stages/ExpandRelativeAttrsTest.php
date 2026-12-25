@@ -9,7 +9,6 @@ use MediaWiki\OutputTransform\OutputTransformStage;
 use MediaWiki\OutputTransform\Stages\ExpandRelativeAttrs;
 use MediaWiki\Parser\ParserOptions;
 use MediaWiki\Parser\ParserOutput;
-use MediaWiki\Parser\Parsoid\PageBundleParserOutputConverter;
 use MediaWiki\Tests\OutputTransform\OutputTransformStageTestBase;
 use MediaWiki\Title\Title;
 use Psr\Log\NullLogger;
@@ -32,17 +31,27 @@ class ExpandRelativeAttrsTest extends OutputTransformStageTestBase {
 		);
 	}
 
-	public static function provideShouldRun(): array {
-		return [
-			[ PageBundleParserOutputConverter::parserOutputFromPageBundle( new HtmlPageBundle( '' ) ), ParserOptions::newFromAnon(), [] ],
+	public static function provideShouldRun(): iterable {
+		yield [
+			self::getStubPageBundleParserOutputConverter()
+				->parserOutputFromPageBundle(
+					new HtmlPageBundle( '' ),
+					isParsoidContent: true,
+				),
+			ParserOptions::newFromAnon(),
+			[],
 		];
 	}
 
 	public static function provideShouldNotRun(): array {
 		return [
 			[ new ParserOutput(), ParserOptions::newFromAnon(), [] ],
-			[ new ParserOutput(), ParserOptions::newFromAnon(), [] ],
 		];
+	}
+
+	/** @dataProvider provideShouldNotRun */
+	public function testShouldNotRun( ParserOutput $parserOutput, ParserOptions $popts, array $options ) {
+		$this->assertFalse( $this->createStage()->shouldRun( $parserOutput, $popts, $options ) );
 	}
 
 	public static function provideTransform(): Generator {
@@ -77,6 +86,19 @@ class ExpandRelativeAttrsTest extends OutputTransformStageTestBase {
 				"title" => 'Foo/Bar"Baz',
 				"body" => "<p><a href='./Foo/Bar\"Baz#cite1'>hello</a></p>",
 				"result" => "<p><a href=\"#cite1\">hello</a></p>"
+			],
+			// T436914: percent-encoded title
+			[
+				"title" => "What's up?",
+				"body" => "<p><a href=\"./What's_up%3F#cite_note-1\" class=\"mw-selflink-fragment\">hello</a></p>",
+				"result" => "<p><a href=\"#cite_note-1\" class=\"mw-selflink-fragment\">hello</a></p>"
+			],
+			// T441493: localized/gendered user namespace prefix (dewiki's
+			// "Benutzerin:" page, linked by Parsoid as "Benutzer:")
+			[
+				"title" => "User:Andrea014/Reisebüro der DDR",
+				"body" => "<p><a href=\"./Benutzer:Andrea014/Reisebüro_der_DDR#cite_note-bpb_1-1\" class=\"mw-selflink-fragment\">hello</a></p>",
+				"result" => "<p><a href=\"#cite_note-bpb_1-1\" class=\"mw-selflink-fragment\">hello</a></p>"
 			],
 			[
 				"title" => "Foo/Bar",

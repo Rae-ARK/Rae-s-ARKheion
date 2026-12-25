@@ -15,6 +15,21 @@
 		"maxSize": null
 	},
 	{
+		"@note": "Used on mobile site.",
+		"resourceModule": "mediawiki.template",
+		"maxSize": "2KB"
+	},
+	{
+		"@note": "Used on mobile site.",
+		"resourceModule": "mediawiki.template.mustache",
+		"maxSize": "3.6KB"
+	},
+	{
+		"@note": "Safe to use on mobile site.",
+		"resourceModule": "mediawiki.DateFormatter",
+		"maxSize": "3.3KB"
+	},
+	{
 		"@note": "Community maintained code is out of scope for bundle size check",
 		"resourceModule": "user.options",
 		"maxSize": null
@@ -68,17 +83,12 @@
 	{
 		"@owner": "N/A",
 		"resourceModule": "mediawiki.util",
-		"maxSizeUncompressed": "16.3 kB"
+		"maxSizeUncompressed": "16.5 kB"
 	},
 	{
 		"@owner": "N/A",
 		"resourceModule": "jquery.client",
 		"maxSizeUncompressed": "3.5 kB"
-	},
-	{
-		"@owner": "N/A",
-		"resourceModule": "web2017-polyfills",
-		"maxSizeUncompressed": null
 	},
 	{
 		"@owner": "N/A",
@@ -118,7 +128,7 @@
 	{
 		"@owner": "N/A",
 		"resourceModule": "mediawiki.page.watch.ajax",
-		"maxSizeUncompressed": "9.0 kB"
+		"maxSizeUncompressed": "9.9 kB"
 	},
 	{
 		"@owner": "N/A",
@@ -154,7 +164,7 @@
 	{
 		"@owner": "Readers",
 		"resourceModule": "mediawiki.page.ready",
-		"maxSizeUncompressed": "16.6 kB"
+		"maxSizeUncompressed": "17.4 kB"
 	},
 	{
 		"@owner": "Reader Experience Team",

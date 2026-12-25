@@ -9,8 +9,8 @@
 namespace MediaWiki\Skin;
 
 use InvalidArgumentException;
+use MediaWiki\Context\IContextSource;
 use MediaWiki\Debug\MWDebug;
-use MediaWiki\Exception\MWException;
 use MediaWiki\Html\Html;
 use MediaWiki\Language\LanguageCode;
 use MediaWiki\Linker\Linker;
@@ -27,7 +27,6 @@ use MediaWiki\SpecialPage\SpecialPage;
 use MediaWiki\Specials\Contribute\ContributeFactory;
 use MediaWiki\Title\Title;
 use RuntimeException;
-use Wikimedia\ArrayUtils\ArrayUtils;
 use Wikimedia\Message\MessageParam;
 use Wikimedia\Message\MessageSpecifier;
 use Wikimedia\Timestamp\TimestampFormat as TS;
@@ -74,6 +73,18 @@ class SkinTemplate extends Skin {
 	private $portletsCached;
 
 	/**
+	 * @inheritDoc
+	 */
+	public function setContext( IContextSource $context ) {
+		// reset any cached data from previous runs since we have
+		// changed the context.
+		$this->portletsCached = null;
+		$this->contentNavigationCached = null;
+		$this->templateContextSet = false;
+		parent::setContext( $context );
+	}
+
+	/**
 	 * Create the template engine object; we feed it a bunch of data
 	 * and eventually it spits out some HTML. Should have interface
 	 * roughly equivalent to PHPTAL 0.7.
@@ -115,7 +126,6 @@ class SkinTemplate extends Skin {
 			return;
 		}
 
-		$request = $this->getRequest();
 		$user = $this->getUser();
 		$title = $this->getTitle();
 		$this->thispage = $title->getPrefixedDBkey();
@@ -143,12 +153,11 @@ class SkinTemplate extends Skin {
 	 * render method can rewrite this method, for example to use
 	 * TemplateParser::processTemplate
 	 * @since 1.35
+	 *
 	 * @return string HTML is the contents of the body tag e.g. <body>...</body>
 	 */
 	public function generateHTML() {
 		$tpl = $this->prepareQuickTemplate();
-		$options = $this->getOptions();
-		$out = $this->getOutput();
 		// execute template
 		ob_start();
 		$tpl->execute();
@@ -216,15 +225,13 @@ class SkinTemplate extends Skin {
 		$tpl->set( 'skinname', $this->skinname );
 		$tpl->set( 'skinclass', static::class );
 		$tpl->set( 'skin', $this );
-		$tpl->set( 'printable', $out->isPrintable() );
+		// T259141: Kept for backwards compatibility
+		$tpl->set( 'printable', false );
 		$tpl->set( 'handheld', $request->getBool( 'handheld' ) );
 		$tpl->set( 'loggedin', $this->loggedin );
 		$tpl->set( 'notspecialpage', !$title->isSpecialPage() );
 
 		$searchTitle = SpecialPage::newSearchPage( $this->getUser() );
-		$searchLink = $searchTitle->getLocalURL();
-		$tpl->set( 'searchaction', $searchLink );
-		$tpl->deprecate( 'searchaction', '1.36' );
 
 		$tpl->set( 'searchtitle', $searchTitle->getPrefixedDBkey() );
 		$tpl->set( 'search', trim( $request->getVal( 'search', '' ) ) );
@@ -274,11 +281,7 @@ class SkinTemplate extends Skin {
 
 		$content_navigation = $this->buildContentNavigationUrlsInternal();
 		$requestedMenus = $this->getOptions()['menus'];
-		# Personal toolbar
-		if ( in_array( 'personal', $requestedMenus ) ) {
-			$tpl->set( 'personal_urls', $this->makeSkinTemplatePersonalUrls( $content_navigation ) );
-		}
-		$tpl->deprecate( 'personal_urls', 'Use content_navigation instead' );
+
 		// The user-menu, notifications, and user-interface-preferences are new content navigation entries which aren't
 		// expected to be part of content_navigation or content_actions. Adding them in there breaks skins that do not
 		// expect it. (See T316196)
@@ -307,10 +310,7 @@ class SkinTemplate extends Skin {
 				unset( $content_navigation[ $key ] );
 			}
 		}
-		$content_actions = $this->buildContentActionUrls( $content_navigation );
 		$tpl->set( 'content_navigation', $content_navigation );
-		$tpl->set( 'content_actions', $content_actions );
-		$tpl->deprecate( 'content_actions', '1.46' );
 
 		// Read footer data AFTER content navigation hooks have run.
 		// This ensures items added via the Universal hook are captured
@@ -430,8 +430,6 @@ class SkinTemplate extends Skin {
 		$request = $this->getRequest();
 		$pageurl = $title->getLocalURL();
 		$services = MediaWikiServices::getInstance();
-		$authManager = $services->getAuthManager();
-		$groupPermissionsLookup = $services->getGroupPermissionsLookup();
 		$tempUserConfig = $services->getTempUserConfig();
 		$returnto = SkinComponentUtils::getReturnToParam( $title, $request, $authority );
 		$shouldHideUserLinks = $this->isAnonUser && $tempUserConfig->isKnown();
@@ -457,7 +455,7 @@ class SkinTemplate extends Skin {
 			$personal_urls['mytalk'] = [
 				'text' => $this->msg( 'mytalk' )->text(),
 				'href' => &$usertalkUrlDetails['href'],
-				'class' => $usertalkUrlDetails['exists'] ? null : 'new',
+				'link-class' => $usertalkUrlDetails['exists'] ? [] : [ 'new' ],
 				'exists' => $usertalkUrlDetails['exists'],
 				'active' => ( $usertalkUrlDetails['href'] == $pageurl ),
 				'icon' => 'userTalk'
@@ -568,21 +566,25 @@ class SkinTemplate extends Skin {
 	}
 
 	/**
-	 * Returns if a combined login/signup link will be used
-	 * @unstable
+	 * Whether a combined login/signup link should be used
 	 *
+	 * @unstable
 	 * @return bool
 	 */
 	protected function useCombinedLoginLink() {
-		$services = MediaWikiServices::getInstance();
-		$authManager = $services->getAuthManager();
 		$useCombinedLoginLink = $this->getConfig()->get( MainConfigNames::UseCombinedLoginLink );
-		if ( !$authManager->canCreateAccounts() || !$authManager->canAuthenticateNow() ) {
-			// don't show combined login/signup link if one of those is actually not available
-			$useCombinedLoginLink = false;
+
+		// Optimization: Skip AuthManager checks if the combined link is disabled (T302623)
+		if ( $useCombinedLoginLink ) {
+			$authManager = MediaWikiServices::getInstance()->getAuthManager();
+			if ( $authManager->canCreateAccounts() && $authManager->canAuthenticateNow() ) {
+				// Only replace login/signup with a single combined link, if both are actually
+				// available. Otherwise addAccountLinks() wouldn't output both anyway.
+				return true;
+			}
 		}
 
-		return $useCombinedLoginLink;
+		return false;
 	}
 
 	/**
@@ -687,25 +689,6 @@ class SkinTemplate extends Skin {
 			}
 
 			$portlets['data-' . $name] = $this->getPortletData( $name, $items );
-		}
-
-		$menuOptions = $this->getOptions()['menus'];
-		$intro = 'Skins must now pass `menus` key to skin definition in skin.json. Default value is: '
-			. "['associated-pages', 'views', 'actions', 'variants', 'personal']. <br>";
-
-		// A menu that includes the notifications. Now deprecated.
-		if ( in_array( 'personal', $menuOptions ) ) {
-			wfDeprecatedMsg(
-				$intro . 'Menu "personal" is deprecated. Replace with "user-page", "user-interface-preferences",'
-					. '"notifications" and "user-menu".',
-				'1.46'
-			);
-			$portlets['data-personal'] = $this->getPortletData(
-				'personal',
-				$this->getPersonalToolsForMakeListItem(
-					$this->injectLegacyMenusIntoPersonalTools( $contentNavigation )
-				)
-			);
 		}
 
 		$this->portletsCached = [
@@ -930,6 +913,7 @@ class SkinTemplate extends Skin {
 		// * skin-view-edit-local
 		// * skin-view-foreign
 		// * skin-view-history
+		// * skin-view-share
 		// * skin-view-view
 		$msg = wfMessageFallback(
 				"$skname-$labelMessageKey",
@@ -1014,6 +998,39 @@ class SkinTemplate extends Skin {
 			'data' => [
 				'mw-interface' => '1',
 				'mw-expiry' => $watchExpiry,
+			],
+		];
+	}
+
+	/**
+	 * Get the attributes for the share link, if it should be shown.
+	 *
+	 * @param Title $title
+	 * @param string $action
+	 * @param bool $onPage
+	 * @return array|null
+	 */
+	private function getShareLinkAttrs( Title $title, string $action, bool $onPage ): ?array {
+		if (
+			!$onPage || $action !== 'view' || !$title->isContentPage() ||
+			!in_array(
+				$this->getSkinName(),
+				$this->getConfig()->get( MainConfigNames::PageShareSkinsEnabled ),
+				true
+			)
+		) {
+			return null;
+		}
+
+		return [
+			'class' => 'mw-page-share',
+			'text' => $this->getSkinNavOverrideableLabel( 'view-share' ),
+			'icon' => 'share',
+			'href' => $title->getLocalURL(),
+			// Page content cannot set this attribute, so mediawiki.page.ready
+			// uses it to ensure that this is a trusted link.
+			'data' => [
+				'mw-interface' => '1',
 			],
 		];
 	}
@@ -1136,7 +1153,6 @@ class SkinTemplate extends Skin {
 		if ( in_array( 'user-page', $requestedMenus ) ) {
 			unset( $userMenu['userpage' ] );
 		}
-		$legacyUserMenuSupport = in_array( 'personal', $requestedMenus );
 		$content_navigation = $categoriesData + [
 			// Modern keys: Please ensure these get unset inside Skin::prepareQuickTemplate
 			'user-interface-preferences' => [],
@@ -1321,6 +1337,11 @@ class SkinTemplate extends Skin {
 						'href' => $title->getLocalURL( 'action=history' ),
 					];
 
+					$shareLink = $this->getShareLinkAttrs( $title, $action, $onPage );
+					if ( $shareLink ) {
+						$content_navigation['views']['share'] = $shareLink;
+					}
+
 					if ( $this->getAuthority()->probablyCan( 'delete', $title ) ) {
 						$content_navigation['actions']['delete'] = [
 							'icon' => 'trash',
@@ -1451,12 +1472,7 @@ class SkinTemplate extends Skin {
 				}
 			}
 		} else {
-			// If it's not content, and a request URL is set it's got to be a special page
-			try {
-				$url = $request->getRequestURL();
-			} catch ( MWException ) {
-				$url = false;
-			}
+			// If it's not content, it's got to be a special page
 			$associatedPages += $this->getSpecialPageAssociatedNavigationLinks( $title );
 		}
 
@@ -1464,7 +1480,7 @@ class SkinTemplate extends Skin {
 		// Populate footer menus from SkinComponentFooter so that extensions
 		// can modify them via the Universal hook (T318376).
 		$footer = $this->getComponent( 'footer' )->getTemplateData();
-		foreach ( $footer as $key => $data ) {
+		foreach ( $footer as $data ) {
 			$portletId = $data['id'] ?? null;
 			if ( $portletId ) {
 				$items = [];
@@ -1544,7 +1560,7 @@ class SkinTemplate extends Skin {
 			return [];
 		}
 
-		foreach ( $associatedNavigationLinks as $i => $relatedTitleText ) {
+		foreach ( $associatedNavigationLinks as $relatedTitleText ) {
 			$relatedTitle = Title::newFromText( $relatedTitleText );
 			$special = $specialFactory->getPage( $relatedTitle->getText() );
 			if ( $special === null ) {
@@ -1552,109 +1568,18 @@ class SkinTemplate extends Skin {
 			} else {
 				$text = $special->getShortDescription( $relatedTitle->getSubpageText() );
 			}
-			$specialAssociatedNavigationLinks['special-specialAssociatedNavigationLinks-link-' . $i ] = [
+
+			$id = 'special-specialAssociatedNavigationLinks-link-' .
+				str_replace( '/', '-', $relatedTitle->getText() );
+
+			$specialAssociatedNavigationLinks[$id] = [
 				'text' => $text,
 				'href' => $relatedTitle->fixSpecialName()->getLocalURL(),
 				'class' => $relatedTitle->fixSpecialName()->equals( $title->fixSpecialName() ) ? 'selected' : null,
 			];
 		}
+
 		return $specialAssociatedNavigationLinks;
-	}
-
-	/**
-	 * an array of edit links by default used for the tabs
-	 * @param array $content_navigation
-	 * @return array
-	 */
-	private function buildContentActionUrls( $content_navigation ) {
-		// content_actions has been replaced with content_navigation for backwards
-		// compatibility and also for skins that just want simple tabs content_actions
-		// is now built by flattening the content_navigation arrays into one
-
-		$content_actions = [];
-
-		foreach ( $content_navigation as $links ) {
-			foreach ( $links as $key => $value ) {
-				if ( isset( $value['redundant'] ) && $value['redundant'] ) {
-					// Redundant tabs are dropped from content_actions
-					continue;
-				}
-
-				// content_actions used to have ids built using the "ca-$key" pattern
-				// so the xmlID based id is much closer to the actual $key that we want
-				// for that reason we'll just strip out the ca- if present and use
-				// the latter potion of the "id" as the $key
-				if ( isset( $value['id'] ) && str_starts_with( $value['id'], 'ca-' ) ) {
-					$key = substr( $value['id'], 3 );
-				}
-
-				if ( isset( $content_actions[$key] ) ) {
-					wfDebug( __METHOD__ . ": Found a duplicate key for $key while flattening " .
-						"content_navigation into content_actions." );
-					continue;
-				}
-
-				$content_actions[$key] = $value;
-			}
-		}
-
-		return $content_actions;
-	}
-
-	/**
-	 * Insert legacy menu items from content navigation into the personal toolbar.
-	 *
-	 * @internal
-	 *
-	 * @deprecated 1.46 Update your skin options to request the menu "notification" and "user-menu" instead.
-	 * @param array $contentNavigation
-	 * @return array
-	 */
-	final protected function injectLegacyMenusIntoPersonalTools(
-		array $contentNavigation
-	): array {
-		wfDeprecated( __METHOD__, '1.46', 'Please make sure Skin option menus contains `user-menu` '
-			. '(and possibly `notifications`, `user-interface-preferences`, `user-page`)' );
-		$userMenu = $contentNavigation['user-menu'] ?? [];
-		if ( isset( $contentNavigation['user-page']['userpage'] ) ) {
-			$userMenu = [
-				'userpage' => $contentNavigation['user-page']['userpage'],
-			] + $userMenu;
-		}
-
-		// userpage is only defined for logged-in users, and ArrayUtils::insertAfter requires the
-		// $after parameter to be a known key in the array.
-		if ( isset( $userMenu['userpage'] ) && isset( $contentNavigation['notifications'] ) ) {
-			$userMenu = ArrayUtils::insertAfter(
-				$userMenu,
-				$contentNavigation['notifications'],
-				'userpage'
-			);
-		}
-		if ( isset( $contentNavigation['user-interface-preferences'] ) ) {
-			return array_merge(
-				$contentNavigation['user-interface-preferences'],
-				$userMenu
-			);
-		}
-		return $userMenu;
-	}
-
-	/**
-	 * Build the personal urls array.
-	 *
-	 * @internal
-	 *
-	 * @param array $contentNavigation
-	 * @return array
-	 */
-	private function makeSkinTemplatePersonalUrls(
-		array $contentNavigation
-	): array {
-		if ( isset( $contentNavigation['user-menu'] ) ) {
-			return $this->injectLegacyMenusIntoPersonalTools( $contentNavigation );
-		}
-		return [];
 	}
 
 	/**

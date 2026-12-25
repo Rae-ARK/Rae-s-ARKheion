@@ -174,8 +174,7 @@ class BitmapHandler extends TransformationalImageHandler {
 		$subsampling = [];
 
 		if ( $params['mimeType'] === 'image/jpeg' ) {
-			$qualityVal = isset( $params['quality'] ) ? (string)$params['quality'] : null;
-			$quality = [ '-quality', $qualityVal ?: (string)$jpegQuality ]; // 80% by default
+			$quality = [ '-quality', (string)$jpegQuality ]; // 80% by default
 			if ( $params['interlace'] ) {
 				$animation_post = [ '-interlace', 'JPEG' ];
 			}
@@ -199,22 +198,31 @@ class BitmapHandler extends TransformationalImageHandler {
 			if ( $params['interlace'] ) {
 				$animation_post = [ '-interlace', 'PNG' ];
 			}
-		} elseif ( $params['mimeType'] === 'image/webp' ) {
-			$quality = [ '-quality', '95' ]; // zlib 9, adaptive filtering
-		} elseif ( $params['mimeType'] === 'image/gif' ) {
-			if ( $this->getImageArea( $image ) > $maxAnimatedGifArea ) {
+		} elseif ( $params['mimeType'] === 'image/webp' || $params['mimeType'] === 'image/gif' ) {
+			if ( $params['mimeType'] === 'image/webp' ) {
+				$quality = [ '-quality', '95' ];
+				$canAnimate = $this->canAnimateThumbnail( $image );
+			} else {
+				$canAnimate = $this->getImageArea( $image ) <= $maxAnimatedGifArea;
+			}
+			if ( !$canAnimate ) {
 				// Extract initial frame only; we're so big it'll
 				// be a total drag. :P
 				$scene = 0;
 			} elseif ( $this->isAnimatedImage( $image ) ) {
-				// Coalesce is needed to scale animated GIFs properly (T3017).
+				// Coalesce is needed to scale animated images properly (T3017).
 				$animation_pre = [ '-coalesce' ];
 
 				// We optimize the output, but -optimize is broken,
 				// use optimizeTransparency instead (T13822). Version >= IM 6.3.5
-				$animation_post = [ '-fuzz', '5%', '-layers', 'optimizeTransparency' ];
+				// But only for gif - T447068
+				$animation_post = $params['mimeType'] === 'image/gif'
+					? [ '-fuzz', '5%', '-layers', 'optimizeTransparency' ]
+					: [];
 			}
-			if ( $params['interlace'] && !$this->isAnimatedImage( $image ) ) {
+			if ( $params['mimeType'] === 'image/gif' &&
+				$params['interlace'] && !$this->isAnimatedImage( $image )
+			) {
 				// Version >= IM 6.3.4
 				// interlacing animated GIFs is a bad idea
 				$animation_post[] = '-interlace';
@@ -333,18 +341,30 @@ class BitmapHandler extends TransformationalImageHandler {
 				if ( $params['interlace'] ) {
 					$im->setInterlaceScheme( Imagick::INTERLACE_PNG );
 				}
-			} elseif ( $params['mimeType'] === 'image/gif' ) {
-				if ( $this->getImageArea( $image ) > $maxAnimatedGifArea ) {
+			} elseif ( $params['mimeType'] === 'image/webp' || $params['mimeType'] === 'image/gif' ) {
+				if ( $params['mimeType'] === 'image/webp' ) {
+					$im->setCompressionQuality( 95 );
+					$canAnimate = $this->canAnimateThumbnail( $image );
+				} else {
+					$canAnimate = $this->getImageArea( $image ) <= $maxAnimatedGifArea;
+				}
+
+				if ( !$canAnimate ) {
 					// Extract initial frame only; we're so big it'll
 					// be a total drag. :P
-					$im->setImageScene( 0 );
+					$im->setIteratorIndex( 0 );
+					$firstFrame = $im->getImage();
+					$im->clear();
+					$im->addImage( $firstFrame );
 				} elseif ( $this->isAnimatedImage( $image ) ) {
-					// Coalesce is needed to scale animated GIFs properly (T3017).
+					// Coalesce is needed to scale animated images properly (T3017).
 					$im = $im->coalesceImages();
 				}
-				// GIF interlacing is only available since 6.3.4
-				if ( $params['interlace'] ) {
-					$im->setInterlaceScheme( Imagick::INTERLACE_GIF );
+				if ( $params['mimeType'] === 'image/gif' ) {
+					// GIF interlacing is only available since 6.3.4
+					if ( $params['interlace'] ) {
+						$im->setInterlaceScheme( Imagick::INTERLACE_GIF );
+					}
 				}
 			}
 
@@ -376,9 +396,8 @@ class BitmapHandler extends TransformationalImageHandler {
 				}
 			}
 
-			if ( $this->isAnimatedImage( $image ) ) {
+			if ( $this->isAnimatedImage( $image ) && $im->getNumberImages() > 1 ) {
 				wfDebug( __METHOD__ . ": Writing animated thumbnail" );
-				// This is broken somehow... can't find out how to fix it
 				$result = $im->writeImages( $params['dstPath'], true );
 			} else {
 				$result = $im->writeImage( $params['dstPath'] );
@@ -447,7 +466,8 @@ class BitmapHandler extends TransformationalImageHandler {
 			'image/jpeg' => [ 'imagecreatefromjpeg', 'truecolor', true,
 				self::imageJpegWrapper( ... ) ],
 			'image/png' => [ 'imagecreatefrompng', 'bits', false, imagepng( ... ) ],
-			'image/webp' => [ 'imagecreatefromwebp', 'bits', false, imagepng( ... ) ],
+			'image/webp' => [ 'imagecreatefromwebp', 'bits', false,
+				static fn ( $im, $path ) => imagewebp( $im, $path, 95 ) ],
 			'image/x-ms-bmp' => [ 'imagecreatefrombmp', 'bits', false, imagepng( ... ) ],
 			'image/x-bmp' => [ 'imagecreatefrombmp', 'bits', false, imagepng( ... ) ],
 			'image/vnd.wap.wbmp' => [ 'imagecreatefromwbmp', 'palette', false, imagewbmp( ... ) ],

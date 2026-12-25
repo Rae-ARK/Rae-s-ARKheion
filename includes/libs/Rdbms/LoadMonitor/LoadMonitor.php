@@ -47,7 +47,7 @@ class LoadMonitor implements ILoadMonitor {
 	private const VERSION = 3;
 
 	/** Target time-till-refresh for DB server states */
-	private const STATE_TARGET_TTL = 10;
+	private const STATE_TARGET_TTL = 15;
 	/** Seconds to persist DB server states on cache (fresh or stale) */
 	private const STATE_PRESERVE_TTL = 60;
 
@@ -119,7 +119,7 @@ class LoadMonitor implements ILoadMonitor {
 			if (
 				// host is down or
 				!$stateByServerIndex[$i][self::STATE_UP] ||
-				// host is primary or explicitly set to zero
+				// host is explicitly set to zero (e.g. primary)
 				$weight <= 0
 			) {
 				$weightByServer[$i] = 0;
@@ -127,10 +127,11 @@ class LoadMonitor implements ILoadMonitor {
 			}
 			$connRatio = $stateByServerIndex[$i][self::STATE_CONN_COUNT] /
 				( $totalConnections + $this->totalConnectionsAdjustment );
-			$weightRatio = $weight / $totalWeights;
-			$diffRatio = $connRatio - $weightRatio;
-			$adjustedRatio = max( $weightRatio - ( $diffRatio / 2.0 ), 0 );
-			$weightByServer[$i] = (int)round( $totalWeights * $adjustedRatio );
+			// Adjust the weight by adding half its difference to the connection share
+			$adjustedWeight = $weight + ( ( $weight - ( $totalWeights * $connRatio ) ) / 2 );
+			// T446939: Ensure any server with a positive weight keeps a minimal share
+			// for use as fallback
+			$weightByServer[$i] = max( $adjustedWeight, PHP_FLOAT_MIN );
 		}
 	}
 
@@ -300,7 +301,7 @@ class LoadMonitor implements ILoadMonitor {
 		if ( !$state ) {
 			return false;
 		}
-		return $this->getCurrentTime() - $state[self::STATE_AS_OF] > self::STATE_TARGET_TTL;
+		return $this->getCurrentTime() - $state[self::STATE_AS_OF] < self::STATE_TARGET_TTL;
 	}
 
 	#[\NoDiscard]

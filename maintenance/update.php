@@ -28,6 +28,7 @@ use MediaWiki\Maintenance\Maintenance;
 use MediaWiki\Settings\SettingsBuilder;
 use MediaWiki\WikiMap\WikiMap;
 use Wikimedia\Rdbms\DatabaseSqlite;
+use Wikimedia\Timestamp\ConvertibleTimestamp;
 
 /**
  * Maintenance script to run database schema updates.
@@ -78,6 +79,7 @@ class UpdateMediaWiki extends Maintenance {
 	}
 
 	public function execute() {
+		// phpcs:ignore MediaWiki.Usage.DeprecatedGlobalVariables.Deprecated$wgLang
 		global $wgLang, $wgAllowSchemaUpdates;
 
 		if ( !$wgAllowSchemaUpdates
@@ -160,7 +162,7 @@ class UpdateMediaWiki extends Maintenance {
 			$this->countDown( 5 );
 		}
 
-		$time1 = microtime( true );
+		$time1 = ConvertibleTimestamp::hrtime();
 
 		$shared = $this->hasOption( 'doshared' );
 
@@ -178,13 +180,13 @@ class UpdateMediaWiki extends Maintenance {
 		$updater = DatabaseUpdater::newForDB( $db, $shared, $this );
 		$updater->logApplied = $this->hasOption( 'log-applied' );
 
-		// Avoid upgrading from versions older than 1.39
-		// Using an implicit marker (user_autocreate_serial was introduced in 1.39)
+		// Avoid upgrading from versions older than 1.41
+		// Using an implicit marker (user_is_temp was introduced in 1.41)
 		// TODO: Use an explicit marker
 		// See T259771
-		if ( !$updater->tableExists( 'user_autocreate_serial' ) ) {
+		if ( !$updater->fieldExists( 'user', 'user_is_temp' ) ) {
 			$this->fatalError(
-				"Can not upgrade from versions older than 1.39, please upgrade to that version or later first."
+				"Can not upgrade from versions older than 1.41, please upgrade to that version or later first."
 			);
 		}
 
@@ -215,9 +217,9 @@ class UpdateMediaWiki extends Maintenance {
 
 		$updater->purgeCache();
 
-		$time2 = microtime( true );
+		$time2 = ConvertibleTimestamp::hrtime();
 
-		$timeDiff = $lang->formatTimePeriod( $time2 - $time1 );
+		$timeDiff = $lang->formatTimePeriod( ( $time2 - $time1 ) / 1e9 );
 		$this->output( "\nDone in $timeDiff.\n" );
 	}
 

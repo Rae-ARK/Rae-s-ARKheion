@@ -476,6 +476,19 @@ class AuthManager implements LoggerAwareInterface {
 			$elevatedSecurityReq = AuthenticationRequest::getRequestByClass(
 				$state['reqs'], ElevatedSecurityAuthenticationRequest::class
 			);
+			// If there was an ElevatedSecurityAuthenticationRequest in the original set of requests,
+			// there won't be one in the latest set of requests. To signal to providers that this is
+			// a reauthentication, pretend it's there anyway. (We can't straightforwardly include it
+			// in continueRequests, because its ->session member doesn't survive serialization, so
+			// loadFromSubmission will fail.)
+			if ( $elevatedSecurityReq &&
+				!AuthenticationRequest::getRequestByClass(
+					$reqs,
+					ElevatedSecurityAuthenticationRequest::class
+				)
+			) {
+				$reqs[] = $elevatedSecurityReq;
+			}
 
 			$status = Status::newGood();
 			foreach ( $reqs as $req ) {
@@ -918,7 +931,7 @@ class AuthManager implements LoggerAwareInterface {
 	 *  `userlogin-reauth-banner-generic` as the fallback.
 	 * @return string One of the SEC_* constants.
 	 * @see $wgReauthenticateTime
-	 * @see $wgAllowSecuritySensitiveOperationIfCannotReauthenticate
+	 * @see SessionProvider::allowSecuritySensitiveOperationIfCannotReauthenticate()
 	 * @see https://www.mediawiki.org/wiki/Manual:Hooks/SecuritySensitiveOperationStatus
 	 * @see ElevatedSecurityAuthenticationRequest
 	 */
@@ -945,12 +958,20 @@ class AuthManager implements LoggerAwareInterface {
 		if ( $session->canSetUser() ) {
 			$id = $session->get( 'AuthManager:lastAuthId' );
 			$lastAuthTimestamps = $session->get( 'AuthManager:lastAuthTimestamps', [] );
-			$last = $lastAuthTimestamps[$operation] ?? null;
-			if ( $id !== $aId || $last === null ) {
+			$lastAuth = $lastAuthTimestamps[$operation] ?? null;
+			if ( $id !== $aId || $lastAuth === null ) {
 				// Forever ago
 				$timeSinceAuth = PHP_INT_MAX;
 			} else {
-				$timeSinceAuth = max( 0, time() - $last );
+				$timeSinceAuth = max( 0, time() - $lastAuth );
+			}
+			$lastActionTimestamps = $session->get( 'AuthManager:lastActionTimestamps', [] );
+			$lastAction = $lastActionTimestamps[$operation] ?? null;
+			if ( $id !== $aId || $lastAction === null ) {
+				// Forever ago
+				$timeSinceAction = PHP_INT_MAX;
+			} else {
+				$timeSinceAction = max( 0, time() - $lastAction );
 			}
 
 			$thresholds = $this->config->get( MainConfigNames::ReauthenticateTime );
@@ -962,24 +983,24 @@ class AuthManager implements LoggerAwareInterface {
 				throw new UnexpectedValueException( '$wgReauthenticateTime lacks a default' );
 			}
 
-			if ( $threshold >= 0 && $timeSinceAuth > $threshold ) {
+			if ( is_array( $threshold ) ) {
+				[ $maxTimeSinceActionOrAuth, $maxTimeSinceAuth ] = $threshold;
+			} else {
+				$maxTimeSinceAuth = $maxTimeSinceActionOrAuth = $threshold;
+			}
+
+			if (
+				( $maxTimeSinceAuth >= 0 && $timeSinceAuth > $maxTimeSinceAuth ) ||
+				( $maxTimeSinceActionOrAuth >= 0 &&
+					min( $timeSinceAction, $timeSinceAuth ) > $maxTimeSinceActionOrAuth )
+			) {
 				$status = self::SEC_REAUTH;
 			}
 		} else {
 			$timeSinceAuth = -1;
 
-			$pass = $this->config->get(
-				MainConfigNames::AllowSecuritySensitiveOperationIfCannotReauthenticate
-			);
-			if ( isset( $pass[$operation] ) ) {
-				$status = $pass[$operation] ? self::SEC_OK : self::SEC_FAIL;
-			} elseif ( isset( $pass['default'] ) ) {
-				$status = $pass['default'] ? self::SEC_OK : self::SEC_FAIL;
-			} else {
-				throw new UnexpectedValueException(
-					'$wgAllowSecuritySensitiveOperationIfCannotReauthenticate lacks a default'
-				);
-			}
+			$status = $session->allowSecuritySensitiveOperationIfCannotReauthenticate() ?
+				self::SEC_OK : self::SEC_FAIL;
 		}
 
 		$oldStatus = $status;
@@ -1028,6 +1049,22 @@ class AuthManager implements LoggerAwareInterface {
 		);
 
 		return $status;
+	}
+
+	/**
+	 * Mark a security-sensitive operation as just having been done. This resets the timer for
+	 * reauthentication, for operations that are configured to have a rolling window.
+	 *
+	 * @param string $operation See securitySensitiveOperationStatus()
+	 * @since 1.47
+	 */
+	public function securitySensitiveOperationDone( string $operation ): void {
+		$session = $this->request->getSession();
+		if ( $session->canSetUser() ) {
+			$lastActionTimestamps = $session->get( 'AuthManager:lastActionTimestamps', [] );
+			$lastActionTimestamps[$operation] = time();
+			$session->set( 'AuthManager:lastActionTimestamps', $lastActionTimestamps );
+		}
 	}
 
 	/**
@@ -1095,7 +1132,7 @@ class AuthManager implements LoggerAwareInterface {
 
 		$context->setUser( $user );
 
-		// phpcs:ignore MediaWiki.Usage.ExtendClassUsage.FunctionVarUsage
+		// phpcs:ignore MediaWiki.Usage.ExtendClassUsage.FunctionVarUsage, MediaWiki.Usage.DeprecatedGlobalVariables.Deprecated$wgLang
 		global $wgLang;
 		// phpcs:ignore MediaWiki.Usage.ExtendClassUsage.FunctionVarUsage
 		$wgLang = $context->getLanguage();
@@ -1315,8 +1352,8 @@ class AuthManager implements LoggerAwareInterface {
 	 * Check whether $creator can create accounts.
 	 *
 	 * @note this method does not guarantee full permissions check, so it should only
-	 * be used to to decide whether to show a form. To authorize the account creation
-	 * action use {@link self::authorizeCreateAccount} instead.
+	 * be used to decide whether to e.g., show links to the signup page. To authorize
+	 * the account creation action use {@link self::authorizeCreateAccount} instead.
 	 *
 	 * @since 1.39
 	 * @param Authority $creator
@@ -1336,11 +1373,36 @@ class AuthManager implements LoggerAwareInterface {
 	}
 
 	/**
+	 * Check whether $creator can create accounts, including blocks.
+	 *
+	 * @note this method uses replica data and does not count against rate limits,
+	 * so it can be used to decide whether to show a form. To authorize the account
+	 * creation action use {@link self::authorizeCreateAccount} instead.
+	 *
+	 * @since 1.48 (also backported to 1.47.1)
+	 * @param Authority $creator
+	 * @return StatusValue
+	 */
+	public function definitelyCanCreateAccount( Authority $creator ): StatusValue {
+		return $this->authorizeInternal(
+			static function (
+				string $action,
+				PageIdentity $target,
+				PermissionStatus $status
+			) use ( $creator ) {
+				return $creator->definitelyCan( $action, $target, $status );
+			},
+			'createaccount'
+		);
+	}
+
+	/**
 	 * Authorize the account creation by $creator
 	 *
 	 * @note this method should be used right before the account is created.
 	 * To check whether a current performer has the potential to create accounts,
-	 * use {@link self::probablyCanCreateAccount} instead.
+	 * use {@link self::probablyCanCreateAccount} or
+	 * {@link self::definitelyCanCreateAccount} instead.
 	 *
 	 * @since 1.39
 	 * @param Authority $creator
@@ -1849,7 +1911,9 @@ class AuthManager implements LoggerAwareInterface {
 				DeferredUpdates::addUpdate( SiteStatsUpdate::factory( [ 'users' => 1 ] ) );
 
 				// Watch user's userpage and talk page
-				$this->watchlistManager->addWatchIgnoringRights( $user, $user->getUserPage() );
+				if ( $this->config->get( MainConfigNames::WatchUserPageOnAccountCreation ) ) {
+					$this->watchlistManager->addWatchIgnoringRights( $user, $user->getUserPage() );
+				}
 
 				// Inform the provider
 				// @phan-suppress-next-line PhanPossiblyUndeclaredVariable
@@ -2056,7 +2120,7 @@ class AuthManager implements LoggerAwareInterface {
 		$localUserIdentity = $this->userIdentityLookup->getUserIdentityByName( $username );
 		// @codeCoverageIgnoreStart
 		if ( ( !$localUserIdentity || !$localUserIdentity->isRegistered() )
-			&& $this->loadBalancer->getReaderIndex() !== 0
+			&& $this->loadBalancer->hasReplicaServers()
 		) {
 			$localUserIdentity = $this->userIdentityLookup->getUserIdentityByName(
 				$username, IDBAccessObject::READ_LATEST
@@ -2218,7 +2282,7 @@ class AuthManager implements LoggerAwareInterface {
 			if ( !$status->isOK() ) {
 				// Double-check for a race condition (T70012). We make use of the fact that when
 				// addToDatabase fails due to the user already existing, the user object gets loaded.
-				if ( $user->getId() ) {
+				if ( $user->isRegistered() ) {
 					$this->logger->info( __METHOD__ . ': {username} already exists locally (race)', [
 						'username' => $username,
 					] );
@@ -2262,7 +2326,7 @@ class AuthManager implements LoggerAwareInterface {
 		// Update user count
 		DeferredUpdates::addUpdate( SiteStatsUpdate::factory( [ 'users' => 1 ] ) );
 		// Watch user's userpage and talk page (except temp users)
-		if ( $source !== self::AUTOCREATE_SOURCE_TEMP ) {
+		if ( !$user->isTemp() && $this->config->get( MainConfigNames::WatchUserPageOnAccountCreation ) ) {
 			DeferredUpdates::addCallableUpdate( function () use ( $user ) {
 				$this->watchlistManager->addWatchIgnoringRights( $user, $user->getUserPage() );
 			} );
@@ -3038,6 +3102,7 @@ class AuthManager implements LoggerAwareInterface {
 		// If the user just logged into this account, they should not have elevated security.
 		if ( !$user->equals( $session->getUser() ) ) {
 			$session->set( 'AuthManager:lastAuthTimestamps', [] );
+			$session->set( 'AuthManager:lastActionTimestamps', [] );
 			$securityLevel = null;
 		}
 

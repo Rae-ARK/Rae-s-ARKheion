@@ -8,18 +8,20 @@ use MediaWiki\Config\Config;
 use MediaWiki\Config\HashConfig;
 use MediaWiki\HookContainer\HookContainer;
 use MediaWiki\User\UserNameUtils;
+use MediaWikiTestCaseTrait;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 
 /**
- * A trait providing utility function for testing subclasses of
- * AbstractAuthenticationProvider. This trait is intended to be used on
- * subclasses of MediaWikiIntegrationTestCase or MediaWikiUnitTestCase.
+ * A trait providing utility function for testing subclasses of AbstractAuthenticationProvider.
  *
  * @stable to use
  * @since 1.39
+ * @extends \PHPUnit\Framework\TestCase
  */
 trait AuthenticationProviderTestTrait {
+
+	use MediaWikiTestCaseTrait;
 
 	/**
 	 * Calls init() on an AuthenticationProvider.
